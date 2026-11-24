@@ -1,17 +1,10 @@
 package com.smartvolume.pro.service
 
-import org.json.JSONObject
-import org.vosk.Model
-import org.vosk.Recognizer
-import org.vosk.android.RecognitionListener as VoskRecognitionListener
-import org.vosk.android.SpeechService
-import org.vosk.android.StorageService
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
-import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -27,15 +20,11 @@ import android.location.LocationManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.telephony.TelephonyManager
 import android.view.Gravity
 import android.view.KeyEvent
@@ -49,6 +38,12 @@ import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.SpeedSourceMode
+import org.json.JSONObject
+import org.vosk.Model
+import org.vosk.Recognizer
+import org.vosk.android.RecognitionListener as VoskRecognitionListener
+import org.vosk.android.SpeechService
+import org.vosk.android.StorageService
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -76,7 +71,9 @@ class SmartDriveService : Service(), LocationListener {
     private var hasRootAccess: Boolean? = null
     private var overlayView: View? = null
     private var overlayVolText: TextView? = null
-    private var speechRecognizer: SpeechRecognizer? = null
+
+    private var voskModel: Model? = null
+    private var voskSpeechService: SpeechService? = null
     private var isListeningVoice = false
 
     private val gnssCallback = object : GnssStatus.Callback() {
@@ -122,7 +119,12 @@ class SmartDriveService : Service(), LocationListener {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 BluetoothDevice.ACTION_ACL_CONNECTED -> {
-                    val device: BluetoothDevice? = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    }
                     val devName = try { device?.name ?: "" } catch (_: Exception) { "" }
                     if (devName.isNotEmpty() && (SettingsStore.carBluetoothName.isEmpty() ||
                                 devName.contains(SettingsStore.carBluetoothName, ignoreCase = true))) {
@@ -134,7 +136,12 @@ class SmartDriveService : Service(), LocationListener {
                     }
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
-                    val device: BluetoothDevice? = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    }
                     val devName = try { device?.name ?: "" } catch (_: Exception) { "" }
                     if (SettingsStore.isCarConnected && (SettingsStore.carBluetoothName.isEmpty() ||
                                 devName.contains(SettingsStore.carBluetoothName, ignoreCase = true))) {
@@ -283,9 +290,14 @@ class SmartDriveService : Service(), LocationListener {
         if (!SettingsStore.overlayEnabled && overlayView != null) removeFloatingOverlay()
         overlayVolText?.text = if (SettingsStore.isMuted) "MUTE" else "${audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)}"
 
-        // Управление голосовым движком
-        if (SettingsStore.voiceAssistantEnabled && !isListeningVoice) startOfflineVoiceLoop()
-        if (!SettingsStore.voiceAssistantEnabled && isListeningVoice) stopOfflineVoiceLoop()
+        // Управление встроенным офлайн-голосовым движком (Vosk)
+        if (SettingsStore.voiceAssistantEnabled && !isListeningVoice && voskModel == null) {
+            startOfflineVoiceLoop()
+        } else if (SettingsStore.voiceAssistantEnabled && !isListeningVoice && voskModel != null) {
+            startVoskRecognizer(voskModel!!)
+        } else if (!SettingsStore.voiceAssistantEnabled && isListeningVoice) {
+            stopOfflineVoiceLoop()
+        }
 
         if (!SettingsStore.isEnabled) {
             SettingsStore.currentVolumeBoost = 0
@@ -428,7 +440,6 @@ class SmartDriveService : Service(), LocationListener {
                 y = 0
             }
 
-            // Перетаскивание пилюли и жесты свайпа
             var initX = 0
             var initY = 0
             var touchX = 0f
@@ -477,72 +488,90 @@ class SmartDriveService : Service(), LocationListener {
     }
 
     /**
-     * Офлайн-голосовой ассистент «Марчик»
+     * Офлайн-голосовой ассистент «Марчик» на базе встроенной русской модели Vosk
      */
     private fun startOfflineVoiceLoop() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
-        try {
-            if (speechRecognizer == null) {
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                    setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) { isListeningVoice = true }
-                        override fun onBeginningOfSpeech() {}
-                        override fun onRmsChanged(rmsdB: Float) {}
-                        override fun onBufferReceived(buffer: ByteArray?) {}
-                        override fun onEndOfSpeech() { isListeningVoice = false }
-                        override fun onError(error: Int) {
-                            isListeningVoice = false
-                            if (SettingsStore.voiceAssistantEnabled) {
-                                handler.postDelayed({ startOfflineVoiceLoop() }, 1200L)
-                            }
-                        }
-                        override fun onResults(results: Bundle?) {
-                            isListeningVoice = false
-                            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            val phrase = matches?.firstOrNull()?.lowercase() ?: ""
-                            if (phrase.isNotEmpty()) processVoicePhrase(phrase)
-                            if (SettingsStore.voiceAssistantEnabled) {
-                                handler.postDelayed({ startOfflineVoiceLoop() }, 400L)
-                            }
-                        }
-                        override fun onPartialResults(partialResults: Bundle?) {}
-                        override fun onEvent(eventType: Int, params: Bundle?) {}
-                    })
+        if (isListeningVoice) return
+        if (voskModel != null) {
+            startVoskRecognizer(voskModel!!)
+            return
+        }
+        isListeningVoice = true
+        AppLog.i("VOICE", "Распаковка встроенной русской языковой модели...")
+        StorageService.unpack(
+            this,
+            "model-ru",
+            "model-ru",
+            { model ->
+                voskModel = model
+                isListeningVoice = false
+                AppLog.i("VOICE", "Русская офлайн-модель готова к работе")
+                if (SettingsStore.voiceAssistantEnabled) {
+                    startVoskRecognizer(model)
                 }
+            },
+            { exception ->
+                isListeningVoice = false
+                AppLog.e("VOICE", "Ошибка распаковки русской модели", exception)
             }
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+        )
+    }
+
+    private fun startVoskRecognizer(model: Model) {
+        if (isListeningVoice) return
+        try {
+            val grammar = """["марчик", "громче", "тише", "мут", "выключи звук", "включи звук", "дальше", "следующий", "назад", "предыдущий", "пауза", "стоп", "играй", "продолжи", "[unk]"]"""
+            val recognizer = Recognizer(model, 16000.0f, grammar)
+            voskSpeechService = SpeechService(recognizer, 16000.0f).apply {
+                startListening(object : VoskRecognitionListener {
+                    override fun onPartialResult(hypothesis: String?) {}
+                    override fun onResult(hypothesis: String?) {
+                        val text = try {
+                            JSONObject(hypothesis ?: "{}").optString("text", "")
+                        } catch (_: Exception) { "" }
+                        if (text.isNotEmpty() && text != "[unk]") {
+                            processVoicePhrase(text)
+                        }
+                    }
+                    override fun onFinalResult(hypothesis: String?) {}
+                    override fun onError(e: Exception?) {
+                        AppLog.e("VOICE", "Сбой микрофона Vosk", e)
+                        isListeningVoice = false
+                    }
+                    override fun onTimeout() {}
+                })
             }
-            speechRecognizer?.startListening(intent)
+            isListeningVoice = true
+            AppLog.i("VOICE", "Офлайн-ассистент «Марчик» слушает микрофон")
         } catch (e: Exception) {
-            AppLog.e("VOICE", "Ошибка запуска офлайн-распознавания", e)
+            isListeningVoice = false
+            AppLog.e("VOICE", "Ошибка запуска Vosk SpeechService", e)
         }
     }
 
     private fun processVoicePhrase(phrase: String) {
-        SettingsStore.lastVoiceHeard = phrase
-        if (!phrase.contains("марчик") && !phrase.contains("мальчик")) return
-        AppLog.i("VOICE", "Команда Марчику: «$phrase»")
+        val clean = phrase.lowercase().trim()
+        SettingsStore.lastVoiceHeard = clean
+        if (!clean.contains("марчик")) return
+        AppLog.i("VOICE", "Команда Марчику: «$clean»")
 
         when {
-            phrase.contains("громче") -> repeat(2) { stepVolumeUniversal(true) }
-            phrase.contains("тише") -> repeat(2) { stepVolumeUniversal(false) }
-            phrase.contains("выключи звук") || phrase.contains("мут") -> toggleMute()
-            phrase.contains("дальше") || phrase.contains("следующий") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-            phrase.contains("назад") || phrase.contains("предыдущий") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-            phrase.contains("пауза") || phrase.contains("стоп") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
-            phrase.contains("играй") || phrase.contains("продолжи") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+            clean.contains("громче") -> repeat(2) { stepVolumeUniversal(true) }
+            clean.contains("тише") -> repeat(2) { stepVolumeUniversal(false) }
+            clean.contains("выключи звук") || clean.contains("включи звук") || clean.contains("мут") -> toggleMute()
+            clean.contains("дальше") || clean.contains("следующий") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+            clean.contains("назад") || clean.contains("предыдущий") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            clean.contains("пауза") || clean.contains("стоп") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            clean.contains("играй") || clean.contains("продолжи") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
         }
     }
 
     private fun stopOfflineVoiceLoop() {
         isListeningVoice = false
         try {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.destroy()
-            speechRecognizer = null
+            voskSpeechService?.stop()
+            voskSpeechService?.shutdown()
+            voskSpeechService = null
         } catch (_: Exception) { }
     }
 
