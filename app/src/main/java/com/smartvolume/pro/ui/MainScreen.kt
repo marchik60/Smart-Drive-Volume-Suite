@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -651,6 +652,13 @@ private fun CurveSettingsTab(palette: SmartPalette, context: Context) {
 
 @Composable
 private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
+    val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
+    val anchors = if (isHoriz) {
+        listOf(SnapAnchor.TOP, SnapAnchor.CENTER_H, SnapAnchor.BOTTOM)
+    } else {
+        listOf(SnapAnchor.LEFT, SnapAnchor.CENTER_V, SnapAnchor.RIGHT)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -684,6 +692,32 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             )
         }
 
+        // Ориентация пилюли: Вертикальная / Горизонтальная
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OverlayOrientation.entries.forEach { orient ->
+                val active = SettingsStore.overlayOrientation == orient
+                Surface(
+                    modifier = Modifier.weight(1f).clickable {
+                        SettingsStore.overlayOrientation = orient
+                        SettingsStore.overlaySnapAnchor = if (orient == OverlayOrientation.HORIZONTAL) SnapAnchor.BOTTOM else SnapAnchor.LEFT
+                        SettingsStore.save(context)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (active) palette.accent else palette.bgPrimary,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, if (active) palette.accent else palette.cardBorder)
+                ) {
+                    Text(
+                        text = orient.title,
+                        color = if (active) Color.White else palette.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+            }
+        }
+
         Text(
             text = "Размер панели: ${(SettingsStore.overlayScale * 100).roundToInt()}%",
             color = palette.textPrimary,
@@ -697,6 +731,65 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             },
             valueRange = 0.7f..1.5f
         )
+
+        // График жёсткой привязки пилюли к краю/центру
+        Text(
+            text = "Жёсткая привязка позиции:",
+            color = palette.textPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(84.dp)
+                .background(palette.bgPrimary, RoundedCornerShape(12.dp))
+                .border(1.dp, palette.cardBorder, RoundedCornerShape(12.dp))
+                .padding(8.dp)
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                drawLine(
+                    color = Color.Gray.copy(alpha = 0.35f),
+                    start = Offset(0f, h / 2f),
+                    end = Offset(w, h / 2f),
+                    strokeWidth = 2f
+                )
+                drawLine(
+                    color = Color.Gray.copy(alpha = 0.35f),
+                    start = Offset(w / 2f, 0f),
+                    end = Offset(w / 2f, h),
+                    strokeWidth = 2f
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                anchors.forEach { anchor ->
+                    val selected = SettingsStore.overlaySnapAnchor == anchor
+                    Surface(
+                        modifier = Modifier.clickable {
+                            SettingsStore.overlaySnapAnchor = anchor
+                            SettingsStore.save(context)
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (selected) palette.accent else palette.cardBg,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) palette.accent else palette.cardBorder)
+                    ) {
+                        Text(
+                            text = anchor.title,
+                            color = if (selected) Color.White else palette.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -718,7 +811,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
         }
 
         Text(
-            text = "Перетаскивайте пилюлю в любое место экрана. Нажмите на цифру громкости для Паузы / Воспроизведения. Кнопки треков появляются во время музыки.",
+            text = "Тяните за верхнюю ручку (или используйте закреп 📌/🔓 внизу пилюли). Нажатие на цифру громкости открывает системный слайдер.",
             color = palette.textSecondary,
             fontSize = 11.sp
         )
@@ -752,10 +845,20 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
                 SettingsStore.wakeWord = it
                 SettingsStore.save(context)
             },
-            label = { Text("Имя ассистента (на что отзываться)", fontSize = 12.sp) },
+            textStyle = TextStyle(color = palette.textPrimary, fontSize = 14.sp),
+            label = { Text("Имя ассистента (на что отзываться)", color = palette.textSecondary, fontSize = 12.sp) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp)
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = palette.textPrimary,
+                unfocusedTextColor = palette.textPrimary,
+                focusedContainerColor = palette.bgPrimary,
+                unfocusedContainerColor = palette.bgPrimary,
+                cursorColor = palette.accent,
+                focusedBorderColor = palette.accent,
+                unfocusedBorderColor = palette.cardBorder
+            )
         )
 
         val wName = SettingsStore.wakeWord.ifBlank { "марчик" }
@@ -774,6 +877,21 @@ private fun isAccessibilityServiceEnabled(context: Context): Boolean {
         Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
     ) ?: return false
     return enabledServices.split(':').any { it.equals(expectedId, ignoreCase = true) }
+}
+
+private fun openHotspotSettingsDirect(context: Context) {
+    val intents = listOf(
+        Intent().setClassName("com.android.settings", "com.android.settings.TetherSettings"),
+        Intent().setClassName("com.android.settings", "com.android.settings.Settings\$TetherSettingsActivity"),
+        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+    )
+    for (i in intents) {
+        try {
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(i)
+            return
+        } catch (_: Exception) { }
+    }
 }
 
 @Composable
@@ -821,7 +939,7 @@ private fun PhoneDriverSettingsTab(palette: SmartPalette, context: Context) {
 
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "Включать при скорости > 20 км/ч",
+                text = "Включать при скорости больше 20 км/ч",
                 color = palette.textPrimary,
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -836,65 +954,34 @@ private fun PhoneDriverSettingsTab(palette: SmartPalette, context: Context) {
         }
 
         if (wantsHotspot) {
-            if (!hasAccessibility) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFFF59E0B).copy(alpha = 0.14f), RoundedCornerShape(12.dp))
-                        .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFF59E0B).copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                    .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (hasAccessibility) "Служба активна" else "Настройка авто-включения точки доступа:",
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Button(
+                    onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
                 ) {
-                    Text(
-                        text = "Требуется подтверждение в системе (1 раз):",
-                        color = palette.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "1) Нажмите «Дать разрешение» -> откроется Доступность -> включите Smart Drive Suite.\n2) Если пункт серый — нажмите ниже «Снять ограничение» (три точки в углу -> Разрешить).",
-                        color = palette.textSecondary,
-                        fontSize = 11.sp
-                    )
-                    Button(
-                        onClick = {
-                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
-                    ) {
-                        Text("Дать разрешение", fontWeight = FontWeight.Bold)
-                    }
-                    TextButton(
-                        onClick = {
-                            val intent = Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.parse("package:${context.packageName}")
-                            )
-                            context.startActivity(intent)
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Снять ограничение (если пункт в Доступности серый)", fontSize = 11.sp, color = palette.accent)
-                    }
+                    Text("Открыть Доступность", fontWeight = FontWeight.Bold)
                 }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(palette.accentSecondary.copy(alpha = 0.15f), RoundedCornerShape(10.dp))
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                OutlinedButton(
+                    onClick = { openHotspotSettingsDirect(context) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
                 ) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = palette.accentSecondary, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Разрешение активно — авто-модем готов к работе",
-                        color = palette.accentSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Text("Открыть Точка доступа и модем", fontSize = 12.sp)
                 }
             }
         }
@@ -954,7 +1041,10 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
         Text("Автосмена День / Ночь", color = palette.textPrimary, fontWeight = FontWeight.Bold)
         DayNightAutoMode.entries.forEach { mode ->
             Row(
-                modifier = Modifier.fillMaxWidth().clickable { SettingsStore.dayNightAutoMode = mode; SettingsStore.save(context) },
+                modifier = Modifier.fillMaxWidth().clickable {
+                    SettingsStore.dayNightAutoMode = mode
+                    SettingsStore.save(context)
+                },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 RadioButton(selected = SettingsStore.dayNightAutoMode == mode, onClick = null)
@@ -968,7 +1058,15 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
         Text("Тема оформления", color = palette.textPrimary, fontWeight = FontWeight.Bold)
         AppThemeMode.entries.forEach { theme ->
             Row(
-                modifier = Modifier.fillMaxWidth().clickable { SettingsStore.themeMode = theme; SettingsStore.save(context) },
+                modifier = Modifier.fillMaxWidth().clickable {
+                    SettingsStore.themeMode = theme
+                    if (theme == AppThemeMode.AIR_3D) {
+                        SettingsStore.dayNightAutoMode = DayNightAutoMode.MANUAL
+                    } else if (SettingsStore.dayNightAutoMode == DayNightAutoMode.MANUAL) {
+                        SettingsStore.dayNightAutoMode = DayNightAutoMode.SYSTEM
+                    }
+                    SettingsStore.save(context)
+                },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 RadioButton(selected = SettingsStore.themeMode == theme, onClick = null)
