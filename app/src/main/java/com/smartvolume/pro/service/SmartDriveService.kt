@@ -22,11 +22,15 @@ import android.location.LocationManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.speech.RecognitionListener as AndroidSpeechListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.telephony.TelephonyManager
 import android.view.Gravity
 import android.view.KeyEvent
@@ -39,8 +43,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.HardwareInfo
+import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.SettingsStore
+import com.smartvolume.pro.data.SnapAnchor
 import com.smartvolume.pro.data.SpeedSourceMode
+import com.smartvolume.pro.ui.getActivePalette
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -73,13 +80,20 @@ class SmartDriveService : Service(), LocationListener {
 
     private var hasRootAccess: Boolean? = null
     private var overlayView: View? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
     private var overlayVolText: TextView? = null
+    private var overlayPinBtn: TextView? = null
     private var btnPrevTrack: TextView? = null
     private var btnNextTrack: TextView? = null
     private var lastOverlayScale = 1.0f
+    private var lastOverlayOrientation = OverlayOrientation.VERTICAL
+    private var lastOverlayAnchor = SnapAnchor.LEFT
+    private var lastNightState = true
 
     private var voskModel: Model? = null
     private var voskSpeechService: SpeechService? = null
+    private var voskUnpackAttempted = false
+    private var fallbackRecognizer: SpeechRecognizer? = null
     private var isListeningVoice = false
     private var activeWakeWordInRecognizer = ""
 
@@ -167,7 +181,7 @@ class SmartDriveService : Service(), LocationListener {
     private val controlLoop = object : Runnable {
         override fun run() {
             updateMainLoop()
-            val delay = if (HardwareInfo.isLowEndCpu()) 800L else 400L
+            val delay = if (HardwareInfo.isLowEndCpu()) 700L else 350L
             handler.postDelayed(this, delay)
         }
     }
@@ -183,7 +197,8 @@ class SmartDriveService : Service(), LocationListener {
         registerReceivers()
         startGpsUpdates()
 
-        SettingsStore.baseVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val initialVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        SettingsStore.baseVolume = initialVol
         if (SettingsStore.safeStartEnabled && SettingsStore.baseVolume > SettingsStore.safeStartVolume) {
             val diff = SettingsStore.baseVolume - SettingsStore.safeStartVolume
             repeat(diff.coerceAtMost(10)) { stepVolumeUniversal(up = false) }
@@ -191,7 +206,7 @@ class SmartDriveService : Service(), LocationListener {
         }
 
         if (SettingsStore.overlayEnabled) showFloatingOverlay()
-        if (SettingsStore.voiceAssistantEnabled) startOfflineVoiceLoop()
+        if (SettingsStore.voiceAssistantEnabled) startVoiceEngine()
 
         AppLog.i("SERVICE", "Smart Drive Suite запущен. ${HardwareInfo.getPlatformSummary(this)}")
         handler.post(controlLoop)
@@ -246,6 +261,9 @@ class SmartDriveService : Service(), LocationListener {
 
     private fun updateMainLoop() {
         val now = System.currentTimeMillis()
+        val resolvedNight = SettingsStore.resolveIsNight()
+        SettingsStore.isNightActive = resolvedNight
+
         val gpsValid = (now - lastGpsTime) < 2500L
         val canValid = (now - lastCanTime) < 2500L
 
@@ -289,14 +307,23 @@ class SmartDriveService : Service(), LocationListener {
             }
         }
 
-        // Обновление плавающей панели (пересборка при смене размера и показ кнопок треков только при музыке)
+        // Обновление плавающей панели: масштаб, ориентация, привязка, тема День/Ночь, живая громкость и кнопки треков
         if (SettingsStore.overlayEnabled) {
-            if (overlayView == null || abs(lastOverlayScale - SettingsStore.overlayScale) > 0.02f) {
+            val needRebuild = overlayView == null ||
+                abs(lastOverlayScale - SettingsStore.overlayScale) > 0.02f ||
+                lastOverlayOrientation != SettingsStore.overlayOrientation ||
+                lastOverlayAnchor != SettingsStore.overlaySnapAnchor ||
+                lastNightState != resolvedNight
+
+            if (needRebuild) {
                 removeFloatingOverlay()
                 showFloatingOverlay()
             }
+
             val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            SettingsStore.baseVolume = curVol
             overlayVolText?.text = if (SettingsStore.isMuted || curVol == 0) "MUTE" else "$curVol"
+            overlayPinBtn?.text = if (SettingsStore.overlayPinned) "📌" else "🔓"
 
             val musicPlaying = audioManager.isMusicActive
             val vis = if (musicPlaying) View.VISIBLE else View.GONE
@@ -306,17 +333,17 @@ class SmartDriveService : Service(), LocationListener {
             removeFloatingOverlay()
         }
 
-        // Управление голосовым ассистентом (и перезапуск при смене позывного слова)
+        // Управление голосовым ассистентом
         val currentWake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
         if (SettingsStore.voiceAssistantEnabled) {
-            if (!isListeningVoice && voskModel == null) {
-                startOfflineVoiceLoop()
-            } else if (voskModel != null && (!isListeningVoice || activeWakeWordInRecognizer != currentWake)) {
-                stopOfflineVoiceLoop()
+            if (!isListeningVoice) {
+                startVoiceEngine()
+            } else if (voskModel != null && activeWakeWordInRecognizer != currentWake) {
+                stopVoiceEngine()
                 startVoskRecognizer(voskModel!!)
             }
         } else {
-            if (isListeningVoice) stopOfflineVoiceLoop()
+            if (isListeningVoice) stopVoiceEngine()
             SettingsStore.voiceEngineStatus = "Выключен"
         }
 
@@ -399,57 +426,131 @@ class SmartDriveService : Service(), LocationListener {
         AppLog.i("PARK", "Авто припарковано: $lat, $lon (${SettingsStore.parkedTime})")
     }
 
+    private fun applySnapAnchorToParams(params: WindowManager.LayoutParams) {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels
+        val h = dm.heightPixels
+        when (SettingsStore.overlaySnapAnchor) {
+            SnapAnchor.LEFT -> {
+                params.x = 12
+                params.y = params.y.coerceIn(120, (h - 320).coerceAtLeast(120))
+            }
+            SnapAnchor.CENTER_V -> {
+                params.x = (w / 2) - 90
+                params.y = params.y.coerceIn(120, (h - 320).coerceAtLeast(120))
+            }
+            SnapAnchor.RIGHT -> {
+                params.x = (w - 170).coerceAtLeast(12)
+                params.y = params.y.coerceIn(120, (h - 320).coerceAtLeast(120))
+            }
+            SnapAnchor.TOP -> {
+                params.y = 110
+                params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
+            }
+            SnapAnchor.CENTER_H -> {
+                params.y = (h / 2) - 90
+                params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
+            }
+            SnapAnchor.BOTTOM -> {
+                params.y = (h - 220).coerceAtLeast(110)
+                params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
+            }
+        }
+        SettingsStore.overlayX = params.x
+        SettingsStore.overlayY = params.y
+    }
+
     /**
-     * Плавающий оверлей-док (пилюля):
-     * - Перетаскивание за любую точку по экрану с сохранением позиции
-     * - Масштабирование от 70% до 150%
-     * - Кнопки «Назад» и «Вперёд» видны ТОЛЬКО когда играет музыка
-     * - Рабочий Mute с возвратом громкости
-     * - Чёткие свайпы: влево (назад), вправо (вперёд), тап по цифре (Play/Pause)
+     * Плавающая панель («Пилюля»):
+     * - Синхронизируется с темой День/Ночь
+     * - Вертикальная или горизонтальная ориентация
+     * - Ручка перетаскивания сверху + жёсткая привязка к краям/центру + кнопка «Закреп» снизу
+     * - Реальная громкость + открытие системного слайдера при нажатии на цифру
+     * - Кнопки треков только во время воспроизведения музыки + свайпы
      */
     @SuppressLint("ClickableViewAccessibility")
     private fun showFloatingOverlay() {
         if (!Settings.canDrawOverlays(this) || overlayView != null) return
         try {
             val sc = SettingsStore.overlayScale
+            val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
+            val palette = getActivePalette()
+
             lastOverlayScale = sc
+            lastOverlayOrientation = SettingsStore.overlayOrientation
+            lastOverlayAnchor = SettingsStore.overlaySnapAnchor
+            lastNightState = SettingsStore.isNightActive
+
+            val bgColorInt = if (SettingsStore.isNightActive) {
+                Color.parseColor("#EB0F172A")
+            } else {
+                Color.parseColor("#F5FFFFFF")
+            }
+            val borderColorInt = when (SettingsStore.isNightActive) {
+                true -> Color.parseColor("#38BDF8")
+                false -> Color.parseColor("#0284C7")
+            }
+            val textColorInt = if (SettingsStore.isNightActive) Color.WHITE else Color.parseColor("#0F172A")
+            val accentColorInt = if (SettingsStore.isNightActive) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
 
             val container = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
+                orientation = if (isHoriz) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding((14 * sc).toInt(), (16 * sc).toInt(), (14 * sc).toInt(), (16 * sc).toInt())
+                setPadding(
+                    (12 * sc).toInt(),
+                    (10 * sc).toInt(),
+                    (12 * sc).toInt(),
+                    (10 * sc).toInt()
+                )
                 alpha = SettingsStore.overlayAlpha
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#EB0F172A"))
-                    cornerRadius = 44f * sc
-                    setStroke((2 * sc).toInt().coerceAtLeast(1), Color.parseColor("#38BDF8"))
+                    setColor(bgColorInt)
+                    cornerRadius = 42f * sc
+                    setStroke((2 * sc).toInt().coerceAtLeast(1), borderColorInt)
                 }
             }
 
-            fun makeBtn(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+            fun makeBtn(label: String, colorOverride: Int? = null, onClick: () -> Unit): TextView = TextView(this).apply {
                 text = label
-                textSize = 17f * sc
-                setTextColor(Color.WHITE)
+                textSize = 16f * sc
+                setTextColor(colorOverride ?: textColorInt)
                 gravity = Gravity.CENTER
-                setPadding((10 * sc).toInt(), (10 * sc).toInt(), (10 * sc).toInt(), (10 * sc).toInt())
+                setPadding((8 * sc).toInt(), (8 * sc).toInt(), (8 * sc).toInt(), (8 * sc).toInt())
                 setOnClickListener { onClick() }
             }
 
-            val btnPlus = makeBtn("+") { stepVolumeUniversal(true) }
-            val volLabel = TextView(this).apply {
-                text = "${audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)}"
+            // Ручка перетаскивания сверху (или слева при горизонтальной ориентации)
+            val dragHandle = TextView(this).apply {
+                text = if (isHoriz) "⋮" else "⋯"
                 textSize = 14f * sc
-                setTextColor(Color.parseColor("#38BDF8"))
+                setTextColor(accentColorInt)
                 gravity = Gravity.CENTER
-                setPadding((6 * sc).toInt(), (6 * sc).toInt(), (6 * sc).toInt(), (6 * sc).toInt())
+                setPadding((6 * sc).toInt(), (4 * sc).toInt(), (6 * sc).toInt(), (4 * sc).toInt())
+            }
+
+            val btnMinus = makeBtn("−") { stepVolumeUniversal(false) }
+
+            val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val volLabel = TextView(this).apply {
+                text = if (SettingsStore.isMuted || curVol == 0) "MUTE" else "$curVol"
+                textSize = 14f * sc
+                setTextColor(accentColorInt)
+                gravity = Gravity.CENTER
+                setPadding((8 * sc).toInt(), (6 * sc).toInt(), (8 * sc).toInt(), (6 * sc).toInt())
                 setOnClickListener {
-                    // Нажатие на индикатор громкости ставит на паузу или возобновляет музыку
-                    sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                    // Открывает стандартную системную панель регулировки звука с ползунком
+                    try {
+                        audioManager.adjustStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            AudioManager.ADJUST_SAME,
+                            AudioManager.FLAG_SHOW_UI
+                        )
+                    } catch (_: Exception) { }
                 }
             }
             overlayVolText = volLabel
 
-            val btnMinus = makeBtn("−") { stepVolumeUniversal(false) }
+            val btnPlus = makeBtn("+") { stepVolumeUniversal(true) }
 
             val initialMusicVis = if (audioManager.isMusicActive) View.VISIBLE else View.GONE
             val prevBtn = makeBtn("⏮") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }.apply {
@@ -463,12 +564,21 @@ class SmartDriveService : Service(), LocationListener {
 
             val btnMute = makeBtn("🔇") { toggleMute() }
 
-            container.addView(btnPlus)
-            container.addView(volLabel)
+            val pinBtn = makeBtn(if (SettingsStore.overlayPinned) "📌" else "🔓", accentColorInt) {
+                SettingsStore.overlayPinned = !SettingsStore.overlayPinned
+                overlayPinBtn?.text = if (SettingsStore.overlayPinned) "📌" else "🔓"
+                SettingsStore.save(this)
+            }
+            overlayPinBtn = pinBtn
+
+            container.addView(dragHandle)
             container.addView(btnMinus)
+            container.addView(volLabel)
+            container.addView(btnPlus)
             container.addView(prevBtn)
             container.addView(nextBtn)
             container.addView(btnMute)
+            container.addView(pinBtn)
 
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -479,17 +589,18 @@ class SmartDriveService : Service(), LocationListener {
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
                 x = SettingsStore.overlayX
-                y = if (SettingsStore.overlayY == 0) 240 else SettingsStore.overlayY
+                y = SettingsStore.overlayY
             }
+            applySnapAnchorToParams(params)
+            overlayParams = params
 
-            // Перехват перетаскивания и чётких свайпов по всей площади пилюли (включая поверх кнопок)
             var initX = 0
             var initY = 0
             var downX = 0f
             var downY = 0f
             var isDragging = false
 
-            val swipeTouchListener = View.OnTouchListener { _, event ->
+            val dragAndSwipeListener = View.OnTouchListener { _, event ->
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         initX = params.x
@@ -500,15 +611,15 @@ class SmartDriveService : Service(), LocationListener {
                         false
                     }
                     MotionEvent.ACTION_MOVE -> {
+                        if (SettingsStore.overlayPinned) return@OnTouchListener false
                         val dx = event.rawX - downX
                         val dy = event.rawY - downY
-                        // Если свайп горизонтальный при включённых свайпах — не уводим окно вбок, ждём отпускания
-                        if (SettingsStore.overlaySwipesEnabled && abs(dx) > 45f && abs(dx) > abs(dy) * 1.3f) {
+                        if (SettingsStore.overlaySwipesEnabled && !isHoriz && abs(dx) > 45f && abs(dx) > abs(dy) * 1.4f) {
                             true
-                        } else if (abs(dx) > 18f || abs(dy) > 18f) {
+                        } else if (abs(dx) > 16f || abs(dy) > 16f) {
                             isDragging = true
-                            params.x = initX + dx.toInt()
-                            params.y = initY + dy.toInt()
+                            params.x = (initX + dx.toInt()).coerceAtLeast(0)
+                            params.y = (initY + dy.toInt()).coerceAtLeast(0)
                             windowManager.updateViewLayout(container, params)
                             true
                         } else {
@@ -518,18 +629,15 @@ class SmartDriveService : Service(), LocationListener {
                     MotionEvent.ACTION_UP -> {
                         val dx = event.rawX - downX
                         val dy = event.rawY - downY
-                        if (SettingsStore.overlaySwipesEnabled && abs(dx) > 55f && abs(dx) > abs(dy) * 1.2f) {
-                            if (dx > 0) {
-                                sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-                                AppLog.i("SWIPE", "Свайп вправо -> Следующий трек")
-                            } else {
-                                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-                                AppLog.i("SWIPE", "Свайп влево -> Предыдущий трек")
-                            }
+                        if (SettingsStore.overlaySwipesEnabled && abs(dx) > 60f && abs(dx) > abs(dy) * 1.3f) {
+                            if (dx > 0) sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                            else sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
                             true
-                        } else if (isDragging) {
+                        } else if (isDragging && !SettingsStore.overlayPinned) {
                             SettingsStore.overlayX = params.x
                             SettingsStore.overlayY = params.y
+                            applySnapAnchorToParams(params)
+                            windowManager.updateViewLayout(container, params)
                             SettingsStore.save(this)
                             true
                         } else {
@@ -540,14 +648,12 @@ class SmartDriveService : Service(), LocationListener {
                 }
             }
 
-            container.setOnTouchListener(swipeTouchListener)
-            for (i in 0 until container.childCount) {
-                container.getChildAt(i).setOnTouchListener(swipeTouchListener)
-            }
+            dragHandle.setOnTouchListener(dragAndSwipeListener)
+            container.setOnTouchListener(dragAndSwipeListener)
 
             windowManager.addView(container, params)
             overlayView = container
-            AppLog.i("OVERLAY", "Плавающая панель (масштаб ${(sc * 100).toInt()}%) активирована")
+            AppLog.i("OVERLAY", "Пилюля активна (${SettingsStore.overlayOrientation.title}, привязка: ${SettingsStore.overlaySnapAnchor.title})")
         } catch (e: Exception) {
             AppLog.e("OVERLAY", "Ошибка создания оверлея", e)
         }
@@ -557,29 +663,52 @@ class SmartDriveService : Service(), LocationListener {
         overlayView?.let {
             try { windowManager.removeView(it) } catch (_: Exception) { }
             overlayView = null
+            overlayParams = null
             overlayVolText = null
+            overlayPinBtn = null
             btnPrevTrack = null
             btnNextTrack = null
         }
     }
 
     /**
-     * Офлайн-голосовой ассистент с кастомным позывным именем (Vosk)
+     * Запуск голосового ассистента: приоритетно встроенная офлайн-модель Vosk,
+     * при отсутствии файлов модели в APK — автоматический переход на системный SpeechRecognizer.
      */
-    private fun startOfflineVoiceLoop() {
+    private fun startVoiceEngine() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             SettingsStore.voiceEngineStatus = "Нет доступа к микрофону!"
             AppLog.e("VOICE", "Не выдано разрешение RECORD_AUDIO")
             return
         }
         if (isListeningVoice) return
+
         if (voskModel != null) {
             startVoskRecognizer(voskModel!!)
             return
         }
+
+        if (voskUnpackAttempted) {
+            startFallbackSpeechRecognizer()
+            return
+        }
+
+        voskUnpackAttempted = true
         isListeningVoice = true
-        SettingsStore.voiceEngineStatus = "Загрузка русской модели..."
-        AppLog.i("VOICE", "Распаковка встроенной русской языковой модели...")
+        SettingsStore.voiceEngineStatus = "Проверка офлайн-модели..."
+
+        val hasModelFiles = try {
+            val list = assets.list("model-ru")
+            !list.isNullOrEmpty()
+        } catch (_: Exception) { false }
+
+        if (!hasModelFiles) {
+            AppLog.w("VOICE", "Модель model-ru не найдена в assets, включаю системный распознаватель")
+            isListeningVoice = false
+            startFallbackSpeechRecognizer()
+            return
+        }
+
         StorageService.unpack(
             this,
             "model-ru",
@@ -587,15 +716,14 @@ class SmartDriveService : Service(), LocationListener {
             { model ->
                 voskModel = model
                 isListeningVoice = false
-                AppLog.i("VOICE", "Русская офлайн-модель распакована")
                 if (SettingsStore.voiceAssistantEnabled) {
                     startVoskRecognizer(model)
                 }
             },
             { exception ->
                 isListeningVoice = false
-                SettingsStore.voiceEngineStatus = "Ошибка модели: ${exception.message}"
-                AppLog.e("VOICE", "Ошибка распаковки русской модели", exception)
+                AppLog.w("VOICE", "Vosk недоступен (${exception.message}), резервный распознаватель")
+                startFallbackSpeechRecognizer()
             }
         )
     }
@@ -620,20 +748,73 @@ class SmartDriveService : Service(), LocationListener {
                     }
                     override fun onFinalResult(hypothesis: String?) {}
                     override fun onError(e: Exception?) {
-                        SettingsStore.voiceEngineStatus = "Ошибка микрофона: ${e?.message}"
-                        AppLog.e("VOICE", "Сбой микрофона Vosk", e)
                         isListeningVoice = false
+                        AppLog.w("VOICE", "Ошибка Vosk SpeechService, переход на системный")
+                        startFallbackSpeechRecognizer()
                     }
                     override fun onTimeout() {}
                 })
             }
             isListeningVoice = true
-            SettingsStore.voiceEngineStatus = "Слушаю: «$wake ...»"
-            AppLog.i("VOICE", "Голосовой ассистент активен (имя: $wake)")
+            SettingsStore.voiceEngineStatus = "Офлайн Vosk · имя «$wake»"
         } catch (e: Exception) {
             isListeningVoice = false
-            SettingsStore.voiceEngineStatus = "Ошибка запуска: ${e.message}"
-            AppLog.e("VOICE", "Ошибка запуска Vosk SpeechService", e)
+            AppLog.w("VOICE", "Ошибка создания Vosk Recognizer", e)
+            startFallbackSpeechRecognizer()
+        }
+    }
+
+    private fun startFallbackSpeechRecognizer() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            SettingsStore.voiceEngineStatus = "Распознаватель речи недоступен на устройстве"
+            return
+        }
+        val wake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
+        activeWakeWordInRecognizer = wake
+        isListeningVoice = true
+        SettingsStore.voiceEngineStatus = "Системный голос · имя «$wake»"
+
+        try {
+            fallbackRecognizer?.destroy()
+            fallbackRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+                setRecognitionListener(object : AndroidSpeechListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) {
+                        if (SettingsStore.voiceAssistantEnabled) {
+                            handler.postDelayed({
+                                isListeningVoice = false
+                                if (SettingsStore.voiceAssistantEnabled) startFallbackSpeechRecognizer()
+                            }, 600L)
+                        } else {
+                            isListeningVoice = false
+                        }
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        matches?.firstOrNull()?.let { processVoicePhrase(it) }
+                        isListeningVoice = false
+                        if (SettingsStore.voiceAssistantEnabled) {
+                            handler.postDelayed({ startFallbackSpeechRecognizer() }, 300L)
+                        }
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                }
+                startListening(intent)
+            }
+        } catch (e: Exception) {
+            isListeningVoice = false
+            SettingsStore.voiceEngineStatus = "Ошибка запуска микрофона: ${e.message}"
         }
     }
 
@@ -655,12 +836,17 @@ class SmartDriveService : Service(), LocationListener {
         }
     }
 
-    private fun stopOfflineVoiceLoop() {
+    private fun stopVoiceEngine() {
         isListeningVoice = false
         try {
             voskSpeechService?.stop()
             voskSpeechService?.shutdown()
             voskSpeechService = null
+        } catch (_: Exception) { }
+        try {
+            fallbackRecognizer?.stopListening()
+            fallbackRecognizer?.destroy()
+            fallbackRecognizer = null
         } catch (_: Exception) { }
     }
 
@@ -677,6 +863,7 @@ class SmartDriveService : Service(), LocationListener {
             sendBroadcast(Intent(if (up) "com.syu.ms.action.VOLUME_UP" else "com.syu.ms.action.VOLUME_DOWN"))
             sendBroadcast(Intent(if (up) "com.ts.MainUI.VOLUME_UP" else "com.ts.MainUI.VOLUME_DOWN"))
             audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
+            SettingsStore.baseVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
             if (checkRootAvailable()) {
                 Runtime.getRuntime().exec(arrayOf("su", "-c", "input keyevent $keyCode"))
             }
@@ -685,9 +872,6 @@ class SmartDriveService : Service(), LocationListener {
         }
     }
 
-    /**
-     * Надёжный Mute: запоминает уровень громкости, убирает звук в 0 и возвращает его при повторном нажатии
-     */
     private fun toggleMute() {
         try {
             val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -696,14 +880,13 @@ class SmartDriveService : Service(), LocationListener {
                 SettingsStore.isMuted = true
                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
                 audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-                AppLog.i("AUDIO", "Звук выключен (Mute), сохранено: $current")
             } else {
                 SettingsStore.isMuted = false
                 val restore = SettingsStore.volumeBeforeMute.coerceAtLeast(4)
                 audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, restore, 0)
-                AppLog.i("AUDIO", "Звук восстановлен до: $restore")
             }
+            SettingsStore.baseVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         } catch (e: Exception) {
             AppLog.e("AUDIO", "Ошибка переключения Mute", e)
         }
@@ -744,7 +927,7 @@ class SmartDriveService : Service(), LocationListener {
     override fun onDestroy() {
         handler.removeCallbacks(controlLoop)
         removeFloatingOverlay()
-        stopOfflineVoiceLoop()
+        stopVoiceEngine()
         try {
             unregisterReceiver(canReceiver)
             unregisterReceiver(driveEventsReceiver)
