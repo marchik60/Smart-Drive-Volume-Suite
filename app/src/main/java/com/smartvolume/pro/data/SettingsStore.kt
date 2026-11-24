@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.util.Calendar
 
 enum class AppThemeMode(val title: String) {
     AIR_3D("Air 3D (Светлая)"),
@@ -34,8 +35,21 @@ enum class ScreenOverrideMode(val title: String) {
     FORCE_PORTRAIT("Принудительно Вертикальный (Tesla)")
 }
 
+enum class OverlayOrientation(val title: String) {
+    VERTICAL("Вертикальная"),
+    HORIZONTAL("Горизонтальная")
+}
+
+enum class SnapAnchor(val title: String) {
+    LEFT("Влево"),
+    CENTER_V("Центр"),
+    RIGHT("Вправо"),
+    TOP("Вверх"),
+    CENTER_H("Центр"),
+    BOTTOM("Вниз")
+}
+
 object SettingsStore {
-    // Основные состояния в реальном времени
     var isEnabled by mutableStateOf(true)
     var baseVolume by mutableIntStateOf(12)
     var currentSpeedKmh by mutableFloatStateOf(0f)
@@ -45,14 +59,12 @@ object SettingsStore {
     var isMuted by mutableStateOf(false)
     var volumeBeforeMute by mutableIntStateOf(10)
 
-    // Координаты (текущие и последняя точка парковки)
     var lastLatitude by mutableStateOf<Double?>(null)
     var lastLongitude by mutableStateOf<Double?>(null)
     var parkedLat by mutableStateOf<Double?>(null)
     var parkedLon by mutableStateOf<Double?>(null)
     var parkedTime by mutableStateOf("")
 
-    // Кривая громкости по 5 точкам [0, 40, 80, 120, 150] км/ч
     val curvePoints = mutableStateListOf(0, 1, 3, 5, 7)
     var activePreset by mutableStateOf("Город")
     var smoothingSeconds by mutableIntStateOf(3)
@@ -63,10 +75,14 @@ object SettingsStore {
     // Плавающий оверлей (Пилюля) и свайпы
     var overlayEnabled by mutableStateOf(false)
     var overlayScale by mutableFloatStateOf(1.0f)
-    var overlayAlpha by mutableFloatStateOf(0.90f)
+    var overlayAlpha by mutableFloatStateOf(0.92f)
     var overlaySwipesEnabled by mutableStateOf(true)
-    var overlayX by mutableIntStateOf(18)
-    var overlayY by mutableIntStateOf(0)
+    var overlayOrientation by mutableStateOf(OverlayOrientation.VERTICAL)
+    var overlaySnapAnchor by mutableStateOf(SnapAnchor.LEFT)
+    var overlayPinned by mutableStateOf(false)
+    var overlayX by mutableIntStateOf(16)
+    var overlayY by mutableIntStateOf(240)
+    var isNightActive by mutableStateOf(true)
 
     // Голосовой помощник с настраиваемым именем
     var voiceAssistantEnabled by mutableStateOf(false)
@@ -74,7 +90,7 @@ object SettingsStore {
     var voiceEngineStatus by mutableStateOf("Выключен")
     var lastVoiceHeard by mutableStateOf("—")
 
-    // Настройки смартфона (изначально авто-модем выключен до ручного включения и выдачи прав)
+    // Настройки смартфона
     var carBluetoothName by mutableStateOf("")
     var headsetBluetoothName by mutableStateOf("")
     var isCarConnected by mutableStateOf(false)
@@ -91,6 +107,27 @@ object SettingsStore {
     var screenOverrideMode by mutableStateOf(ScreenOverrideMode.AUTO)
     var uiScale by mutableFloatStateOf(1.0f)
 
+    fun resolveIsNight(): Boolean {
+        return when (dayNightAutoMode) {
+            DayNightAutoMode.MANUAL -> when (themeMode) {
+                AppThemeMode.AIR_3D -> false
+                else -> true
+            }
+            DayNightAutoMode.SCHEDULE -> {
+                val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                hour < 7 || hour >= 20
+            }
+            DayNightAutoMode.SYSTEM -> {
+                val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                when (themeMode) {
+                    AppThemeMode.AIR_3D -> false
+                    AppThemeMode.WARM_AMBER -> true
+                    else -> hour < 7 || hour >= 20
+                }
+            }
+        }
+    }
+
     fun load(context: Context) {
         val prefs = context.getSharedPreferences("smart_drive_prefs", Context.MODE_PRIVATE)
         isEnabled = prefs.getBoolean("isEnabled", true)
@@ -102,10 +139,13 @@ object SettingsStore {
 
         overlayEnabled = prefs.getBoolean("overlayEnabled", false)
         overlayScale = prefs.getFloat("overlayScale", 1.0f)
-        overlayAlpha = prefs.getFloat("overlayAlpha", 0.90f)
+        overlayAlpha = prefs.getFloat("overlayAlpha", 0.92f)
         overlaySwipesEnabled = prefs.getBoolean("overlaySwipesEnabled", true)
-        overlayX = prefs.getInt("overlayX", 18)
-        overlayY = prefs.getInt("overlayY", 0)
+        overlayOrientation = OverlayOrientation.entries.getOrElse(prefs.getInt("overlayOrientation", 0)) { OverlayOrientation.VERTICAL }
+        overlaySnapAnchor = SnapAnchor.entries.getOrElse(prefs.getInt("overlaySnapAnchor", 0)) { SnapAnchor.LEFT }
+        overlayPinned = prefs.getBoolean("overlayPinned", false)
+        overlayX = prefs.getInt("overlayX", 16)
+        overlayY = prefs.getInt("overlayY", 240)
 
         voiceAssistantEnabled = prefs.getBoolean("voiceAssistantEnabled", false)
         wakeWord = prefs.getString("wakeWord", "марчик") ?: "марчик"
@@ -137,9 +177,11 @@ object SettingsStore {
         dayNightAutoMode = DayNightAutoMode.entries.getOrElse(prefs.getInt("dayNightAutoMode", 1)) { DayNightAutoMode.SYSTEM }
         speedSourceMode = SpeedSourceMode.entries.getOrElse(prefs.getInt("speedSourceMode", 0)) { SpeedSourceMode.HYBRID }
         screenOverrideMode = ScreenOverrideMode.entries.getOrElse(prefs.getInt("screenOverrideMode", 0)) { ScreenOverrideMode.AUTO }
+        isNightActive = resolveIsNight()
     }
 
     fun save(context: Context) {
+        isNightActive = resolveIsNight()
         val prefs = context.getSharedPreferences("smart_drive_prefs", Context.MODE_PRIVATE)
         prefs.edit()
             .putBoolean("isEnabled", isEnabled)
@@ -152,6 +194,9 @@ object SettingsStore {
             .putFloat("overlayScale", overlayScale)
             .putFloat("overlayAlpha", overlayAlpha)
             .putBoolean("overlaySwipesEnabled", overlaySwipesEnabled)
+            .putInt("overlayOrientation", overlayOrientation.ordinal)
+            .putInt("overlaySnapAnchor", overlaySnapAnchor.ordinal)
+            .putBoolean("overlayPinned", overlayPinned)
             .putInt("overlayX", overlayX)
             .putInt("overlayY", overlayY)
             .putBoolean("voiceAssistantEnabled", voiceAssistantEnabled)
