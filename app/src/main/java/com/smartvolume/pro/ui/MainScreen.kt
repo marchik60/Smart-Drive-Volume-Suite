@@ -23,7 +23,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -43,7 +42,11 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.smartvolume.pro.data.*
+import com.smartvolume.pro.service.HotspotAccessibilityService
 import kotlin.math.roundToInt
 
 @Composable
@@ -241,7 +244,6 @@ private fun SpeedometerCard(
             .border(1.dp, palette.cardBorder, RoundedCornerShape(24.dp))
             .padding(18.dp)
     ) {
-        // Верхний ряд: слева спутники/источник, справа статус подписки PRO
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -318,13 +320,12 @@ private fun ControlAndSuiteCard(palette: SmartPalette, modifier: Modifier) {
             .padding(18.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Блок автогромкости
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Text("Автогромкость", color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Text("Пресет: ${SettingsStore.activePreset}", color = palette.textSecondary, fontSize = 12.sp)
             }
@@ -354,7 +355,6 @@ private fun ControlAndSuiteCard(palette: SmartPalette, modifier: Modifier) {
             )
         }
 
-        // Быстрые переключатели модулей (Оверлей и Голос «Марчик») + Кнопка «Найти автомобиль»
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QuickModuleToggle(
@@ -371,8 +371,9 @@ private fun ControlAndSuiteCard(palette: SmartPalette, modifier: Modifier) {
                     }
                 }
 
+                val voiceTitle = SettingsStore.wakeWord.replaceFirstChar { it.uppercase() }.ifBlank { "Марчик" }
                 QuickModuleToggle(
-                    title = "Марчик",
+                    title = voiceTitle,
                     active = SettingsStore.voiceAssistantEnabled,
                     palette = palette,
                     modifier = Modifier.weight(1f)
@@ -382,7 +383,6 @@ private fun ControlAndSuiteCard(palette: SmartPalette, modifier: Modifier) {
                 }
             }
 
-            // Кнопка «Найти автомобиль»
             Button(
                 onClick = {
                     if (SettingsStore.isCarConnected || HardwareInfo.isHeadUnit()) {
@@ -435,6 +435,8 @@ private fun QuickModuleToggle(
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
         )
     }
@@ -470,7 +472,6 @@ private fun SettingsDialog(
                 }
             }
 
-            // Компактная сетка вкладок без обрезания текста
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TabChip(tabs[0], selectedTab == 0, palette, Modifier.weight(1f)) { selectedTab = 0 }
@@ -627,12 +628,22 @@ private fun CurveSettingsTab(palette: SmartPalette, context: Context) {
             valueRange = 1f..8f,
             steps = 6
         )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Text("Безопасный старт ГУ (до ${SettingsStore.safeStartVolume})", color = palette.textPrimary, fontSize = 14.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "Безопасный старт ГУ (до ${SettingsStore.safeStartVolume})",
+                color = palette.textPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
             Switch(checked = SettingsStore.safeStartEnabled, onCheckedChange = { SettingsStore.safeStartEnabled = it; SettingsStore.save(context) })
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Text("Умный светофор (тише на 0 км/ч)", color = palette.textPrimary, fontSize = 14.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "Умный светофор (тише на 0 км/ч)",
+                color = palette.textPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
             Switch(checked = SettingsStore.trafficLightMuteEnabled, onCheckedChange = { SettingsStore.trafficLightMuteEnabled = it; SettingsStore.save(context) })
         }
     }
@@ -692,7 +703,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Свайпы влево/вправо по пилюле (треки)",
+                text = "Управление свайпами (влево / вправо)",
                 color = palette.textPrimary,
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -707,7 +718,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
         }
 
         Text(
-            text = "Подсказка: перетаскивайте пилюлю в любое место экрана. Нажмите на цифру громкости для Паузы / Воспроизведения.",
+            text = "Перетаскивайте пилюлю в любое место экрана. Нажмите на цифру громкости для Паузы / Воспроизведения. Кнопки треков появляются во время музыки.",
             color = palette.textSecondary,
             fontSize = 11.sp
         )
@@ -756,8 +767,32 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
     }
 }
 
+private fun isAccessibilityServiceEnabled(context: Context): Boolean {
+    val expectedId = "${context.packageName}/${HotspotAccessibilityService::class.java.name}"
+    val enabledServices = Settings.Secure.getString(
+        context.contentResolver,
+        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+    ) ?: return false
+    return enabledServices.split(':').any { it.equals(expectedId, ignoreCase = true) }
+}
+
 @Composable
 private fun PhoneDriverSettingsTab(palette: SmartPalette, context: Context) {
+    var hasAccessibility by remember { mutableStateOf(isAccessibilityServiceEnabled(context)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasAccessibility = isAccessibilityServiceEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val wantsHotspot = SettingsStore.autoHotspotOnBt || SettingsStore.autoHotspotOnSpeed20
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -775,7 +810,13 @@ private fun PhoneDriverSettingsTab(palette: SmartPalette, context: Context) {
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
-            Switch(checked = SettingsStore.autoHotspotOnBt, onCheckedChange = { SettingsStore.autoHotspotOnBt = it; SettingsStore.save(context) })
+            Switch(
+                checked = SettingsStore.autoHotspotOnBt,
+                onCheckedChange = {
+                    SettingsStore.autoHotspotOnBt = it
+                    SettingsStore.save(context)
+                }
+            )
         }
 
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -785,28 +826,77 @@ private fun PhoneDriverSettingsTab(palette: SmartPalette, context: Context) {
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
-            Switch(checked = SettingsStore.autoHotspotOnSpeed20, onCheckedChange = { SettingsStore.autoHotspotOnSpeed20 = it; SettingsStore.save(context) })
+            Switch(
+                checked = SettingsStore.autoHotspotOnSpeed20,
+                onCheckedChange = {
+                    SettingsStore.autoHotspotOnSpeed20 = it
+                    SettingsStore.save(context)
+                }
+            )
         }
 
-        // Кнопка 1: Снятие ограничения Android 13-15 для APK не из маркета
-        OutlinedButton(
-            onClick = {
-                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-                context.startActivity(intent)
-            },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Text("1. О приложении → Три точки → Разрешить доступ", fontSize = 12.sp, textAlign = TextAlign.Center)
-        }
-
-        // Кнопка 2: Переход в Доступность
-        OutlinedButton(
-            onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Text("2. Открыть Доступность (включить Smart Drive)", fontSize = 12.sp, textAlign = TextAlign.Center)
+        if (wantsHotspot) {
+            if (!hasAccessibility) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFFF59E0B).copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                        .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Требуется подтверждение в системе (1 раз):",
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "1) Нажмите «Дать разрешение» -> откроется Доступность -> включите Smart Drive Suite.\n2) Если пункт серый — нажмите ниже «Снять ограничение» (три точки в углу -> Разрешить).",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp
+                    )
+                    Button(
+                        onClick = {
+                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                    ) {
+                        Text("Дать разрешение", fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(
+                        onClick = {
+                            val intent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            context.startActivity(intent)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Снять ограничение (если пункт в Доступности серый)", fontSize = 11.sp, color = palette.accent)
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.accentSecondary.copy(alpha = 0.15f), RoundedCornerShape(10.dp))
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = palette.accentSecondary, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Разрешение активно — авто-модем готов к работе",
+                        color = palette.accentSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
 
         HorizontalDivider(color = palette.cardBorder)
@@ -819,7 +909,13 @@ private fun PhoneDriverSettingsTab(palette: SmartPalette, context: Context) {
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
-            Switch(checked = SettingsStore.splitAudioRoutingEnabled, onCheckedChange = { SettingsStore.splitAudioRoutingEnabled = it; SettingsStore.save(context) })
+            Switch(
+                checked = SettingsStore.splitAudioRoutingEnabled,
+                onCheckedChange = {
+                    SettingsStore.splitAudioRoutingEnabled = it
+                    SettingsStore.save(context)
+                }
+            )
         }
 
         HorizontalDivider(color = palette.cardBorder)
