@@ -1,5 +1,11 @@
 package com.smartvolume.pro.service
 
+import org.json.JSONObject
+import org.vosk.Model
+import org.vosk.Recognizer
+import org.vosk.android.RecognitionListener as VoskRecognitionListener
+import org.vosk.android.SpeechService
+import org.vosk.android.StorageService
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
