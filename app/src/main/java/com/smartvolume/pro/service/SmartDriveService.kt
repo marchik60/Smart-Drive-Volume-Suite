@@ -47,7 +47,6 @@ import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.SnapAnchor
 import com.smartvolume.pro.data.SpeedSourceMode
-import com.smartvolume.pro.ui.getActivePalette
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -295,7 +294,6 @@ class SmartDriveService : Service(), LocationListener {
         val calibratedSpeed = (rawSpeed * (1f + SettingsStore.speedCalibrationPercent / 100f)).coerceAtLeast(0f)
         SettingsStore.currentSpeedKmh = calibratedSpeed
 
-        // Авто-модем на смартфоне при скорости > 20 км/ч
         if (!HardwareInfo.isHeadUnit() && SettingsStore.autoHotspotOnSpeed20 && !SettingsStore.isHotspotActive) {
             if (calibratedSpeed > 20f) {
                 if (speedOver20Since == 0L) speedOver20Since = now
@@ -307,7 +305,6 @@ class SmartDriveService : Service(), LocationListener {
             }
         }
 
-        // Обновление плавающей панели: масштаб, ориентация, привязка, тема День/Ночь, живая громкость и кнопки треков
         if (SettingsStore.overlayEnabled) {
             val needRebuild = overlayView == null ||
                 abs(lastOverlayScale - SettingsStore.overlayScale) > 0.02f ||
@@ -333,7 +330,6 @@ class SmartDriveService : Service(), LocationListener {
             removeFloatingOverlay()
         }
 
-        // Управление голосовым ассистентом
         val currentWake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
         if (SettingsStore.voiceAssistantEnabled) {
             if (!isListeningVoice) {
@@ -352,7 +348,6 @@ class SmartDriveService : Service(), LocationListener {
             return
         }
 
-        // Умный светофор
         if (SettingsStore.trafficLightMuteEnabled && calibratedSpeed < 2f && SettingsStore.activeSpeedSource != "ПОИСК") {
             if (stoppedSince == 0L) stoppedSince = now
             if (!isTrafficMuted && (now - stoppedSince) > 5000L) {
@@ -368,7 +363,6 @@ class SmartDriveService : Service(), LocationListener {
             }
         }
 
-        // Плавная регулировка по кривой скорости
         val targetBoost = SettingsStore.calculateTargetBoost(calibratedSpeed)
         if (targetBoost != pendingTargetBoost) {
             pendingTargetBoost = targetBoost
@@ -460,38 +454,31 @@ class SmartDriveService : Service(), LocationListener {
         SettingsStore.overlayY = params.y
     }
 
-    /**
-     * Плавающая панель («Пилюля»):
-     * - Синхронизируется с темой День/Ночь
-     * - Вертикальная или горизонтальная ориентация
-     * - Ручка перетаскивания сверху + жёсткая привязка к краям/центру + кнопка «Закреп» снизу
-     * - Реальная громкость + открытие системного слайдера при нажатии на цифру
-     * - Кнопки треков только во время воспроизведения музыки + свайпы
-     */
     @SuppressLint("ClickableViewAccessibility")
     private fun showFloatingOverlay() {
         if (!Settings.canDrawOverlays(this) || overlayView != null) return
         try {
             val sc = SettingsStore.overlayScale
             val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
-            val palette = getActivePalette()
+            val isNight = SettingsStore.isNightActive
 
             lastOverlayScale = sc
             lastOverlayOrientation = SettingsStore.overlayOrientation
             lastOverlayAnchor = SettingsStore.overlaySnapAnchor
-            lastNightState = SettingsStore.isNightActive
+            lastNightState = isNight
 
-            val bgColorInt = if (SettingsStore.isNightActive) {
+            val bgColorInt = if (isNight) {
                 Color.parseColor("#EB0F172A")
             } else {
                 Color.parseColor("#F5FFFFFF")
             }
-            val borderColorInt = when (SettingsStore.isNightActive) {
-                true -> Color.parseColor("#38BDF8")
-                false -> Color.parseColor("#0284C7")
+            val borderColorInt = if (isNight) {
+                Color.parseColor("#38BDF8")
+            } else {
+                Color.parseColor("#0284C7")
             }
-            val textColorInt = if (SettingsStore.isNightActive) Color.WHITE else Color.parseColor("#0F172A")
-            val accentColorInt = if (SettingsStore.isNightActive) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
+            val textColorInt = if (isNight) Color.WHITE else Color.parseColor("#0F172A")
+            val accentColorInt = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
 
             val container = LinearLayout(this).apply {
                 orientation = if (isHoriz) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
@@ -519,7 +506,6 @@ class SmartDriveService : Service(), LocationListener {
                 setOnClickListener { onClick() }
             }
 
-            // Ручка перетаскивания сверху (или слева при горизонтальной ориентации)
             val dragHandle = TextView(this).apply {
                 text = if (isHoriz) "⋮" else "⋯"
                 textSize = 14f * sc
@@ -538,7 +524,6 @@ class SmartDriveService : Service(), LocationListener {
                 gravity = Gravity.CENTER
                 setPadding((8 * sc).toInt(), (6 * sc).toInt(), (8 * sc).toInt(), (6 * sc).toInt())
                 setOnClickListener {
-                    // Открывает стандартную системную панель регулировки звука с ползунком
                     try {
                         audioManager.adjustStreamVolume(
                             AudioManager.STREAM_MUSIC,
@@ -671,10 +656,6 @@ class SmartDriveService : Service(), LocationListener {
         }
     }
 
-    /**
-     * Запуск голосового ассистента: приоритетно встроенная офлайн-модель Vosk,
-     * при отсутствии файлов модели в APK — автоматический переход на системный SpeechRecognizer.
-     */
     private fun startVoiceEngine() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             SettingsStore.voiceEngineStatus = "Нет доступа к микрофону!"
@@ -749,7 +730,7 @@ class SmartDriveService : Service(), LocationListener {
                     override fun onFinalResult(hypothesis: String?) {}
                     override fun onError(e: Exception?) {
                         isListeningVoice = false
-                        AppLog.w("VOICE", "Ошибка Vosk SpeechService, переход на системный")
+                        AppLog.w("VOICE", "Ошибка Vosk SpeechService (${e?.message}), переход на системный")
                         startFallbackSpeechRecognizer()
                     }
                     override fun onTimeout() {}
@@ -759,7 +740,7 @@ class SmartDriveService : Service(), LocationListener {
             SettingsStore.voiceEngineStatus = "Офлайн Vosk · имя «$wake»"
         } catch (e: Exception) {
             isListeningVoice = false
-            AppLog.w("VOICE", "Ошибка создания Vosk Recognizer", e)
+            AppLog.w("VOICE", "Ошибка создания Vosk Recognizer (${e.message})")
             startFallbackSpeechRecognizer()
         }
     }
