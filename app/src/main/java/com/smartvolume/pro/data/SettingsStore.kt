@@ -35,7 +35,6 @@ enum class ScreenOverrideMode(val title: String) {
 }
 
 object SettingsStore {
-    // Основные состояния в реальном времени
     var isEnabled by mutableStateOf(true)
     var baseVolume by mutableIntStateOf(12)
     var currentSpeedKmh by mutableFloatStateOf(0f)
@@ -43,15 +42,14 @@ object SettingsStore {
     var activeSpeedSource by mutableStateOf("ПОИСК")
     var connectedSatellites by mutableIntStateOf(0)
     var isMuted by mutableStateOf(false)
+    var volumeBeforeMute by mutableIntStateOf(10)
 
-    // Координаты (текущие и последняя точка парковки)
     var lastLatitude by mutableStateOf<Double?>(null)
     var lastLongitude by mutableStateOf<Double?>(null)
     var parkedLat by mutableStateOf<Double?>(null)
     var parkedLon by mutableStateOf<Double?>(null)
     var parkedTime by mutableStateOf("")
 
-    // Кривая громкости по 5 точкам [0, 40, 80, 120, 150] км/ч
     val curvePoints = mutableStateListOf(0, 1, 3, 5, 7)
     var activePreset by mutableStateOf("Город")
     var smoothingSeconds by mutableIntStateOf(3)
@@ -59,16 +57,21 @@ object SettingsStore {
     var safeStartVolume by mutableIntStateOf(10)
     var trafficLightMuteEnabled by mutableStateOf(true)
 
-    // Плавающий оверлей (пилюля) и свайпы
+    // Плавающий оверлей (Пилюля) и свайпы
     var overlayEnabled by mutableStateOf(false)
-    var overlayAlpha by mutableFloatStateOf(0.88f)
+    var overlayScale by mutableFloatStateOf(1.0f)
+    var overlayAlpha by mutableFloatStateOf(0.90f)
     var overlaySwipesEnabled by mutableStateOf(true)
+    var overlayX by mutableIntStateOf(18)
+    var overlayY by mutableIntStateOf(0)
 
-    // Голосовой помощник «Марчик»
+    // Голосовой помощник с настраиваемым именем
     var voiceAssistantEnabled by mutableStateOf(false)
-    var lastVoiceHeard by mutableStateOf("Ожидание: «Марчик...»")
+    var wakeWord by mutableStateOf("марчик")
+    var voiceEngineStatus by mutableStateOf("Выключен")
+    var lastVoiceHeard by mutableStateOf("—")
 
-    // Настройки для смартфона (Режим водителя)
+    // Настройки смартфона
     var carBluetoothName by mutableStateOf("")
     var headsetBluetoothName by mutableStateOf("")
     var isCarConnected by mutableStateOf(false)
@@ -95,10 +98,14 @@ object SettingsStore {
         trafficLightMuteEnabled = prefs.getBoolean("trafficLightMuteEnabled", true)
 
         overlayEnabled = prefs.getBoolean("overlayEnabled", false)
-        overlayAlpha = prefs.getFloat("overlayAlpha", 0.88f)
+        overlayScale = prefs.getFloat("overlayScale", 1.0f)
+        overlayAlpha = prefs.getFloat("overlayAlpha", 0.90f)
         overlaySwipesEnabled = prefs.getBoolean("overlaySwipesEnabled", true)
+        overlayX = prefs.getInt("overlayX", 18)
+        overlayY = prefs.getInt("overlayY", 0)
 
         voiceAssistantEnabled = prefs.getBoolean("voiceAssistantEnabled", false)
+        wakeWord = prefs.getString("wakeWord", "марчик") ?: "марчик"
 
         carBluetoothName = prefs.getString("carBluetoothName", "") ?: ""
         headsetBluetoothName = prefs.getString("headsetBluetoothName", "") ?: ""
@@ -139,9 +146,13 @@ object SettingsStore {
             .putInt("safeStartVolume", safeStartVolume)
             .putBoolean("trafficLightMuteEnabled", trafficLightMuteEnabled)
             .putBoolean("overlayEnabled", overlayEnabled)
+            .putFloat("overlayScale", overlayScale)
             .putFloat("overlayAlpha", overlayAlpha)
             .putBoolean("overlaySwipesEnabled", overlaySwipesEnabled)
+            .putInt("overlayX", overlayX)
+            .putInt("overlayY", overlayY)
             .putBoolean("voiceAssistantEnabled", voiceAssistantEnabled)
+            .putString("wakeWord", wakeWord.trim().lowercase().ifEmpty { "марчик" })
             .putString("carBluetoothName", carBluetoothName)
             .putString("headsetBluetoothName", headsetBluetoothName)
             .putBoolean("autoHotspotOnBt", autoHotspotOnBt)
