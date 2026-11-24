@@ -35,6 +35,7 @@ enum class ScreenOverrideMode(val title: String) {
 }
 
 object SettingsStore {
+    // Основные состояния в реальном времени
     var isEnabled by mutableStateOf(true)
     var baseVolume by mutableIntStateOf(12)
     var currentSpeedKmh by mutableFloatStateOf(0f)
@@ -44,12 +45,14 @@ object SettingsStore {
     var isMuted by mutableStateOf(false)
     var volumeBeforeMute by mutableIntStateOf(10)
 
+    // Координаты (текущие и последняя точка парковки)
     var lastLatitude by mutableStateOf<Double?>(null)
     var lastLongitude by mutableStateOf<Double?>(null)
     var parkedLat by mutableStateOf<Double?>(null)
     var parkedLon by mutableStateOf<Double?>(null)
     var parkedTime by mutableStateOf("")
 
+    // Кривая громкости по 5 точкам [0, 40, 80, 120, 150] км/ч
     val curvePoints = mutableStateListOf(0, 1, 3, 5, 7)
     var activePreset by mutableStateOf("Город")
     var smoothingSeconds by mutableIntStateOf(3)
@@ -71,12 +74,12 @@ object SettingsStore {
     var voiceEngineStatus by mutableStateOf("Выключен")
     var lastVoiceHeard by mutableStateOf("—")
 
-    // Настройки смартфона
+    // Настройки смартфона (изначально авто-модем выключен до ручного включения и выдачи прав)
     var carBluetoothName by mutableStateOf("")
     var headsetBluetoothName by mutableStateOf("")
     var isCarConnected by mutableStateOf(false)
-    var autoHotspotOnBt by mutableStateOf(true)
-    var autoHotspotOnSpeed20 by mutableStateOf(true)
+    var autoHotspotOnBt by mutableStateOf(false)
+    var autoHotspotOnSpeed20 by mutableStateOf(false)
     var isHotspotActive by mutableStateOf(false)
     var splitAudioRoutingEnabled by mutableStateOf(true)
 
@@ -109,8 +112,8 @@ object SettingsStore {
 
         carBluetoothName = prefs.getString("carBluetoothName", "") ?: ""
         headsetBluetoothName = prefs.getString("headsetBluetoothName", "") ?: ""
-        autoHotspotOnBt = prefs.getBoolean("autoHotspotOnBt", true)
-        autoHotspotOnSpeed20 = prefs.getBoolean("autoHotspotOnSpeed20", true)
+        autoHotspotOnBt = prefs.getBoolean("autoHotspotOnBt", false)
+        autoHotspotOnSpeed20 = prefs.getBoolean("autoHotspotOnSpeed20", false)
         splitAudioRoutingEnabled = prefs.getBoolean("splitAudioRoutingEnabled", true)
 
         val pLat = prefs.getFloat("parkedLat", 0f)
