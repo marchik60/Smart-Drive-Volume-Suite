@@ -649,8 +649,17 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("Плавающая панель (Пилюля)", color = palette.textPrimary, fontWeight = FontWeight.Bold)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Text("Показывать поверх всех окон", color = palette.textPrimary, fontSize = 14.sp)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Показывать поверх всех окон",
+                color = palette.textPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
             Switch(
                 checked = SettingsStore.overlayEnabled,
                 onCheckedChange = {
@@ -663,20 +672,84 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
                 }
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Text("Свайпы влево/вправо для треков", color = palette.textPrimary, fontSize = 14.sp)
-            Switch(checked = SettingsStore.overlaySwipesEnabled, onCheckedChange = { SettingsStore.overlaySwipesEnabled = it; SettingsStore.save(context) })
+
+        Text(
+            text = "Размер панели: ${(SettingsStore.overlayScale * 100).roundToInt()}%",
+            color = palette.textPrimary,
+            fontSize = 13.sp
+        )
+        Slider(
+            value = SettingsStore.overlayScale,
+            onValueChange = {
+                SettingsStore.overlayScale = it
+                SettingsStore.save(context)
+            },
+            valueRange = 0.7f..1.5f
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Свайпы влево/вправо по пилюле (треки)",
+                color = palette.textPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
+            Switch(
+                checked = SettingsStore.overlaySwipesEnabled,
+                onCheckedChange = {
+                    SettingsStore.overlaySwipesEnabled = it
+                    SettingsStore.save(context)
+                }
+            )
         }
+
+        Text(
+            text = "Подсказка: перетаскивайте пилюлю в любое место экрана. Нажмите на цифру громкости для Паузы / Воспроизведения.",
+            color = palette.textSecondary,
+            fontSize = 11.sp
+        )
 
         HorizontalDivider(color = palette.cardBorder)
 
-        Text("Офлайн-ассистент «Марчик»", color = palette.textPrimary, fontWeight = FontWeight.Bold)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Text("Голосовое управление без интернета", color = palette.textPrimary, fontSize = 14.sp)
-            Switch(checked = SettingsStore.voiceAssistantEnabled, onCheckedChange = { SettingsStore.voiceAssistantEnabled = it; SettingsStore.save(context) })
+        Text("Офлайн-голосовой ассистент", color = palette.textPrimary, fontWeight = FontWeight.Bold)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Голосовое управление без интернета",
+                color = palette.textPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
+            Switch(
+                checked = SettingsStore.voiceAssistantEnabled,
+                onCheckedChange = {
+                    SettingsStore.voiceAssistantEnabled = it
+                    SettingsStore.save(context)
+                }
+            )
         }
+
+        OutlinedTextField(
+            value = SettingsStore.wakeWord,
+            onValueChange = {
+                SettingsStore.wakeWord = it
+                SettingsStore.save(context)
+            },
+            label = { Text("Имя ассистента (на что отзываться)", fontSize = 12.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        )
+
+        val wName = SettingsStore.wakeWord.ifBlank { "марчик" }
         Text(
-            text = "Команды: «Марчик громче», «тише», «мут», «дальше», «назад», «пауза», «играй».\nПоследнее: ${SettingsStore.lastVoiceHeard}",
+            text = "Статус: ${SettingsStore.voiceEngineStatus}\nКоманды: «$wName громче», «тише», «мут», «дальше», «назад», «пауза», «играй».\nУслышано: ${SettingsStore.lastVoiceHeard}",
             color = palette.textSecondary,
             fontSize = 12.sp
         )
@@ -694,28 +767,58 @@ private fun PhoneDriverSettingsTab(palette: SmartPalette, context: Context) {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("Авто-раздача интернета (без Root)", color = palette.textPrimary, fontWeight = FontWeight.Bold)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Text("Включать при Bluetooth авто", color = palette.textPrimary, fontSize = 14.sp)
+
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Включать при Bluetooth авто",
+                color = palette.textPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
             Switch(checked = SettingsStore.autoHotspotOnBt, onCheckedChange = { SettingsStore.autoHotspotOnBt = it; SettingsStore.save(context) })
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Text("Включать при скорости > 20 км/ч", color = palette.textPrimary, fontSize = 14.sp)
+
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Включать при скорости > 20 км/ч",
+                color = palette.textPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
             Switch(checked = SettingsStore.autoHotspotOnSpeed20, onCheckedChange = { SettingsStore.autoHotspotOnSpeed20 = it; SettingsStore.save(context) })
         }
 
+        // Кнопка 1: Снятие ограничения Android 13-15 для APK не из маркета
+        OutlinedButton(
+            onClick = {
+                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                context.startActivity(intent)
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Text("1. О приложении → Три точки → Разрешить доступ", fontSize = 12.sp, textAlign = TextAlign.Center)
+        }
+
+        // Кнопка 2: Переход в Доступность
         OutlinedButton(
             onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp)
         ) {
-            Text("Выдать разрешение авто-модема (Accessibility)", fontSize = 12.sp)
+            Text("2. Открыть Доступность (включить Smart Drive)", fontSize = 12.sp, textAlign = TextAlign.Center)
         }
 
         HorizontalDivider(color = palette.cardBorder)
 
         Text("Маршрутизация звука (Музыка / Гарнитура)", color = palette.textPrimary, fontWeight = FontWeight.Bold)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Text("Звонки в гарнитуру, музыка в авто", color = palette.textPrimary, fontSize = 14.sp)
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Звонки в гарнитуру, музыка в авто",
+                color = palette.textPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
             Switch(checked = SettingsStore.splitAudioRoutingEnabled, onCheckedChange = { SettingsStore.splitAudioRoutingEnabled = it; SettingsStore.save(context) })
         }
 
