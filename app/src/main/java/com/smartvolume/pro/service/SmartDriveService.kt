@@ -43,6 +43,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.HardwareInfo
+import com.smartvolume.pro.data.OverlayDockMode
 import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.SnapAnchor
@@ -53,9 +54,15 @@ import org.vosk.Recognizer
 import org.vosk.android.RecognitionListener as VoskRecognitionListener
 import org.vosk.android.SpeechService
 import org.vosk.android.StorageService
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.ZipInputStream
 import kotlin.math.abs
 
 class SmartDriveService : Service(), LocationListener {
@@ -77,7 +84,6 @@ class SmartDriveService : Service(), LocationListener {
     private var isTrafficMuted = false
     private var speedOver20Since = 0L
 
-    private var hasRootAccess: Boolean? = null
     private var overlayView: View? = null
     private var overlayParams: WindowManager.LayoutParams? = null
     private var overlayVolText: TextView? = null
@@ -86,12 +92,14 @@ class SmartDriveService : Service(), LocationListener {
     private var btnNextTrack: TextView? = null
     private var lastOverlayScale = 1.0f
     private var lastOverlayOrientation = OverlayOrientation.VERTICAL
-    private var lastOverlayAnchor = SnapAnchor.LEFT
+    private var lastOverlayDockMode = OverlayDockMode.PILL
+    private var lastOverlayAnchor = SnapAnchor.RIGHT
+    private var lastOverlayPinned = false
     private var lastNightState = true
 
     private var voskModel: Model? = null
     private var voskSpeechService: SpeechService? = null
-    private var voskUnpackAttempted = false
+    private var voiceInitInProgress = false
     private var fallbackRecognizer: SpeechRecognizer? = null
     private var isListeningVoice = false
     private var activeWakeWordInRecognizer = ""
@@ -306,10 +314,15 @@ class SmartDriveService : Service(), LocationListener {
         }
 
         if (SettingsStore.overlayEnabled) {
+            val anchorChanged = (SettingsStore.overlayPinned || SettingsStore.overlayDockMode == OverlayDockMode.DOCK_BAR) &&
+                lastOverlayAnchor != SettingsStore.overlaySnapAnchor
+
             val needRebuild = overlayView == null ||
                 abs(lastOverlayScale - SettingsStore.overlayScale) > 0.02f ||
                 lastOverlayOrientation != SettingsStore.overlayOrientation ||
-                lastOverlayAnchor != SettingsStore.overlaySnapAnchor ||
+                lastOverlayDockMode != SettingsStore.overlayDockMode ||
+                lastOverlayPinned != SettingsStore.overlayPinned ||
+                anchorChanged ||
                 lastNightState != resolvedNight
 
             if (needRebuild) {
@@ -332,7 +345,7 @@ class SmartDriveService : Service(), LocationListener {
 
         val currentWake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
         if (SettingsStore.voiceAssistantEnabled) {
-            if (!isListeningVoice) {
+            if (!isListeningVoice && !voiceInitInProgress) {
                 startVoiceEngine()
             } else if (voskModel != null && activeWakeWordInRecognizer != currentWake) {
                 stopVoiceEngine()
@@ -420,33 +433,60 @@ class SmartDriveService : Service(), LocationListener {
         AppLog.i("PARK", "Авто припарковано: $lat, $lon (${SettingsStore.parkedTime})")
     }
 
-    private fun applySnapAnchorToParams(params: WindowManager.LayoutParams) {
+    private fun applyPinnedOrDockParams(params: WindowManager.LayoutParams) {
         val dm = resources.displayMetrics
         val w = dm.widthPixels
         val h = dm.heightPixels
+        val isDock = SettingsStore.overlayDockMode == OverlayDockMode.DOCK_BAR
+        val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
+
+        if (isDock) {
+            if (isHoriz) {
+                params.width = w
+                params.height = WindowManager.LayoutParams.WRAP_CONTENT
+                params.x = 0
+                params.y = if (SettingsStore.overlaySnapAnchor == SnapAnchor.TOP) 0 else (h - 140).coerceAtLeast(0)
+            } else {
+                params.width = WindowManager.LayoutParams.WRAP_CONTENT
+                params.height = h
+                params.y = 0
+                params.x = if (SettingsStore.overlaySnapAnchor == SnapAnchor.LEFT) 0 else (w - 130).coerceAtLeast(0)
+            }
+            return
+        }
+
+        params.width = WindowManager.LayoutParams.WRAP_CONTENT
+        params.height = WindowManager.LayoutParams.WRAP_CONTENT
+
+        if (!SettingsStore.overlayPinned) {
+            params.x = SettingsStore.overlayX.coerceIn(0, (w - 120).coerceAtLeast(0))
+            params.y = SettingsStore.overlayY.coerceIn(0, (h - 120).coerceAtLeast(0))
+            return
+        }
+
         when (SettingsStore.overlaySnapAnchor) {
             SnapAnchor.LEFT -> {
                 params.x = 12
-                params.y = params.y.coerceIn(120, (h - 320).coerceAtLeast(120))
+                params.y = params.y.coerceIn(100, (h - 320).coerceAtLeast(100))
             }
             SnapAnchor.CENTER_V -> {
-                params.x = (w / 2) - 90
-                params.y = params.y.coerceIn(120, (h - 320).coerceAtLeast(120))
+                params.x = (w / 2) - 70
+                params.y = params.y.coerceIn(100, (h - 320).coerceAtLeast(100))
             }
             SnapAnchor.RIGHT -> {
-                params.x = (w - 170).coerceAtLeast(12)
-                params.y = params.y.coerceIn(120, (h - 320).coerceAtLeast(120))
+                params.x = (w - 150).coerceAtLeast(12)
+                params.y = params.y.coerceIn(100, (h - 320).coerceAtLeast(100))
             }
             SnapAnchor.TOP -> {
-                params.y = 110
+                params.y = 90
                 params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
             }
             SnapAnchor.CENTER_H -> {
-                params.y = (h / 2) - 90
+                params.y = (h / 2) - 70
                 params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
             }
             SnapAnchor.BOTTOM -> {
-                params.y = (h - 220).coerceAtLeast(110)
+                params.y = (h - 190).coerceAtLeast(90)
                 params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
             }
         }
@@ -460,23 +500,18 @@ class SmartDriveService : Service(), LocationListener {
         try {
             val sc = SettingsStore.overlayScale
             val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
+            val isDock = SettingsStore.overlayDockMode == OverlayDockMode.DOCK_BAR
             val isNight = SettingsStore.isNightActive
 
             lastOverlayScale = sc
             lastOverlayOrientation = SettingsStore.overlayOrientation
+            lastOverlayDockMode = SettingsStore.overlayDockMode
             lastOverlayAnchor = SettingsStore.overlaySnapAnchor
+            lastOverlayPinned = SettingsStore.overlayPinned
             lastNightState = isNight
 
-            val bgColorInt = if (isNight) {
-                Color.parseColor("#EB0F172A")
-            } else {
-                Color.parseColor("#F5FFFFFF")
-            }
-            val borderColorInt = if (isNight) {
-                Color.parseColor("#38BDF8")
-            } else {
-                Color.parseColor("#0284C7")
-            }
+            val bgColorInt = if (isNight) Color.parseColor("#F00B1120") else Color.parseColor("#F7F8FAFC")
+            val borderColorInt = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#0284C7")
             val textColorInt = if (isNight) Color.WHITE else Color.parseColor("#0F172A")
             val accentColorInt = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
 
@@ -485,44 +520,64 @@ class SmartDriveService : Service(), LocationListener {
                 gravity = Gravity.CENTER
                 setPadding(
                     (12 * sc).toInt(),
-                    (10 * sc).toInt(),
                     (12 * sc).toInt(),
-                    (10 * sc).toInt()
+                    (12 * sc).toInt(),
+                    (12 * sc).toInt()
                 )
                 alpha = SettingsStore.overlayAlpha
                 background = GradientDrawable().apply {
                     setColor(bgColorInt)
-                    cornerRadius = 42f * sc
+                    cornerRadius = if (isDock) 0f else 42f * sc
                     setStroke((2 * sc).toInt().coerceAtLeast(1), borderColorInt)
                 }
             }
 
             fun makeBtn(label: String, colorOverride: Int? = null, onClick: () -> Unit): TextView = TextView(this).apply {
                 text = label
-                textSize = 16f * sc
+                textSize = 18f * sc
                 setTextColor(colorOverride ?: textColorInt)
                 gravity = Gravity.CENTER
-                setPadding((8 * sc).toInt(), (8 * sc).toInt(), (8 * sc).toInt(), (8 * sc).toInt())
+                setPadding((10 * sc).toInt(), (10 * sc).toInt(), (10 * sc).toInt(), (10 * sc).toInt())
+                if (isDock) {
+                    layoutParams = if (isHoriz) {
+                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    } else {
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 0, 1f)
+                    }
+                }
                 setOnClickListener { onClick() }
             }
 
             val dragHandle = TextView(this).apply {
-                text = if (isHoriz) "⋮" else "⋯"
-                textSize = 14f * sc
+                text = if (isHoriz) "⋮⋮" else "⋯⋯"
+                textSize = 15f * sc
                 setTextColor(accentColorInt)
                 gravity = Gravity.CENTER
-                setPadding((6 * sc).toInt(), (4 * sc).toInt(), (6 * sc).toInt(), (4 * sc).toInt())
+                setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
+                visibility = if (isDock) View.GONE else View.VISIBLE
             }
 
-            val btnMinus = makeBtn("−") { stepVolumeUniversal(false) }
+            // Порядок по запросу: Вперёд (⏭) над +, затем цифра громкости, затем −, затем Назад (⏮) под −
+            val initialMusicVis = if (audioManager.isMusicActive) View.VISIBLE else View.GONE
+            val nextBtn = makeBtn("⏭") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }.apply {
+                visibility = initialMusicVis
+            }
+            val btnPlus = makeBtn("+") { stepVolumeUniversal(true) }
 
             val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
             val volLabel = TextView(this).apply {
                 text = if (SettingsStore.isMuted || curVol == 0) "MUTE" else "$curVol"
-                textSize = 14f * sc
+                textSize = 16f * sc
                 setTextColor(accentColorInt)
                 gravity = Gravity.CENTER
-                setPadding((8 * sc).toInt(), (6 * sc).toInt(), (8 * sc).toInt(), (6 * sc).toInt())
+                setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
+                if (isDock) {
+                    layoutParams = if (isHoriz) {
+                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    } else {
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 0, 1f)
+                    }
+                }
                 setOnClickListener {
                     try {
                         audioManager.adjustStreamVolume(
@@ -535,33 +590,30 @@ class SmartDriveService : Service(), LocationListener {
             }
             overlayVolText = volLabel
 
-            val btnPlus = makeBtn("+") { stepVolumeUniversal(true) }
+            val btnMinus = makeBtn("−") { stepVolumeUniversal(false) }
 
-            val initialMusicVis = if (audioManager.isMusicActive) View.VISIBLE else View.GONE
             val prevBtn = makeBtn("⏮") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }.apply {
                 visibility = initialMusicVis
             }
-            val nextBtn = makeBtn("⏭") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }.apply {
-                visibility = initialMusicVis
-            }
-            btnPrevTrack = prevBtn
             btnNextTrack = nextBtn
+            btnPrevTrack = prevBtn
 
             val btnMute = makeBtn("🔇") { toggleMute() }
 
             val pinBtn = makeBtn(if (SettingsStore.overlayPinned) "📌" else "🔓", accentColorInt) {
                 SettingsStore.overlayPinned = !SettingsStore.overlayPinned
-                overlayPinBtn?.text = if (SettingsStore.overlayPinned) "📌" else "🔓"
                 SettingsStore.save(this)
+            }.apply {
+                visibility = if (isDock) View.GONE else View.VISIBLE
             }
             overlayPinBtn = pinBtn
 
             container.addView(dragHandle)
-            container.addView(btnMinus)
-            container.addView(volLabel)
-            container.addView(btnPlus)
-            container.addView(prevBtn)
             container.addView(nextBtn)
+            container.addView(btnPlus)
+            container.addView(volLabel)
+            container.addView(btnMinus)
+            container.addView(prevBtn)
             container.addView(btnMute)
             container.addView(pinBtn)
 
@@ -573,10 +625,8 @@ class SmartDriveService : Service(), LocationListener {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = SettingsStore.overlayX
-                y = SettingsStore.overlayY
             }
-            applySnapAnchorToParams(params)
+            applyPinnedOrDockParams(params)
             overlayParams = params
 
             var initX = 0
@@ -585,45 +635,59 @@ class SmartDriveService : Service(), LocationListener {
             var downY = 0f
             var isDragging = false
 
-            val dragAndSwipeListener = View.OnTouchListener { _, event ->
-                when (event.action) {
+            val freeDragListener = View.OnTouchListener { _, event ->
+                if (isDock || SettingsStore.overlayPinned) return@OnTouchListener false
+                when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         initX = params.x
                         initY = params.y
                         downX = event.rawX
                         downY = event.rawY
                         isDragging = false
-                        false
+                        true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        if (SettingsStore.overlayPinned) return@OnTouchListener false
                         val dx = event.rawX - downX
                         val dy = event.rawY - downY
-                        if (SettingsStore.overlaySwipesEnabled && !isHoriz && abs(dx) > 45f && abs(dx) > abs(dy) * 1.4f) {
-                            true
-                        } else if (abs(dx) > 16f || abs(dy) > 16f) {
+                        if (abs(dx) > 8f || abs(dy) > 8f) {
                             isDragging = true
                             params.x = (initX + dx.toInt()).coerceAtLeast(0)
                             params.y = (initY + dy.toInt()).coerceAtLeast(0)
-                            windowManager.updateViewLayout(container, params)
-                            true
-                        } else {
-                            false
+                            try {
+                                windowManager.updateViewLayout(container, params)
+                            } catch (_: Exception) { }
                         }
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (isDragging) {
+                            SettingsStore.overlayX = params.x
+                            SettingsStore.overlayY = params.y
+                            SettingsStore.save(this)
+                            isDragging = false
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            dragHandle.setOnTouchListener(freeDragListener)
+
+            container.setOnTouchListener { _, event ->
+                if (!SettingsStore.overlaySwipesEnabled) return@setOnTouchListener false
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = event.rawX
+                        downY = event.rawY
+                        false
                     }
                     MotionEvent.ACTION_UP -> {
                         val dx = event.rawX - downX
                         val dy = event.rawY - downY
-                        if (SettingsStore.overlaySwipesEnabled && abs(dx) > 60f && abs(dx) > abs(dy) * 1.3f) {
+                        if (abs(dx) > 70f && abs(dx) > abs(dy) * 1.4f) {
                             if (dx > 0) sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
                             else sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-                            true
-                        } else if (isDragging && !SettingsStore.overlayPinned) {
-                            SettingsStore.overlayX = params.x
-                            SettingsStore.overlayY = params.y
-                            applySnapAnchorToParams(params)
-                            windowManager.updateViewLayout(container, params)
-                            SettingsStore.save(this)
                             true
                         } else {
                             false
@@ -633,14 +697,10 @@ class SmartDriveService : Service(), LocationListener {
                 }
             }
 
-            dragHandle.setOnTouchListener(dragAndSwipeListener)
-            container.setOnTouchListener(dragAndSwipeListener)
-
             windowManager.addView(container, params)
             overlayView = container
-            AppLog.i("OVERLAY", "Пилюля активна (${SettingsStore.overlayOrientation.title}, привязка: ${SettingsStore.overlaySnapAnchor.title})")
         } catch (e: Exception) {
-            AppLog.e("OVERLAY", "Ошибка создания оверлея", e)
+            AppLog.e("OVERLAY", "Ошибка создания панели", e)
         }
     }
 
@@ -656,57 +716,135 @@ class SmartDriveService : Service(), LocationListener {
         }
     }
 
+    private fun findVoskModelDir(rootDir: File): File? {
+        if (!rootDir.exists() || !rootDir.isDirectory) return null
+        if (File(rootDir, "uuid").exists() || File(rootDir, "am/final.mdl").exists()) return rootDir
+        rootDir.listFiles()?.forEach { child ->
+            if (child.isDirectory) {
+                val found = findVoskModelDir(child)
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
     private fun startVoiceEngine() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            SettingsStore.voiceEngineStatus = "Нет доступа к микрофону!"
-            AppLog.e("VOICE", "Не выдано разрешение RECORD_AUDIO")
+            SettingsStore.voiceEngineStatus = "Нет разрешения на микрофон!"
+            AppLog.e("VOICE", "Не выдано разрешение RECORD_AUDIO", null)
             return
         }
-        if (isListeningVoice) return
+        if (isListeningVoice || voiceInitInProgress) return
 
-        if (voskModel != null) {
-            startVoskRecognizer(voskModel!!)
-            return
-        }
-
-        if (voskUnpackAttempted) {
-            startFallbackSpeechRecognizer()
+        voskModel?.let {
+            startVoskRecognizer(it)
             return
         }
 
-        voskUnpackAttempted = true
-        isListeningVoice = true
-        SettingsStore.voiceEngineStatus = "Проверка офлайн-модели..."
+        val localModelsRoot = File(filesDir, "vosk-model-ru")
+        val existingModelDir = findVoskModelDir(localModelsRoot)
+        if (existingModelDir != null) {
+            voiceInitInProgress = true
+            SettingsStore.voiceEngineStatus = "Загрузка офлайн-модели..."
+            Thread {
+                try {
+                    val model = Model(existingModelDir.absolutePath)
+                    voskModel = model
+                    handler.post {
+                        voiceInitInProgress = false
+                        if (SettingsStore.voiceAssistantEnabled) startVoskRecognizer(model)
+                    }
+                } catch (e: Exception) {
+                    handler.post {
+                        voiceInitInProgress = false
+                        AppLog.w("VOICE", "Ошибка чтения локальной модели: ${e.message}")
+                        startFallbackSpeechRecognizer()
+                    }
+                }
+            }.start()
+            return
+        }
 
-        val hasModelFiles = try {
-            val list = assets.list("model-ru")
-            !list.isNullOrEmpty()
+        val hasAssetsModel = try {
+            !assets.list("model-ru").isNullOrEmpty()
         } catch (_: Exception) { false }
 
-        if (!hasModelFiles) {
-            AppLog.w("VOICE", "Модель model-ru не найдена в assets, включаю системный распознаватель")
-            isListeningVoice = false
-            startFallbackSpeechRecognizer()
-            return
-        }
-
-        StorageService.unpack(
-            this,
-            "model-ru",
-            "model-ru",
-            { model ->
-                voskModel = model
-                isListeningVoice = false
-                if (SettingsStore.voiceAssistantEnabled) {
-                    startVoskRecognizer(model)
+        if (hasAssetsModel) {
+            voiceInitInProgress = true
+            SettingsStore.voiceEngineStatus = "Распаковка модели из APK..."
+            StorageService.unpack(
+                this,
+                "model-ru",
+                "model-ru",
+                { model ->
+                    voskModel = model
+                    voiceInitInProgress = false
+                    if (SettingsStore.voiceAssistantEnabled) startVoskRecognizer(model)
+                },
+                {
+                    voiceInitInProgress = false
+                    downloadVoskModelOrFallback(localModelsRoot)
                 }
-            },
-            { exception ->
-                isListeningVoice = false
-                AppLog.w("VOICE", "Vosk недоступен (${exception.message}), резервный распознаватель")
+            )
+        } else {
+            downloadVoskModelOrFallback(localModelsRoot)
+        }
+    }
+
+    private fun downloadVoskModelOrFallback(targetDir: File) {
+        voiceInitInProgress = true
+        SettingsStore.voiceEngineStatus = "Загрузка русской офлайн-модели (45 МБ)..."
+        AppLog.i("VOICE", "Скачивание vosk-model-small-ru-0.22...")
+        Thread {
+            try {
+                val url = URL("https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 20000
+                }
+                conn.connect()
+                if (conn.responseCode == 200) {
+                    targetDir.mkdirs()
+                    ZipInputStream(BufferedInputStream(conn.inputStream)).use { zis ->
+                        var entry = zis.nextEntry
+                        val buffer = ByteArray(8192)
+                        while (entry != null) {
+                            val outFile = File(targetDir, entry.name)
+                            if (entry.isDirectory) {
+                                outFile.mkdirs()
+                            } else {
+                                outFile.parentFile?.mkdirs()
+                                FileOutputStream(outFile).use { fos ->
+                                    var len: Int
+                                    while (zis.read(buffer).also { len = it } > 0) {
+                                        fos.write(buffer, 0, len)
+                                    }
+                                }
+                            }
+                            zis.closeEntry()
+                            entry = zis.nextEntry
+                        }
+                    }
+                    val unpacked = findVoskModelDir(targetDir)
+                    if (unpacked != null) {
+                        val model = Model(unpacked.absolutePath)
+                        voskModel = model
+                        handler.post {
+                            voiceInitInProgress = false
+                            AppLog.i("VOICE", "Офлайн-модель успешно установлена")
+                            if (SettingsStore.voiceAssistantEnabled) startVoskRecognizer(model)
+                        }
+                        return@Thread
+                    }
+                }
+            } catch (e: Exception) {
+                AppLog.w("VOICE", "Не удалось скачать модель (${e.message}), пробую системный движок")
+            }
+            handler.post {
+                voiceInitInProgress = false
                 startFallbackSpeechRecognizer()
             }
-        )
+        }.start()
     }
 
     private fun startVoskRecognizer(model: Model) {
@@ -730,30 +868,28 @@ class SmartDriveService : Service(), LocationListener {
                     override fun onFinalResult(hypothesis: String?) {}
                     override fun onError(e: Exception?) {
                         isListeningVoice = false
-                        AppLog.w("VOICE", "Ошибка Vosk SpeechService (${e?.message}), переход на системный")
-                        startFallbackSpeechRecognizer()
+                        AppLog.w("VOICE", "Ошибка Vosk (${e?.message})")
                     }
                     override fun onTimeout() {}
                 })
             }
             isListeningVoice = true
-            SettingsStore.voiceEngineStatus = "Офлайн Vosk · имя «$wake»"
+            SettingsStore.voiceEngineStatus = "Офлайн Vosk активен · «$wake»"
         } catch (e: Exception) {
             isListeningVoice = false
-            AppLog.w("VOICE", "Ошибка создания Vosk Recognizer (${e.message})")
-            startFallbackSpeechRecognizer()
+            SettingsStore.voiceEngineStatus = "Ошибка Vosk: ${e.message}"
         }
     }
 
     private fun startFallbackSpeechRecognizer() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            SettingsStore.voiceEngineStatus = "Распознаватель речи недоступен на устройстве"
+            SettingsStore.voiceEngineStatus = "Нет офлайн-модели и системного голоса (нужен интернет при 1-м запуске)"
             return
         }
         val wake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
         activeWakeWordInRecognizer = wake
         isListeningVoice = true
-        SettingsStore.voiceEngineStatus = "Системный голос · имя «$wake»"
+        SettingsStore.voiceEngineStatus = "Системный голос · «$wake»"
 
         try {
             fallbackRecognizer?.destroy()
@@ -765,13 +901,11 @@ class SmartDriveService : Service(), LocationListener {
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {}
                     override fun onError(error: Int) {
+                        isListeningVoice = false
                         if (SettingsStore.voiceAssistantEnabled) {
                             handler.postDelayed({
-                                isListeningVoice = false
                                 if (SettingsStore.voiceAssistantEnabled) startFallbackSpeechRecognizer()
-                            }, 600L)
-                        } else {
-                            isListeningVoice = false
+                            }, 1200L)
                         }
                     }
                     override fun onResults(results: Bundle?) {
@@ -779,7 +913,7 @@ class SmartDriveService : Service(), LocationListener {
                         matches?.firstOrNull()?.let { processVoicePhrase(it) }
                         isListeningVoice = false
                         if (SettingsStore.voiceAssistantEnabled) {
-                            handler.postDelayed({ startFallbackSpeechRecognizer() }, 300L)
+                            handler.postDelayed({ startFallbackSpeechRecognizer() }, 400L)
                         }
                     }
                     override fun onPartialResults(partialResults: Bundle?) {}
@@ -789,13 +923,12 @@ class SmartDriveService : Service(), LocationListener {
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 }
                 startListening(intent)
             }
         } catch (e: Exception) {
             isListeningVoice = false
-            SettingsStore.voiceEngineStatus = "Ошибка запуска микрофона: ${e.message}"
+            SettingsStore.voiceEngineStatus = "Ошибка микрофона: ${e.message}"
         }
     }
 
@@ -835,21 +968,28 @@ class SmartDriveService : Service(), LocationListener {
         if (SettingsStore.isMuted && up) {
             SettingsStore.isMuted = false
         }
-        val keyCode = if (up) KeyEvent.KEYCODE_VOLUME_UP else KeyEvent.KEYCODE_VOLUME_DOWN
         val direction = if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+        val keyCode = if (up) KeyEvent.KEYCODE_VOLUME_UP else KeyEvent.KEYCODE_VOLUME_DOWN
         try {
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val targetVol = (if (up) curVol + 1 else curVol - 1).coerceIn(0, maxVol)
+
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, AudioManager.FLAG_SHOW_UI)
+            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
+
             val now = SystemClock.uptimeMillis()
             audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
             audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+
             sendBroadcast(Intent(if (up) "com.syu.ms.action.VOLUME_UP" else "com.syu.ms.action.VOLUME_DOWN"))
             sendBroadcast(Intent(if (up) "com.ts.MainUI.VOLUME_UP" else "com.ts.MainUI.VOLUME_DOWN"))
-            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
-            SettingsStore.baseVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            if (checkRootAvailable()) {
-                Runtime.getRuntime().exec(arrayOf("su", "-c", "input keyevent $keyCode"))
-            }
+
+            val updated = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            SettingsStore.baseVolume = updated
+            overlayVolText?.text = if (SettingsStore.isMuted || updated == 0) "MUTE" else "$updated"
         } catch (e: Exception) {
-            AppLog.e("AUDIO", "Ошибка шага громкости", e)
+            AppLog.e("AUDIO", "Ошибка изменения громкости", e)
         }
     }
 
@@ -859,15 +999,15 @@ class SmartDriveService : Service(), LocationListener {
             if (!SettingsStore.isMuted && current > 0) {
                 SettingsStore.volumeBeforeMute = current
                 SettingsStore.isMuted = true
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
-                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, AudioManager.FLAG_SHOW_UI)
             } else {
                 SettingsStore.isMuted = false
                 val restore = SettingsStore.volumeBeforeMute.coerceAtLeast(4)
-                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, restore, 0)
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, restore, AudioManager.FLAG_SHOW_UI)
             }
-            SettingsStore.baseVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val updated = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            SettingsStore.baseVolume = updated
+            overlayVolText?.text = if (SettingsStore.isMuted || updated == 0) "MUTE" else "$updated"
         } catch (e: Exception) {
             AppLog.e("AUDIO", "Ошибка переключения Mute", e)
         }
@@ -877,15 +1017,6 @@ class SmartDriveService : Service(), LocationListener {
         val now = SystemClock.uptimeMillis()
         audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
         audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
-    }
-
-    private fun checkRootAvailable(): Boolean {
-        hasRootAccess?.let { return it }
-        val found = try {
-            Runtime.getRuntime().exec(arrayOf("which", "su")).waitFor() == 0
-        } catch (_: Exception) { false }
-        hasRootAccess = found
-        return found
     }
 
     private fun startForegroundNotification() {
@@ -898,7 +1029,7 @@ class SmartDriveService : Service(), LocationListener {
         }
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Smart Drive Suite активен")
-            .setContentText("Автогромкость, оверлей и ассистент водителя")
+            .setContentText("Автогромкость, панель управления и ассистент")
             .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
             .setOngoing(true)
             .build()
