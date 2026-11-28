@@ -18,13 +18,15 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Download Russian Offline Voice Model (Vosk)
+      - name: Download and embed Russian Vosk model
         run: |
-          mkdir -p app/src/main/assets
-          curl -L -o model.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
-          unzip -q model.zip -d app/src/main/assets/
-          mv app/src/main/assets/vosk-model-small-ru-0.22 app/src/main/assets/model-ru
-          rm model.zip
+          rm -rf app/src/main/assets/model-ru
+          mkdir -p app/src/main/assets/model-ru
+          curl -fL -o vosk-ru.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip
+          unzip -q vosk-ru.zip -d vosk_tmp
+          cp -r vosk_tmp/vosk-model-small-ru-0.22/* app/src/main/assets/model-ru/
+          rm -rf vosk-ru.zip vosk_tmp
+          ls -la app/src/main/assets/model-ru/
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
