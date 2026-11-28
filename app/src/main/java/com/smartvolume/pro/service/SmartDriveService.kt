@@ -53,16 +53,11 @@ import org.vosk.Model
 import org.vosk.Recognizer
 import org.vosk.android.RecognitionListener as VoskRecognitionListener
 import org.vosk.android.SpeechService
-import org.vosk.android.StorageService
-import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.zip.ZipInputStream
 import kotlin.math.abs
 
 class SmartDriveService : Service(), LocationListener {
@@ -557,7 +552,7 @@ class SmartDriveService : Service(), LocationListener {
                 visibility = if (isDock) View.GONE else View.VISIBLE
             }
 
-            // Порядок по запросу: Вперёд (⏭) над +, затем цифра громкости, затем −, затем Назад (⏮) под −
+            // Порядок: Вперёд (⏭) над +, затем цифра громкости, затем −, затем Назад (⏮) под −
             val initialMusicVis = if (audioManager.isMusicActive) View.VISIBLE else View.GONE
             val nextBtn = makeBtn("⏭") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }.apply {
                 visibility = initialMusicVis
@@ -718,7 +713,9 @@ class SmartDriveService : Service(), LocationListener {
 
     private fun findVoskModelDir(rootDir: File): File? {
         if (!rootDir.exists() || !rootDir.isDirectory) return null
-        if (File(rootDir, "uuid").exists() || File(rootDir, "am/final.mdl").exists()) return rootDir
+        if (File(rootDir, "am/final.mdl").exists() || File(rootDir, "conf/model.conf").exists()) {
+            return rootDir
+        }
         rootDir.listFiles()?.forEach { child ->
             if (child.isDirectory) {
                 val found = findVoskModelDir(child)
@@ -726,6 +723,35 @@ class SmartDriveService : Service(), LocationListener {
             }
         }
         return null
+    }
+
+    private fun copyAssetFolder(assetPath: String, targetDir: File): Boolean {
+        val list = try {
+            assets.list(assetPath)
+        } catch (_: Exception) {
+            null
+        } ?: return false
+
+        if (list.isEmpty()) {
+            targetDir.parentFile?.mkdirs()
+            assets.open(assetPath).use { input ->
+                FileOutputStream(targetDir).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            return true
+        } else {
+            targetDir.mkdirs()
+            var copiedAny = false
+            for (child in list) {
+                val subAsset = if (assetPath.isEmpty()) child else "$assetPath/$child"
+                val subTarget = File(targetDir, child)
+                if (copyAssetFolder(subAsset, subTarget)) {
+                    copiedAny = true
+                }
+            }
+            return copiedAny
+        }
     }
 
     private fun startVoiceEngine() {
@@ -736,112 +762,58 @@ class SmartDriveService : Service(), LocationListener {
         }
         if (isListeningVoice || voiceInitInProgress) return
 
+        // 1. Модель уже в памяти
         voskModel?.let {
             startVoskRecognizer(it)
             return
         }
 
-        val localModelsRoot = File(filesDir, "vosk-model-ru")
-        val existingModelDir = findVoskModelDir(localModelsRoot)
-        if (existingModelDir != null) {
-            voiceInitInProgress = true
-            SettingsStore.voiceEngineStatus = "Загрузка офлайн-модели..."
-            Thread {
-                try {
-                    val model = Model(existingModelDir.absolutePath)
-                    voskModel = model
-                    handler.post {
-                        voiceInitInProgress = false
-                        if (SettingsStore.voiceAssistantEnabled) startVoskRecognizer(model)
-                    }
-                } catch (e: Exception) {
-                    handler.post {
-                        voiceInitInProgress = false
-                        AppLog.w("VOICE", "Ошибка чтения локальной модели: ${e.message}")
-                        startFallbackSpeechRecognizer()
-                    }
-                }
-            }.start()
-            return
-        }
-
-        val hasAssetsModel = try {
-            !assets.list("model-ru").isNullOrEmpty()
-        } catch (_: Exception) { false }
-
-        if (hasAssetsModel) {
-            voiceInitInProgress = true
-            SettingsStore.voiceEngineStatus = "Распаковка модели из APK..."
-            StorageService.unpack(
-                this,
-                "model-ru",
-                "model-ru",
-                { model ->
-                    voskModel = model
-                    voiceInitInProgress = false
-                    if (SettingsStore.voiceAssistantEnabled) startVoskRecognizer(model)
-                },
-                {
-                    voiceInitInProgress = false
-                    downloadVoskModelOrFallback(localModelsRoot)
-                }
-            )
-        } else {
-            downloadVoskModelOrFallback(localModelsRoot)
-        }
-    }
-
-    private fun downloadVoskModelOrFallback(targetDir: File) {
         voiceInitInProgress = true
-        SettingsStore.voiceEngineStatus = "Загрузка русской офлайн-модели (45 МБ)..."
-        AppLog.i("VOICE", "Скачивание vosk-model-small-ru-0.22...")
+        SettingsStore.voiceEngineStatus = "Проверка офлайн-модели..."
+
         Thread {
-            try {
-                val url = URL("https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8000
-                    readTimeout = 20000
+            val localModelsRoot = File(filesDir, "vosk-model-ru")
+            var readyModelDir = findVoskModelDir(localModelsRoot)
+
+            // 2. Если на устройстве ещё нет — устанавливаем из встроенной в APK (assets/model-ru)
+            if (readyModelDir == null) {
+                handler.post {
+                    SettingsStore.voiceEngineStatus = "Установка встроенной модели..."
                 }
-                conn.connect()
-                if (conn.responseCode == 200) {
-                    targetDir.mkdirs()
-                    ZipInputStream(BufferedInputStream(conn.inputStream)).use { zis ->
-                        var entry = zis.nextEntry
-                        val buffer = ByteArray(8192)
-                        while (entry != null) {
-                            val outFile = File(targetDir, entry.name)
-                            if (entry.isDirectory) {
-                                outFile.mkdirs()
-                            } else {
-                                outFile.parentFile?.mkdirs()
-                                FileOutputStream(outFile).use { fos ->
-                                    var len: Int
-                                    while (zis.read(buffer).also { len = it } > 0) {
-                                        fos.write(buffer, 0, len)
-                                    }
-                                }
-                            }
-                            zis.closeEntry()
-                            entry = zis.nextEntry
-                        }
-                    }
-                    val unpacked = findVoskModelDir(targetDir)
-                    if (unpacked != null) {
-                        val model = Model(unpacked.absolutePath)
-                        voskModel = model
-                        handler.post {
-                            voiceInitInProgress = false
-                            AppLog.i("VOICE", "Офлайн-модель успешно установлена")
-                            if (SettingsStore.voiceAssistantEnabled) startVoskRecognizer(model)
-                        }
-                        return@Thread
-                    }
+                AppLog.i("VOICE", "Распаковка встроенной модели из assets/model-ru...")
+                val copied = try {
+                    copyAssetFolder("model-ru", localModelsRoot)
+                } catch (e: Exception) {
+                    AppLog.w("VOICE", "Ошибка копирования assets/model-ru: ${e.message}")
+                    false
                 }
-            } catch (e: Exception) {
-                AppLog.w("VOICE", "Не удалось скачать модель (${e.message}), пробую системный движок")
+                if (copied) {
+                    readyModelDir = findVoskModelDir(localModelsRoot)
+                }
             }
+
+            // 3. Загружаем найденную или только что установленную модель
+            if (readyModelDir != null) {
+                try {
+                    val model = Model(readyModelDir!!.absolutePath)
+                    voskModel = model
+                    handler.post {
+                        voiceInitInProgress = false
+                        AppLog.i("VOICE", "Офлайн-модель готова: ${readyModelDir!!.name}")
+                        if (SettingsStore.voiceAssistantEnabled) {
+                            startVoskRecognizer(model)
+                        }
+                    }
+                    return@Thread
+                } catch (e: Exception) {
+                    AppLog.w("VOICE", "Ошибка инициализации Model: ${e.message}")
+                }
+            }
+
+            // 4. Резерв: если встроенная модель не найдена в APK
             handler.post {
                 voiceInitInProgress = false
+                SettingsStore.voiceEngineStatus = "Встроенная модель не найдена в APK"
                 startFallbackSpeechRecognizer()
             }
         }.start()
@@ -883,7 +855,7 @@ class SmartDriveService : Service(), LocationListener {
 
     private fun startFallbackSpeechRecognizer() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            SettingsStore.voiceEngineStatus = "Нет офлайн-модели и системного голоса (нужен интернет при 1-м запуске)"
+            SettingsStore.voiceEngineStatus = "Встроенная модель отсутствует, системный голос недоступен"
             return
         }
         val wake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
