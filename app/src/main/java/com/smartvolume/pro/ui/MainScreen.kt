@@ -692,6 +692,34 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             )
         }
 
+        // Режим панели: Пилюля (свободная) / Виджет (во весь край)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OverlayDockMode.entries.forEach { mode ->
+                val active = SettingsStore.overlayDockMode == mode
+                Surface(
+                    modifier = Modifier.weight(1f).clickable {
+                        SettingsStore.overlayDockMode = mode
+                        if (mode == OverlayDockMode.DOCK_BAR) {
+                            SettingsStore.overlayPinned = true
+                        }
+                        SettingsStore.save(context)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (active) palette.accent else palette.bgPrimary,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, if (active) palette.accent else palette.cardBorder)
+                ) {
+                    Text(
+                        text = mode.title,
+                        color = if (active) Color.White else palette.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+            }
+        }
+        
         // Ориентация пилюли: Вертикальная / Горизонтальная
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             OverlayOrientation.entries.forEach { orient ->
