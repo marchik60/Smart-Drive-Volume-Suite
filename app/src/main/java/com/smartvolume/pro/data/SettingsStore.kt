@@ -40,6 +40,11 @@ enum class OverlayOrientation(val title: String) {
     HORIZONTAL("Горизонтальная")
 }
 
+enum class OverlayDockMode(val title: String) {
+    PILL("Пилюля (свободная)"),
+    DOCK_BAR("Виджет (во весь край)")
+}
+
 enum class SnapAnchor(val title: String) {
     LEFT("Влево"),
     CENTER_V("Центр"),
@@ -72,19 +77,20 @@ object SettingsStore {
     var safeStartVolume by mutableIntStateOf(10)
     var trafficLightMuteEnabled by mutableStateOf(true)
 
-    // Плавающий оверлей (Пилюля) и свайпы
+    // Плавающий оверлей (Пилюля / Виджет)
     var overlayEnabled by mutableStateOf(false)
     var overlayScale by mutableFloatStateOf(1.0f)
-    var overlayAlpha by mutableFloatStateOf(0.92f)
+    var overlayAlpha by mutableFloatStateOf(0.94f)
     var overlaySwipesEnabled by mutableStateOf(true)
     var overlayOrientation by mutableStateOf(OverlayOrientation.VERTICAL)
-    var overlaySnapAnchor by mutableStateOf(SnapAnchor.LEFT)
+    var overlayDockMode by mutableStateOf(OverlayDockMode.PILL)
+    var overlaySnapAnchor by mutableStateOf(SnapAnchor.RIGHT)
     var overlayPinned by mutableStateOf(false)
-    var overlayX by mutableIntStateOf(16)
-    var overlayY by mutableIntStateOf(240)
+    var overlayX by mutableIntStateOf(24)
+    var overlayY by mutableIntStateOf(200)
     var isNightActive by mutableStateOf(true)
 
-    // Голосовой помощник с настраиваемым именем
+    // Голосовой помощник
     var voiceAssistantEnabled by mutableStateOf(false)
     var wakeWord by mutableStateOf("марчик")
     var voiceEngineStatus by mutableStateOf("Выключен")
@@ -139,13 +145,14 @@ object SettingsStore {
 
         overlayEnabled = prefs.getBoolean("overlayEnabled", false)
         overlayScale = prefs.getFloat("overlayScale", 1.0f)
-        overlayAlpha = prefs.getFloat("overlayAlpha", 0.92f)
+        overlayAlpha = prefs.getFloat("overlayAlpha", 0.94f)
         overlaySwipesEnabled = prefs.getBoolean("overlaySwipesEnabled", true)
         overlayOrientation = OverlayOrientation.entries.getOrElse(prefs.getInt("overlayOrientation", 0)) { OverlayOrientation.VERTICAL }
-        overlaySnapAnchor = SnapAnchor.entries.getOrElse(prefs.getInt("overlaySnapAnchor", 0)) { SnapAnchor.LEFT }
+        overlayDockMode = OverlayDockMode.entries.getOrElse(prefs.getInt("overlayDockMode", 0)) { OverlayDockMode.PILL }
+        overlaySnapAnchor = SnapAnchor.entries.getOrElse(prefs.getInt("overlaySnapAnchor", 2)) { SnapAnchor.RIGHT }
         overlayPinned = prefs.getBoolean("overlayPinned", false)
-        overlayX = prefs.getInt("overlayX", 16)
-        overlayY = prefs.getInt("overlayY", 240)
+        overlayX = prefs.getInt("overlayX", 24)
+        overlayY = prefs.getInt("overlayY", 200)
 
         voiceAssistantEnabled = prefs.getBoolean("voiceAssistantEnabled", false)
         wakeWord = prefs.getString("wakeWord", "марчик") ?: "марчик"
@@ -195,6 +202,7 @@ object SettingsStore {
             .putFloat("overlayAlpha", overlayAlpha)
             .putBoolean("overlaySwipesEnabled", overlaySwipesEnabled)
             .putInt("overlayOrientation", overlayOrientation.ordinal)
+            .putInt("overlayDockMode", overlayDockMode.ordinal)
             .putInt("overlaySnapAnchor", overlaySnapAnchor.ordinal)
             .putBoolean("overlayPinned", overlayPinned)
             .putInt("overlayX", overlayX)
