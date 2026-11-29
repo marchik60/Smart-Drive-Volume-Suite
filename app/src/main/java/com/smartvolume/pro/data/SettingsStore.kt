@@ -43,6 +43,7 @@ enum class SnapAnchor(val title: String) {
 
 object SettingsStore {
     var firstScanCompleted by mutableStateOf(false)
+    var splashScreenEnabled by mutableStateOf(true)
     var detectedHardwareProfile by mutableStateOf("Универсальный профиль")
     var detectedAudioBackend by mutableStateOf("Android AudioManager")
 
@@ -124,6 +125,7 @@ object SettingsStore {
     fun load(context: Context) {
         val prefs = context.getSharedPreferences("smart_drive_prefs", Context.MODE_PRIVATE)
         firstScanCompleted = prefs.getBoolean("firstScanCompleted", false)
+        splashScreenEnabled = prefs.getBoolean("splashScreenEnabled", true)
         detectedHardwareProfile = prefs.getString("detectedHardwareProfile", "Универсальный профиль") ?: "Универсальный профиль"
         detectedAudioBackend = prefs.getString("detectedAudioBackend", "Android AudioManager") ?: "Android AudioManager"
 
@@ -185,6 +187,7 @@ object SettingsStore {
         val prefs = context.getSharedPreferences("smart_drive_prefs", Context.MODE_PRIVATE)
         prefs.edit()
             .putBoolean("firstScanCompleted", firstScanCompleted)
+            .putBoolean("splashScreenEnabled", splashScreenEnabled)
             .putString("detectedHardwareProfile", detectedHardwareProfile)
             .putString("detectedAudioBackend", detectedAudioBackend)
             .putBoolean("isEnabled", isEnabled)
