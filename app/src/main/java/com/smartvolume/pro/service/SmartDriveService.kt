@@ -100,7 +100,7 @@ class SmartDriveService : Service(), LocationListener {
     private var btnNextTrack: TextView? = null
     private var lastOverlayScale = 1.0f
     private var lastOverlayOrientation = OverlayOrientation.VERTICAL
-    private var lastOverlayAnchor = SnapAnchor.RIGHT
+    private var lastOverlayAnchor: SnapAnchor? = null
     private var lastOverlayPinned = false
     private var lastNightState = true
 
@@ -415,9 +415,8 @@ class SmartDriveService : Service(), LocationListener {
             }
         }
 
-        // Обновление плавающей пилюли (синхронизировано с темой)
         if (SettingsStore.overlayEnabled) {
-            val anchorChanged = SettingsStore.overlayPinned && lastOverlayAnchor != SettingsStore.overlaySnapAnchor
+            val anchorChanged = lastOverlayAnchor != SettingsStore.overlaySnapAnchor
 
             val needRebuild = overlayView == null ||
                 abs(lastOverlayScale - SettingsStore.overlayScale) > 0.02f ||
@@ -445,7 +444,6 @@ class SmartDriveService : Service(), LocationListener {
             removeFloatingOverlay()
         }
 
-        // Голосовой ассистент (работает и при заблокированном экране благодаря WakeLock + Foreground Microphone)
         val currentWake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
         if (SettingsStore.voiceAssistantEnabled) {
             acquireVoiceWakeLock()
@@ -522,10 +520,6 @@ class SmartDriveService : Service(), LocationListener {
         } catch (_: Exception) { }
     }
 
-    /**
-     * Кратковременное приглушение музыки (на ~1.8 сек) при обращении по имени ассистента,
-     * чтобы дать звуковой отклик и лучше расслышать команду.
-     */
     private fun triggerVoiceWakeDucking() {
         handler.removeCallbacks(restoreDuckRunnable)
         handler.postDelayed(restoreDuckRunnable, 1800L)
@@ -554,7 +548,6 @@ class SmartDriveService : Service(), LocationListener {
                 )
             }
 
-            // Дополнительно снижаем на 3 шага, если плеер не поддерживает AudioFocus ducking
             val cur = readRealCurrentVolume()
             val steps = cur.coerceAtMost(3)
             duckStepsApplied = steps
@@ -619,18 +612,33 @@ class SmartDriveService : Service(), LocationListener {
         AppLog.i("PARK", "Авто припарковано: $lat, $lon (${SettingsStore.parkedTime})")
     }
 
+    private fun openAppSettings() {
+        try {
+            val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra("OPEN_SETTINGS", true)
+            }
+            if (launchIntent != null) {
+                startActivity(launchIntent)
+            }
+        } catch (e: Exception) {
+            AppLog.e("OVERLAY", "Не удалось открыть настройки", e)
+        }
+    }
+
     private fun applyPinnedAnchorParams(params: WindowManager.LayoutParams) {
         val dm = resources.displayMetrics
         val w = dm.widthPixels
         val h = dm.heightPixels
 
-        if (!SettingsStore.overlayPinned) {
+        val anchor = SettingsStore.overlaySnapAnchor
+        if (anchor == null) {
             params.x = SettingsStore.overlayX.coerceIn(0, (w - 120).coerceAtLeast(0))
             params.y = SettingsStore.overlayY.coerceIn(0, (h - 120).coerceAtLeast(0))
             return
         }
 
-        when (SettingsStore.overlaySnapAnchor) {
+        when (anchor) {
             SnapAnchor.LEFT -> {
                 params.x = 12
                 params.y = params.y.coerceIn(80, (h - 320).coerceAtLeast(80))
@@ -713,6 +721,10 @@ class SmartDriveService : Service(), LocationListener {
                 setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
             }
 
+            val settingsBtn = makeBtn("⚙️", accentColorInt) {
+                openAppSettings()
+            }
+
             val initialMusicVis = if (audioManager.isMusicActive) View.VISIBLE else View.GONE
             val prevBtn = makeBtn("⏮") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }.apply {
                 visibility = initialMusicVis
@@ -741,13 +753,28 @@ class SmartDriveService : Service(), LocationListener {
 
             val btnMute = makeBtn("🔇") { toggleMute() }
 
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+            applyPinnedAnchorParams(params)
+            overlayParams = params
+
             val pinBtn = makeBtn(if (SettingsStore.overlayPinned) "📌" else "🔓", accentColorInt) {
+                SettingsStore.overlayX = params.x
+                SettingsStore.overlayY = params.y
                 SettingsStore.overlayPinned = !SettingsStore.overlayPinned
                 SettingsStore.save(this)
             }
             overlayPinBtn = pinBtn
 
             container.addView(dragHandle)
+            container.addView(settingsBtn)
             if (isHoriz) {
                 container.addView(prevBtn)
                 container.addView(btnMinus)
@@ -763,18 +790,6 @@ class SmartDriveService : Service(), LocationListener {
             }
             container.addView(btnMute)
             container.addView(pinBtn)
-
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-            }
-            applyPinnedAnchorParams(params)
-            overlayParams = params
 
             var initX = 0
             var initY = 0
@@ -810,6 +825,7 @@ class SmartDriveService : Service(), LocationListener {
                         if (isDragging) {
                             SettingsStore.overlayX = params.x
                             SettingsStore.overlayY = params.y
+                            SettingsStore.overlaySnapAnchor = null
                             SettingsStore.save(this)
                             isDragging = false
                         }
@@ -1078,7 +1094,6 @@ class SmartDriveService : Service(), LocationListener {
 
         if (!canExecute) return
 
-        // Перед выполнением команды громкости возвращаем уровень после приглушения
         var hasCommand = true
         when {
             clean.contains("громче") -> {
