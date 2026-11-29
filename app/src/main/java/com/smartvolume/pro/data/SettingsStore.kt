@@ -9,14 +9,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.util.Calendar
 
-enum class AppThemeMode(val title: String) {
-    AIR_3D("Air 3D (Светлая)"),
-    GRAPHITE("Graphite (Темная)"),
-    DUDU_OEM("DUDU / OEM Minimal"),
-    WARM_AMBER("Warm Amber (Ночь)"),
-    EMERALD_SPORT("Emerald Sport")
-}
-
 enum class DayNightAutoMode(val title: String) {
     MANUAL("Вручную"),
     SYSTEM("По фарам / Яркости / GPS"),
@@ -40,11 +32,6 @@ enum class OverlayOrientation(val title: String) {
     HORIZONTAL("Горизонтальная")
 }
 
-enum class OverlayDockMode(val title: String) {
-    PILL("Пилюля (свободная)"),
-    DOCK_BAR("Виджет (во весь край)")
-}
-
 enum class SnapAnchor(val title: String) {
     LEFT("Влево"),
     CENTER_V("Центр"),
@@ -55,8 +42,13 @@ enum class SnapAnchor(val title: String) {
 }
 
 object SettingsStore {
+    var firstScanCompleted by mutableStateOf(false)
+    var detectedHardwareProfile by mutableStateOf("Универсальный профиль")
+    var detectedAudioBackend by mutableStateOf("Android AudioManager")
+
     var isEnabled by mutableStateOf(true)
     var baseVolume by mutableIntStateOf(12)
+    var maxVolumeSteps by mutableIntStateOf(30)
     var currentSpeedKmh by mutableFloatStateOf(0f)
     var currentVolumeBoost by mutableIntStateOf(0)
     var activeSpeedSource by mutableStateOf("ПОИСК")
@@ -77,22 +69,26 @@ object SettingsStore {
     var safeStartVolume by mutableIntStateOf(10)
     var trafficLightMuteEnabled by mutableStateOf(true)
 
-    // Плавающий оверлей (Пилюля / Виджет)
+    // Плавающая пилюля
     var overlayEnabled by mutableStateOf(false)
     var overlayScale by mutableFloatStateOf(1.0f)
     var overlayAlpha by mutableFloatStateOf(0.94f)
     var overlaySwipesEnabled by mutableStateOf(true)
     var overlayOrientation by mutableStateOf(OverlayOrientation.VERTICAL)
-    var overlayDockMode by mutableStateOf(OverlayDockMode.PILL)
     var overlaySnapAnchor by mutableStateOf(SnapAnchor.RIGHT)
     var overlayPinned by mutableStateOf(false)
     var overlayX by mutableIntStateOf(24)
     var overlayY by mutableIntStateOf(200)
+
+    // Тема День / Ночь
+    var dayNightAutoMode by mutableStateOf(DayNightAutoMode.MANUAL)
+    var manualNightTheme by mutableStateOf(true)
     var isNightActive by mutableStateOf(true)
 
     // Голосовой помощник
     var voiceAssistantEnabled by mutableStateOf(false)
     var wakeWord by mutableStateOf("марчик")
+    var voiceRequireWakeWord by mutableStateOf(true)
     var voiceEngineStatus by mutableStateOf("Выключен")
     var lastVoiceHeard by mutableStateOf("—")
 
@@ -108,36 +104,32 @@ object SettingsStore {
     // Источники и экран
     var speedSourceMode by mutableStateOf(SpeedSourceMode.HYBRID)
     var speedCalibrationPercent by mutableIntStateOf(0)
-    var themeMode by mutableStateOf(AppThemeMode.DUDU_OEM)
-    var dayNightAutoMode by mutableStateOf(DayNightAutoMode.SYSTEM)
     var screenOverrideMode by mutableStateOf(ScreenOverrideMode.AUTO)
     var uiScale by mutableFloatStateOf(1.0f)
 
     fun resolveIsNight(): Boolean {
         return when (dayNightAutoMode) {
-            DayNightAutoMode.MANUAL -> when (themeMode) {
-                AppThemeMode.AIR_3D -> false
-                else -> true
-            }
+            DayNightAutoMode.MANUAL -> manualNightTheme
             DayNightAutoMode.SCHEDULE -> {
                 val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
                 hour < 7 || hour >= 20
             }
             DayNightAutoMode.SYSTEM -> {
                 val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                when (themeMode) {
-                    AppThemeMode.AIR_3D -> false
-                    AppThemeMode.WARM_AMBER -> true
-                    else -> hour < 7 || hour >= 20
-                }
+                hour < 7 || hour >= 20
             }
         }
     }
 
     fun load(context: Context) {
         val prefs = context.getSharedPreferences("smart_drive_prefs", Context.MODE_PRIVATE)
+        firstScanCompleted = prefs.getBoolean("firstScanCompleted", false)
+        detectedHardwareProfile = prefs.getString("detectedHardwareProfile", "Универсальный профиль") ?: "Универсальный профиль"
+        detectedAudioBackend = prefs.getString("detectedAudioBackend", "Android AudioManager") ?: "Android AudioManager"
+
         isEnabled = prefs.getBoolean("isEnabled", true)
         baseVolume = prefs.getInt("baseVolume", 12)
+        maxVolumeSteps = prefs.getInt("maxVolumeSteps", 30)
         smoothingSeconds = prefs.getInt("smoothingSeconds", 3)
         safeStartEnabled = prefs.getBoolean("safeStartEnabled", true)
         safeStartVolume = prefs.getInt("safeStartVolume", 10)
@@ -148,14 +140,17 @@ object SettingsStore {
         overlayAlpha = prefs.getFloat("overlayAlpha", 0.94f)
         overlaySwipesEnabled = prefs.getBoolean("overlaySwipesEnabled", true)
         overlayOrientation = OverlayOrientation.entries.getOrElse(prefs.getInt("overlayOrientation", 0)) { OverlayOrientation.VERTICAL }
-        overlayDockMode = OverlayDockMode.entries.getOrElse(prefs.getInt("overlayDockMode", 0)) { OverlayDockMode.PILL }
         overlaySnapAnchor = SnapAnchor.entries.getOrElse(prefs.getInt("overlaySnapAnchor", 2)) { SnapAnchor.RIGHT }
         overlayPinned = prefs.getBoolean("overlayPinned", false)
         overlayX = prefs.getInt("overlayX", 24)
         overlayY = prefs.getInt("overlayY", 200)
 
+        dayNightAutoMode = DayNightAutoMode.entries.getOrElse(prefs.getInt("dayNightAutoMode", 0)) { DayNightAutoMode.MANUAL }
+        manualNightTheme = prefs.getBoolean("manualNightTheme", true)
+
         voiceAssistantEnabled = prefs.getBoolean("voiceAssistantEnabled", false)
         wakeWord = prefs.getString("wakeWord", "марчик") ?: "марчик"
+        voiceRequireWakeWord = prefs.getBoolean("voiceRequireWakeWord", true)
 
         carBluetoothName = prefs.getString("carBluetoothName", "") ?: ""
         headsetBluetoothName = prefs.getString("headsetBluetoothName", "") ?: ""
@@ -180,8 +175,6 @@ object SettingsStore {
             for (i in 0..4) curvePoints[i] = parsed[i]
         }
         activePreset = prefs.getString("activePreset", "Город") ?: "Город"
-        themeMode = AppThemeMode.entries.getOrElse(prefs.getInt("themeMode", 2)) { AppThemeMode.DUDU_OEM }
-        dayNightAutoMode = DayNightAutoMode.entries.getOrElse(prefs.getInt("dayNightAutoMode", 1)) { DayNightAutoMode.SYSTEM }
         speedSourceMode = SpeedSourceMode.entries.getOrElse(prefs.getInt("speedSourceMode", 0)) { SpeedSourceMode.HYBRID }
         screenOverrideMode = ScreenOverrideMode.entries.getOrElse(prefs.getInt("screenOverrideMode", 0)) { ScreenOverrideMode.AUTO }
         isNightActive = resolveIsNight()
@@ -191,8 +184,12 @@ object SettingsStore {
         isNightActive = resolveIsNight()
         val prefs = context.getSharedPreferences("smart_drive_prefs", Context.MODE_PRIVATE)
         prefs.edit()
+            .putBoolean("firstScanCompleted", firstScanCompleted)
+            .putString("detectedHardwareProfile", detectedHardwareProfile)
+            .putString("detectedAudioBackend", detectedAudioBackend)
             .putBoolean("isEnabled", isEnabled)
             .putInt("baseVolume", baseVolume)
+            .putInt("maxVolumeSteps", maxVolumeSteps)
             .putInt("smoothingSeconds", smoothingSeconds)
             .putBoolean("safeStartEnabled", safeStartEnabled)
             .putInt("safeStartVolume", safeStartVolume)
@@ -202,13 +199,15 @@ object SettingsStore {
             .putFloat("overlayAlpha", overlayAlpha)
             .putBoolean("overlaySwipesEnabled", overlaySwipesEnabled)
             .putInt("overlayOrientation", overlayOrientation.ordinal)
-            .putInt("overlayDockMode", overlayDockMode.ordinal)
             .putInt("overlaySnapAnchor", overlaySnapAnchor.ordinal)
             .putBoolean("overlayPinned", overlayPinned)
             .putInt("overlayX", overlayX)
             .putInt("overlayY", overlayY)
+            .putInt("dayNightAutoMode", dayNightAutoMode.ordinal)
+            .putBoolean("manualNightTheme", manualNightTheme)
             .putBoolean("voiceAssistantEnabled", voiceAssistantEnabled)
             .putString("wakeWord", wakeWord.trim().lowercase().ifEmpty { "марчик" })
+            .putBoolean("voiceRequireWakeWord", voiceRequireWakeWord)
             .putString("carBluetoothName", carBluetoothName)
             .putString("headsetBluetoothName", headsetBluetoothName)
             .putBoolean("autoHotspotOnBt", autoHotspotOnBt)
@@ -221,8 +220,6 @@ object SettingsStore {
             .putFloat("uiScale", uiScale)
             .putString("curvePoints", curvePoints.joinToString(","))
             .putString("activePreset", activePreset)
-            .putInt("themeMode", themeMode.ordinal)
-            .putInt("dayNightAutoMode", dayNightAutoMode.ordinal)
             .putInt("speedSourceMode", speedSourceMode.ordinal)
             .putInt("screenOverrideMode", screenOverrideMode.ordinal)
             .apply()
