@@ -44,6 +44,7 @@ enum class SnapAnchor(val title: String) {
 }
 
 object SettingsStore {
+    var appLanguage by mutableStateOf(AppLanguage.AUTO)
     var firstScanCompleted by mutableStateOf(false)
     var splashScreenEnabled by mutableStateOf(true)
     var openSettingsRequested by mutableStateOf(false)
@@ -73,7 +74,6 @@ object SettingsStore {
     var safeStartVolume by mutableIntStateOf(10)
     var trafficLightMuteEnabled by mutableStateOf(false)
 
-    // Плавающая пилюля
     var overlayEnabled by mutableStateOf(false)
     var overlayScale by mutableFloatStateOf(1.0f)
     var overlayAlpha by mutableFloatStateOf(0.94f)
@@ -84,19 +84,16 @@ object SettingsStore {
     var overlayX by mutableIntStateOf(24)
     var overlayY by mutableIntStateOf(200)
 
-    // Тема День / Ночь (по умолчанию: По фарам / Яркости / GPS)
     var dayNightAutoMode by mutableStateOf(DayNightAutoMode.SYSTEM)
     var manualNightTheme by mutableStateOf(true)
     var isNightActive by mutableStateOf(true)
 
-    // Голосовой помощник
     var voiceAssistantEnabled by mutableStateOf(false)
     var wakeWord by mutableStateOf("марчик")
     var voiceRequireWakeWord by mutableStateOf(true)
     var voiceEngineStatus by mutableStateOf("Выключен")
     var lastVoiceHeard by mutableStateOf("—")
 
-    // Настройки смартфона
     var carBluetoothName by mutableStateOf("")
     var headsetBluetoothName by mutableStateOf("")
     var isCarConnected by mutableStateOf(false)
@@ -105,7 +102,6 @@ object SettingsStore {
     var isHotspotActive by mutableStateOf(false)
     var splitAudioRoutingEnabled by mutableStateOf(true)
 
-    // Источники и экран
     var speedSourceMode by mutableStateOf(SpeedSourceMode.HYBRID)
     var speedCalibrationPercent by mutableIntStateOf(0)
     var screenOverrideMode by mutableStateOf(ScreenOverrideMode.AUTO)
@@ -145,6 +141,7 @@ object SettingsStore {
 
     fun load(context: Context) {
         val prefs = context.getSharedPreferences("smart_drive_prefs", Context.MODE_PRIVATE)
+        appLanguage = AppLanguage.entries.getOrElse(prefs.getInt("appLanguage", 0)) { AppLanguage.AUTO }
         firstScanCompleted = prefs.getBoolean("firstScanCompleted", false)
         splashScreenEnabled = prefs.getBoolean("splashScreenEnabled", true)
         detectedHardwareProfile = prefs.getString("detectedHardwareProfile", "Универсальный профиль") ?: "Универсальный профиль"
@@ -212,6 +209,7 @@ object SettingsStore {
         isNightActive = resolveIsNight(context)
         val prefs = context.getSharedPreferences("smart_drive_prefs", Context.MODE_PRIVATE)
         prefs.edit()
+            .putInt("appLanguage", appLanguage.ordinal)
             .putBoolean("firstScanCompleted", firstScanCompleted)
             .putBoolean("splashScreenEnabled", splashScreenEnabled)
             .putString("detectedHardwareProfile", detectedHardwareProfile)
