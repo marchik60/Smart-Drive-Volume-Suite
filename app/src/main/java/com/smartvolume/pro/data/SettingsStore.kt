@@ -1,6 +1,8 @@
 package com.smartvolume.pro.data
 
 import android.content.Context
+import android.content.res.Configuration
+import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -81,8 +83,8 @@ object SettingsStore {
     var overlayX by mutableIntStateOf(24)
     var overlayY by mutableIntStateOf(200)
 
-    // Тема День / Ночь
-    var dayNightAutoMode by mutableStateOf(DayNightAutoMode.MANUAL)
+    // Тема День / Ночь (по умолчанию: По фарам / Яркости / GPS)
+    var dayNightAutoMode by mutableStateOf(DayNightAutoMode.SYSTEM)
     var manualNightTheme by mutableStateOf(true)
     var isNightActive by mutableStateOf(true)
 
@@ -108,7 +110,7 @@ object SettingsStore {
     var screenOverrideMode by mutableStateOf(ScreenOverrideMode.AUTO)
     var uiScale by mutableFloatStateOf(1.0f)
 
-    fun resolveIsNight(): Boolean {
+    fun resolveIsNight(context: Context? = null): Boolean {
         return when (dayNightAutoMode) {
             DayNightAutoMode.MANUAL -> manualNightTheme
             DayNightAutoMode.SCHEDULE -> {
@@ -116,8 +118,26 @@ object SettingsStore {
                 hour < 7 || hour >= 20
             }
             DayNightAutoMode.SYSTEM -> {
-                val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                hour < 7 || hour >= 20
+                if (context != null) {
+                    val uiNight = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                        Configuration.UI_MODE_NIGHT_YES
+                    val brightness = try {
+                        Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
+                    } catch (_: Exception) { -1 }
+
+                    when {
+                        uiNight -> true
+                        brightness in 0..45 -> true
+                        brightness in 150..255 -> false
+                        else -> {
+                            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                            hour < 7 || hour >= 20
+                        }
+                    }
+                } else {
+                    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                    hour < 7 || hour >= 20
+                }
             }
         }
     }
@@ -147,7 +167,7 @@ object SettingsStore {
         overlayX = prefs.getInt("overlayX", 24)
         overlayY = prefs.getInt("overlayY", 200)
 
-        dayNightAutoMode = DayNightAutoMode.entries.getOrElse(prefs.getInt("dayNightAutoMode", 0)) { DayNightAutoMode.MANUAL }
+        dayNightAutoMode = DayNightAutoMode.entries.getOrElse(prefs.getInt("dayNightAutoMode", DayNightAutoMode.SYSTEM.ordinal)) { DayNightAutoMode.SYSTEM }
         manualNightTheme = prefs.getBoolean("manualNightTheme", true)
 
         voiceAssistantEnabled = prefs.getBoolean("voiceAssistantEnabled", false)
@@ -179,11 +199,11 @@ object SettingsStore {
         activePreset = prefs.getString("activePreset", "Город") ?: "Город"
         speedSourceMode = SpeedSourceMode.entries.getOrElse(prefs.getInt("speedSourceMode", 0)) { SpeedSourceMode.HYBRID }
         screenOverrideMode = ScreenOverrideMode.entries.getOrElse(prefs.getInt("screenOverrideMode", 0)) { ScreenOverrideMode.AUTO }
-        isNightActive = resolveIsNight()
+        isNightActive = resolveIsNight(context)
     }
 
     fun save(context: Context) {
-        isNightActive = resolveIsNight()
+        isNightActive = resolveIsNight(context)
         val prefs = context.getSharedPreferences("smart_drive_prefs", Context.MODE_PRIVATE)
         prefs.edit()
             .putBoolean("firstScanCompleted", firstScanCompleted)
