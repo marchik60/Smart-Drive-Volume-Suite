@@ -77,7 +77,7 @@ fun MainScreen() {
         return
     }
 
-    if (SettingsStore.splashScreenEnabled && !greetingShownThisSession) {
+    if (SettingsStore.splashScreenEnabled && !greetingShownThisSession && !SettingsStore.openSettingsRequested) {
         StartupCarSceneScreen(
             isFirstScanMode = false,
             onFinished = { _, _, _ ->
@@ -97,6 +97,15 @@ fun MainScreen() {
     var showSettings by remember { mutableStateOf(false) }
     var initialSettingsTab by remember { mutableIntStateOf(0) }
     var showLogDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(SettingsStore.openSettingsRequested) {
+        if (SettingsStore.openSettingsRequested) {
+            greetingShownThisSession = true
+            initialSettingsTab = 1
+            showSettings = true
+            SettingsStore.openSettingsRequested = false
+        }
+    }
 
     CompositionLocalProvider(LocalDensity provides scaledDensity) {
         val config = LocalConfiguration.current
@@ -173,11 +182,6 @@ fun MainScreen() {
     }
 }
 
-/**
- * Детализированная художественная векторная сцена:
- * ночной/сумеречный город, асфальт с перспективой и разметкой, современный седан/фастбэк с фарами и литыми дисками,
- * два человека на обочине, объёмный пучок дальнего света или лазерная сетка сканирования.
- */
 @Composable
 private fun StartupCarSceneScreen(
     isFirstScanMode: Boolean,
@@ -290,7 +294,6 @@ private fun StartupCarSceneScreen(
                 val horizonY = h * 0.56f
                 val groundY = h * 0.84f
 
-                // 1. Ночное градиентное небо
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(Color(0xFF030712), Color(0xFF0F172A), Color(0xFF1E293B)),
@@ -300,7 +303,6 @@ private fun StartupCarSceneScreen(
                     size = Size(w, horizonY)
                 )
 
-                // Звёзды
                 val stars = listOf(
                     Offset(w * 0.14f, h * 0.14f),
                     Offset(w * 0.28f, h * 0.22f),
@@ -313,7 +315,6 @@ private fun StartupCarSceneScreen(
                     drawCircle(Color.White.copy(alpha = 0.55f), radius = 2.2f, center = st)
                 }
 
-                // Силуэт ночного города на горизонте
                 val buildings = listOf(
                     Triple(w * 0.04f, w * 0.11f, h * 0.24f),
                     Triple(w * 0.16f, w * 0.09f, h * 0.34f),
@@ -330,7 +331,6 @@ private fun StartupCarSceneScreen(
                     )
                 }
 
-                // 2. Асфальтовая дорога с перспективой
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(Color(0xFF111827), Color(0xFF1F2937), Color(0xFF090D16)),
@@ -340,7 +340,6 @@ private fun StartupCarSceneScreen(
                     topLeft = Offset(0f, horizonY),
                     size = Size(w, h - horizonY)
                 )
-                // Линия бордюра и дорожная разметка
                 drawLine(Color(0xFF334155), Offset(0f, horizonY), Offset(w, horizonY), strokeWidth = 2.5f)
                 for (i in 0..4) {
                     val dashX = w * 0.08f + i * (w * 0.21f)
@@ -353,7 +352,6 @@ private fun StartupCarSceneScreen(
                     )
                 }
 
-                // 3. Детализированный современный автомобиль (фастбэк / кроссовер в профиль 3/4)
                 val carLeft = w * 0.07f
                 val carRight = w * 0.48f
                 val carW = carRight - carLeft
@@ -362,29 +360,27 @@ private fun StartupCarSceneScreen(
                 val frontWheelX = carLeft + carW * 0.77f
                 val rearWheelX = carLeft + carW * 0.22f
 
-                // Тень под машиной
                 drawOval(
                     color = Color.Black.copy(alpha = 0.7f),
                     topLeft = Offset(carLeft - 8f, groundY - 4f),
                     size = Size(carW + 16f, 16f)
                 )
 
-                // Аэродинамический силуэт кузова
                 val bodyPath = Path().apply {
-                    moveTo(carLeft + 8f, wheelY - 4f) // задний бампер низ
-                    lineTo(carLeft, wheelY - 26f) // задний бампер верх
-                    lineTo(carLeft + carW * 0.06f, wheelY - 46f) // багажник
+                    moveTo(carLeft + 8f, wheelY - 4f)
+                    lineTo(carLeft, wheelY - 26f)
+                    lineTo(carLeft + carW * 0.06f, wheelY - 46f)
                     cubicTo(
                         carLeft + carW * 0.22f, wheelY - 82f,
                         carLeft + carW * 0.45f, wheelY - 84f,
                         carLeft + carW * 0.64f, wheelY - 48f
-                    ) // линия крыши и лобового стекла
+                    )
                     cubicTo(
                         carLeft + carW * 0.84f, wheelY - 44f,
                         carRight - 4f, wheelY - 36f,
                         carRight, wheelY - 14f
-                    ) // капот и решётка радиатора
-                    lineTo(carRight - 6f, wheelY - 2f) // передний сплиттер
+                    )
+                    lineTo(carRight - 6f, wheelY - 2f)
                     close()
                 }
                 drawPath(
@@ -401,7 +397,6 @@ private fun StartupCarSceneScreen(
                     style = Stroke(width = 2f, join = StrokeJoin.Round)
                 )
 
-                // Тонированное остекление кабины
                 val glassPath = Path().apply {
                     moveTo(carLeft + carW * 0.14f, wheelY - 46f)
                     cubicTo(
@@ -417,7 +412,6 @@ private fun StartupCarSceneScreen(
                         colors = listOf(Color(0xFF090D16), Color(0xFF1E293B))
                     )
                 )
-                // Центральная стойка окна
                 drawLine(
                     color = Color(0xFF0F172A),
                     start = Offset(carLeft + carW * 0.36f, wheelY - 74f),
@@ -425,7 +419,6 @@ private fun StartupCarSceneScreen(
                     strokeWidth = 4f
                 )
 
-                // Задний LED-фонарь (красный)
                 drawRoundRect(
                     color = Color(0xFFEF4444),
                     topLeft = Offset(carLeft + 2f, wheelY - 38f),
@@ -433,7 +426,6 @@ private fun StartupCarSceneScreen(
                     cornerRadius = CornerRadius(3f, 3f)
                 )
 
-                // Передняя LED-фара
                 val headlightPos = Offset(carRight - 10f, wheelY - 25f)
                 drawRoundRect(
                     color = if (headlightsOn && !isFirstScanMode) Color(0xFFFEF9C3) else Color(0xFF38BDF8),
@@ -442,18 +434,15 @@ private fun StartupCarSceneScreen(
                     cornerRadius = CornerRadius(4f, 4f)
                 )
 
-                // Колёсные арки и литые диски
                 listOf(rearWheelX, frontWheelX).forEach { wx ->
                     drawCircle(Color(0xFF030712), radius = wheelR + 3f, center = Offset(wx, wheelY))
                     drawCircle(Color(0xFF1E293B), radius = wheelR * 0.65f, center = Offset(wx, wheelY))
                     drawCircle(Color(0xFF94A3B8), radius = wheelR * 0.56f, center = Offset(wx, wheelY), style = Stroke(2.5f))
-                    // Спицы диска
                     drawLine(Color(0xFFCBD5E1), Offset(wx - wheelR * 0.5f, wheelY), Offset(wx + wheelR * 0.5f, wheelY), 2f)
                     drawLine(Color(0xFFCBD5E1), Offset(wx, wheelY - wheelR * 0.5f), Offset(wx, wheelY + wheelR * 0.5f), 2f)
                     drawCircle(Color(0xFF38BDF8), radius = 3.5f, center = Offset(wx, wheelY))
                 }
 
-                // 4. Реалистичные силуэты двух людей перед автомобилем
                 data class PersonSpec(val x: Float, val scale: Float, val coatColor: Color)
                 val people = listOf(
                     PersonSpec(w * 0.69f, 1.0f, Color(0xFF334155)),
@@ -467,14 +456,12 @@ private fun StartupCarSceneScreen(
                     val shoulderY = headCenterY + 17f * p.scale
                     val hipY = footY - ph * 0.44f
 
-                    // Тень человека
                     drawOval(
                         color = Color.Black.copy(alpha = 0.55f),
                         topLeft = Offset(p.x - 18f * p.scale, footY - 4f),
                         size = Size(36f * p.scale, 10f)
                     )
 
-                    // Брюки / ноги с объёмом
                     drawLine(
                         color = Color(0xFF1E293B),
                         start = Offset(p.x - 6f * p.scale, hipY),
@@ -490,7 +477,6 @@ private fun StartupCarSceneScreen(
                         cap = StrokeCap.Round
                     )
 
-                    // Куртка / торс
                     val torsoPath = Path().apply {
                         moveTo(p.x - 14f * p.scale, shoulderY)
                         lineTo(p.x + 14f * p.scale, shoulderY)
@@ -500,7 +486,6 @@ private fun StartupCarSceneScreen(
                     }
                     drawPath(torsoPath, color = p.coatColor)
 
-                    // Руки
                     drawLine(
                         color = p.coatColor,
                         start = Offset(p.x - 14f * p.scale, shoulderY + 2f),
@@ -516,7 +501,6 @@ private fun StartupCarSceneScreen(
                         cap = StrokeCap.Round
                     )
 
-                    // Голова
                     drawCircle(
                         color = Color(0xFFE2E8F0),
                         radius = 11.5f * p.scale,
@@ -524,7 +508,6 @@ private fun StartupCarSceneScreen(
                     )
                 }
 
-                // 5. Световые эффекты: лазерный сканер при первом запуске или моргание фарами
                 if (isFirstScanMode) {
                     val scanTargetY = (groundY - h * 0.40f) + (h * 0.40f * laserPhase)
                     val scanEndX = w * 0.90f
@@ -1171,7 +1154,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
                 Surface(
                     modifier = Modifier.weight(1f).clickable {
                         SettingsStore.overlayOrientation = orient
-                        SettingsStore.overlaySnapAnchor = if (orient == OverlayOrientation.HORIZONTAL) SnapAnchor.BOTTOM else SnapAnchor.RIGHT
+                        SettingsStore.overlaySnapAnchor = null
                         SettingsStore.save(context)
                     },
                     shape = RoundedCornerShape(10.dp),
@@ -1205,7 +1188,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
         )
 
         Text(
-            text = "Точка фиксации (при нажатии 📌 на пилюле):",
+            text = "Быстрое положение на экране (отжимается при ручном переносе):",
             color = palette.textPrimary,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold
@@ -1234,6 +1217,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
                     Surface(
                         modifier = Modifier.clickable {
                             SettingsStore.overlaySnapAnchor = anchor
+                            SettingsStore.overlayPinned = true
                             SettingsStore.save(context)
                         },
                         shape = RoundedCornerShape(8.dp),
@@ -1313,7 +1297,6 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             )
         }
 
-        // Поле ввода имени ассистента + кнопка утверждения справа
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
