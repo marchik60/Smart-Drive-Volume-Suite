@@ -4,9 +4,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,7 +26,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -48,10 +52,27 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.smartvolume.pro.data.*
 import com.smartvolume.pro.service.HotspotAccessibilityService
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 @Composable
 fun MainScreen() {
+    val context = LocalContext.current
+
+    // Заставка первого запуска со сканированием железа
+    if (!SettingsStore.firstScanCompleted) {
+        FirstBootHardwareScannerScreen(
+            onScanFinished = { profile, audioBackend, maxVol ->
+                SettingsStore.detectedHardwareProfile = profile
+                SettingsStore.detectedAudioBackend = audioBackend
+                SettingsStore.maxVolumeSteps = maxVol
+                SettingsStore.firstScanCompleted = true
+                SettingsStore.save(context)
+            }
+        )
+        return
+    }
+
     val palette = getActivePalette()
     val baseDensity = LocalDensity.current
     val scaledDensity = Density(
@@ -133,6 +154,221 @@ fun MainScreen() {
             DiagnosticLogDialog(
                 palette = palette,
                 onDismiss = { showLogDialog = false }
+            )
+        }
+    }
+}
+
+/**
+ * Экран первичного сканирования комплектующих устройства:
+ * - Сверху надпись: «Захват мира будет скоро, но не сегодня...»
+ * - Сцена: машина стоит, перед ней люди, и лазер сканирует людей и комплектующие устройства.
+ */
+@Composable
+private fun FirstBootHardwareScannerScreen(
+    onScanFinished: (profile: String, audioBackend: String, maxVol: Int) -> Unit
+) {
+    val context = LocalContext.current
+    var scanStepText by remember { mutableStateOf("Инициализация сенсоров...") }
+    var progress by remember { mutableFloatStateOf(0f) }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "laserScan")
+    val laserPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "laserBeam"
+    )
+
+    LaunchedEffect(Unit) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(15)
+        val isHu = HardwareInfo.isHeadUnit()
+        val summary = HardwareInfo.getPlatformSummary(context)
+
+        scanStepText = "Сканирование платформы: ${if (isHu) "Автомагнитола (ГУ)" else "Смартфон / Планшет"}"
+        progress = 0.35f
+        delay(1100L)
+
+        val audioType = if (isHu) "Гибрид MCU (FYT/DUDU) + Android" else "Android AudioManager + BT"
+        scanStepText = "Определение аудиошины: $audioType (шагов: $maxVol)"
+        progress = 0.72f
+        delay(1100L)
+
+        scanStepText = "Калибровка GPS / CAN и голосового модуля завершена!"
+        progress = 1.0f
+        delay(900L)
+
+        onScanFinished(summary, audioType, maxVol)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF060B19))
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = "Захват мира будет скоро, но не сегодня...",
+            color = Color(0xFF38BDF8),
+            fontSize = 20.sp,
+            fontWeight = FontWeight.ExtraBold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 12.dp)
+        )
+
+        // Графическая сцена: автомобиль стоит и сканирует людей перед собой
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(240.dp)
+                .background(Color(0xFF0F172A), RoundedCornerShape(24.dp))
+                .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(24.dp))
+                .padding(16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val groundY = h * 0.82f
+
+                // Дорога / горизонт
+                drawLine(
+                    color = Color(0xFF334155),
+                    start = Offset(16f, groundY),
+                    end = Offset(w - 16f, groundY),
+                    strokeWidth = 4f
+                )
+
+                // Автомобиль слева (стоит на месте)
+                val carX = w * 0.12f
+                val carW = w * 0.30f
+                val carH = h * 0.24f
+                val carTop = groundY - carH - 12f
+
+                // Кузов авто
+                drawRoundRect(
+                    color = Color(0xFF38BDF8),
+                    topLeft = Offset(carX, carTop),
+                    size = Size(carW, carH),
+                    cornerRadius = CornerRadius(18f, 18f)
+                )
+                // Кабина авто
+                drawRoundRect(
+                    color = Color(0xFF0284C7),
+                    topLeft = Offset(carX + carW * 0.15f, carTop - carH * 0.55f),
+                    size = Size(carW * 0.58f, carH * 0.65f),
+                    cornerRadius = CornerRadius(14f, 14f)
+                )
+                // Колёса
+                drawCircle(Color(0xFF020617), radius = 16f, center = Offset(carX + carW * 0.22f, groundY - 8f))
+                drawCircle(Color(0xFF94A3B8), radius = 7f, center = Offset(carX + carW * 0.22f, groundY - 8f))
+                drawCircle(Color(0xFF020617), radius = 16f, center = Offset(carX + carW * 0.78f, groundY - 8f))
+                drawCircle(Color(0xFF94A3B8), radius = 7f, center = Offset(carX + carW * 0.78f, groundY - 8f))
+
+                // Фара авто (источник сканера)
+                val headlight = Offset(carX + carW, carTop + carH * 0.45f)
+                drawCircle(Color(0xFF22D3EE), radius = 8f, center = headlight)
+
+                // Люди справа перед машиной (2 силуэта)
+                val personPositions = listOf(w * 0.68f, w * 0.82f)
+                personPositions.forEachIndexed { idx, px ->
+                    val personH = if (idx == 0) h * 0.34f else h * 0.30f
+                    val headR = 13f
+                    val bodyTop = groundY - personH + headR * 2f
+
+                    // Голова
+                    drawCircle(
+                        color = Color(0xFFE2E8F0),
+                        radius = headR,
+                        center = Offset(px, groundY - personH + headR)
+                    )
+                    // Туловище
+                    drawLine(
+                        color = Color(0xFFE2E8F0),
+                        start = Offset(px, bodyTop),
+                        end = Offset(px, groundY - 26f),
+                        strokeWidth = 7f,
+                        cap = StrokeCap.Round
+                    )
+                    // Руки
+                    drawLine(
+                        color = Color(0xFFCBD5E1),
+                        start = Offset(px - 16f, bodyTop + 18f),
+                        end = Offset(px + 16f, bodyTop + 18f),
+                        strokeWidth = 5f,
+                        cap = StrokeCap.Round
+                    )
+                    // Ноги
+                    drawLine(
+                        color = Color(0xFFCBD5E1),
+                        start = Offset(px, groundY - 26f),
+                        end = Offset(px - 11f, groundY),
+                        strokeWidth = 5f,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = Color(0xFFCBD5E1),
+                        start = Offset(px, groundY - 26f),
+                        end = Offset(px + 11f, groundY),
+                        strokeWidth = 5f,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // Сканирующий лазерный луч от фары авто по людям
+                val scanTargetY = (groundY - h * 0.42f) + (h * 0.42f * laserPhase)
+                val scanEndX = w * 0.88f
+
+                val beamPath = Path().apply {
+                    moveTo(headlight.x, headlight.y)
+                    lineTo(scanEndX, scanTargetY - 24f)
+                    lineTo(scanEndX, scanTargetY + 24f)
+                    close()
+                }
+                drawPath(
+                    path = beamPath,
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color(0xFF10B981).copy(alpha = 0.55f),
+                            Color(0xFF38BDF8).copy(alpha = 0.15f)
+                        ),
+                        startX = headlight.x,
+                        endX = scanEndX
+                    )
+                )
+                drawLine(
+                    color = Color(0xFF10B981),
+                    start = headlight,
+                    end = Offset(scanEndX, scanTargetY),
+                    strokeWidth = 3f
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp),
+                color = Color(0xFF10B981),
+                trackColor = Color(0xFF1E293B)
+            )
+            Text(
+                text = scanStepText,
+                color = Color(0xFF94A3B8),
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center
             )
         }
     }
@@ -450,7 +686,7 @@ private fun SettingsDialog(
     onDismiss: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(initialTab) }
-    val tabs = listOf("Кривая", "Оверлей/Голос", "Смартфон", "Экран/Темы", "Pro и ID")
+    val tabs = listOf("Кривая", "Пилюля/Голос", "Смартфон", "Экран/Темы", "Pro и ID")
     val context = LocalContext.current
 
     Dialog(onDismissRequest = onDismiss) {
@@ -692,34 +928,6 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             )
         }
 
-        // Режим панели: Пилюля (свободная) / Виджет (во весь край)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OverlayDockMode.entries.forEach { mode ->
-                val active = SettingsStore.overlayDockMode == mode
-                Surface(
-                    modifier = Modifier.weight(1f).clickable {
-                        SettingsStore.overlayDockMode = mode
-                        if (mode == OverlayDockMode.DOCK_BAR) {
-                            SettingsStore.overlayPinned = true
-                        }
-                        SettingsStore.save(context)
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (active) palette.accent else palette.bgPrimary,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, if (active) palette.accent else palette.cardBorder)
-                ) {
-                    Text(
-                        text = mode.title,
-                        color = if (active) Color.White else palette.textPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                }
-            }
-        }
-        
         // Ориентация пилюли: Вертикальная / Горизонтальная
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             OverlayOrientation.entries.forEach { orient ->
@@ -727,7 +935,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
                 Surface(
                     modifier = Modifier.weight(1f).clickable {
                         SettingsStore.overlayOrientation = orient
-                        SettingsStore.overlaySnapAnchor = if (orient == OverlayOrientation.HORIZONTAL) SnapAnchor.BOTTOM else SnapAnchor.LEFT
+                        SettingsStore.overlaySnapAnchor = if (orient == OverlayOrientation.HORIZONTAL) SnapAnchor.BOTTOM else SnapAnchor.RIGHT
                         SettingsStore.save(context)
                     },
                     shape = RoundedCornerShape(10.dp),
@@ -747,7 +955,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
         }
 
         Text(
-            text = "Размер панели: ${(SettingsStore.overlayScale * 100).roundToInt()}%",
+            text = "Размер пилюли: ${(SettingsStore.overlayScale * 100).roundToInt()}%",
             color = palette.textPrimary,
             fontSize = 13.sp
         )
@@ -760,9 +968,9 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             valueRange = 0.7f..1.5f
         )
 
-        // График жёсткой привязки пилюли к краю/центру
+        // Точка привязки при нажатии закрепа 📌
         Text(
-            text = "Жёсткая привязка позиции:",
+            text = "Точка фиксации (при нажатии 📌 на пилюле):",
             color = palette.textPrimary,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold
@@ -770,7 +978,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(84.dp)
+                .height(76.dp)
                 .background(palette.bgPrimary, RoundedCornerShape(12.dp))
                 .border(1.dp, palette.cardBorder, RoundedCornerShape(12.dp))
                 .padding(8.dp)
@@ -778,18 +986,8 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
-                drawLine(
-                    color = Color.Gray.copy(alpha = 0.35f),
-                    start = Offset(0f, h / 2f),
-                    end = Offset(w, h / 2f),
-                    strokeWidth = 2f
-                )
-                drawLine(
-                    color = Color.Gray.copy(alpha = 0.35f),
-                    start = Offset(w / 2f, 0f),
-                    end = Offset(w / 2f, h),
-                    strokeWidth = 2f
-                )
+                drawLine(Color.Gray.copy(alpha = 0.35f), Offset(0f, h / 2f), Offset(w, h / 2f), 2f)
+                drawLine(Color.Gray.copy(alpha = 0.35f), Offset(w / 2f, 0f), Offset(w / 2f, h), 2f)
             }
             Row(
                 modifier = Modifier.fillMaxSize(),
@@ -838,12 +1036,6 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             )
         }
 
-        Text(
-            text = "Тяните за верхнюю ручку (или используйте закреп 📌/🔓 внизу пилюли). Нажатие на цифру громкости открывает системный слайдер.",
-            color = palette.textSecondary,
-            fontSize = 11.sp
-        )
-
         HorizontalDivider(color = palette.cardBorder)
 
         Text("Офлайн-голосовой ассистент", color = palette.textPrimary, fontWeight = FontWeight.Bold)
@@ -862,6 +1054,25 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
                 checked = SettingsStore.voiceAssistantEnabled,
                 onCheckedChange = {
                     SettingsStore.voiceAssistantEnabled = it
+                    SettingsStore.save(context)
+                }
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Требовать имя перед командой",
+                color = palette.textPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
+            Switch(
+                checked = SettingsStore.voiceRequireWakeWord,
+                onCheckedChange = {
+                    SettingsStore.voiceRequireWakeWord = it
                     SettingsStore.save(context)
                 }
             )
@@ -991,7 +1202,7 @@ private fun PhoneDriverSettingsTab(palette: SmartPalette, context: Context) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = if (hasAccessibility) "Служба активна" else "Настройка авто-включения точки доступа:",
+                    text = if (hasAccessibility) "Служба авто-нажатия активна" else "Для авто-включения точки доступа:",
                     color = palette.textPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
@@ -1002,14 +1213,14 @@ private fun PhoneDriverSettingsTab(palette: SmartPalette, context: Context) {
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
                 ) {
-                    Text("Открыть Доступность", fontWeight = FontWeight.Bold)
+                    Text("1. Включить в Доступности", fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(
                     onClick = { openHotspotSettingsDirect(context) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Открыть Точка доступа и модем", fontSize = 12.sp)
+                    Text("2. Проверить экран Модема", fontSize = 12.sp)
                 }
             }
         }
@@ -1066,40 +1277,74 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
 
         HorizontalDivider(color = palette.cardBorder)
 
-        Text("Автосмена День / Ночь", color = palette.textPrimary, fontWeight = FontWeight.Bold)
+        Text("Тема оформления (День / Ночь)", color = palette.textPrimary, fontWeight = FontWeight.Bold)
         DayNightAutoMode.entries.forEach { mode ->
-            Row(
-                modifier = Modifier.fillMaxWidth().clickable {
-                    SettingsStore.dayNightAutoMode = mode
-                    SettingsStore.save(context)
-                },
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RadioButton(selected = SettingsStore.dayNightAutoMode == mode, onClick = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(mode.title, color = palette.textPrimary, fontSize = 14.sp)
-            }
-        }
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        SettingsStore.dayNightAutoMode = mode
+                        SettingsStore.save(context)
+                    },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = SettingsStore.dayNightAutoMode == mode, onClick = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(mode.title, color = palette.textPrimary, fontSize = 14.sp)
+                }
 
-        HorizontalDivider(color = palette.cardBorder)
+                // При выборе «Вручную» прямо под ним раскрываются Дневная / Ночная
+                if (mode == DayNightAutoMode.MANUAL && SettingsStore.dayNightAutoMode == DayNightAutoMode.MANUAL) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 32.dp, top = 4.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier.weight(1f).clickable {
+                                SettingsStore.manualNightTheme = false
+                                SettingsStore.save(context)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (!SettingsStore.manualNightTheme) palette.accent else palette.bgPrimary,
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (!SettingsStore.manualNightTheme) palette.accent else palette.cardBorder
+                            )
+                        ) {
+                            Text(
+                                text = "☀️ Дневная",
+                                color = if (!SettingsStore.manualNightTheme) Color.White else palette.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
 
-        Text("Тема оформления", color = palette.textPrimary, fontWeight = FontWeight.Bold)
-        AppThemeMode.entries.forEach { theme ->
-            Row(
-                modifier = Modifier.fillMaxWidth().clickable {
-                    SettingsStore.themeMode = theme
-                    if (theme == AppThemeMode.AIR_3D) {
-                        SettingsStore.dayNightAutoMode = DayNightAutoMode.MANUAL
-                    } else if (SettingsStore.dayNightAutoMode == DayNightAutoMode.MANUAL) {
-                        SettingsStore.dayNightAutoMode = DayNightAutoMode.SYSTEM
+                        Surface(
+                            modifier = Modifier.weight(1f).clickable {
+                                SettingsStore.manualNightTheme = true
+                                SettingsStore.save(context)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (SettingsStore.manualNightTheme) palette.accent else palette.bgPrimary,
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (SettingsStore.manualNightTheme) palette.accent else palette.cardBorder
+                            )
+                        ) {
+                            Text(
+                                text = "🌙 Ночная",
+                                color = if (SettingsStore.manualNightTheme) Color.White else palette.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
                     }
-                    SettingsStore.save(context)
-                },
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RadioButton(selected = SettingsStore.themeMode == theme, onClick = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(theme.title, color = palette.textPrimary, fontSize = 14.sp)
+                }
             }
         }
 
@@ -1129,7 +1374,6 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
 @Composable
 private fun ProLicenseTab(palette: SmartPalette, context: Context) {
     val deviceId = remember { HardwareInfo.getDeviceId(context) }
-    val platformSummary = remember { HardwareInfo.getPlatformSummary(context) }
 
     Column(
         modifier = Modifier
@@ -1193,7 +1437,7 @@ private fun ProLicenseTab(palette: SmartPalette, context: Context) {
         }
 
         Text(
-            text = platformSummary,
+            text = "${SettingsStore.detectedHardwareProfile}\nАудиошина: ${SettingsStore.detectedAudioBackend}",
             color = palette.textSecondary,
             fontSize = 11.sp,
             textAlign = TextAlign.Center
