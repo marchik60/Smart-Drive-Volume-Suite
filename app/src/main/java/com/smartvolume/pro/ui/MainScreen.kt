@@ -58,16 +58,31 @@ import kotlin.math.roundToInt
 @Composable
 fun MainScreen() {
     val context = LocalContext.current
+    val isFirstBoot = !SettingsStore.firstScanCompleted
+    var greetingShownThisSession by remember { mutableStateOf(false) }
 
-    // Заставка первого запуска со сканированием железа
-    if (!SettingsStore.firstScanCompleted) {
-        FirstBootHardwareScannerScreen(
-            onScanFinished = { profile, audioBackend, maxVol ->
+    // 1. Первый запуск — сканирование железа
+    if (isFirstBoot) {
+        StartupCarSceneScreen(
+            isFirstScanMode = true,
+            onFinished = { profile, audioBackend, maxVol ->
                 SettingsStore.detectedHardwareProfile = profile
                 SettingsStore.detectedAudioBackend = audioBackend
                 SettingsStore.maxVolumeSteps = maxVol
                 SettingsStore.firstScanCompleted = true
                 SettingsStore.save(context)
+                greetingShownThisSession = true
+            }
+        )
+        return
+    }
+
+    // 2. Обычный запуск при включённой галочке «Заставка при запуске» — авто моргает фарами и здоровается
+    if (SettingsStore.splashScreenEnabled && !greetingShownThisSession) {
+        StartupCarSceneScreen(
+            isFirstScanMode = false,
+            onFinished = { _, _, _ ->
+                greetingShownThisSession = true
             }
         )
         return
@@ -160,17 +175,25 @@ fun MainScreen() {
 }
 
 /**
- * Экран первичного сканирования комплектующих устройства:
- * - Сверху надпись: «Захват мира будет скоро, но не сегодня...»
- * - Сцена: машина стоит, перед ней люди, и лазер сканирует людей и комплектующие устройства.
+ * Универсальная сцена заставки:
+ * - isFirstScanMode = true: лазерное сканирование людей и железа + «Захват мира будет скоро, но не сегодня...»
+ * - isFirstScanMode = false: приветственное моргание фарами + «Привет, меня зовут [Имя ассистента]...»
  */
 @Composable
-private fun FirstBootHardwareScannerScreen(
-    onScanFinished: (profile: String, audioBackend: String, maxVol: Int) -> Unit
+private fun StartupCarSceneScreen(
+    isFirstScanMode: Boolean,
+    onFinished: (profile: String, audioBackend: String, maxVol: Int) -> Unit
 ) {
     val context = LocalContext.current
     var scanStepText by remember { mutableStateOf("Инициализация сенсоров...") }
     var progress by remember { mutableFloatStateOf(0f) }
+    var headlightsOn by remember { mutableStateOf(false) }
+
+    val assistantName = remember {
+        SettingsStore.wakeWord.trim()
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            .ifBlank { "Марчик" }
+    }
 
     val infiniteTransition = rememberInfiniteTransition(label = "laserScan")
     val laserPhase by infiniteTransition.animateFloat(
@@ -183,46 +206,77 @@ private fun FirstBootHardwareScannerScreen(
         label = "laserBeam"
     )
 
-    LaunchedEffect(Unit) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(15)
-        val isHu = HardwareInfo.isHeadUnit()
-        val summary = HardwareInfo.getPlatformSummary(context)
+    LaunchedEffect(isFirstScanMode) {
+        if (isFirstScanMode) {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(15)
+            val isHu = HardwareInfo.isHeadUnit()
+            val summary = HardwareInfo.getPlatformSummary(context)
 
-        scanStepText = "Сканирование платформы: ${if (isHu) "Автомагнитола (ГУ)" else "Смартфон / Планшет"}"
-        progress = 0.35f
-        delay(1100L)
+            scanStepText = "Сканирование платформы: ${if (isHu) "Автомагнитола (ГУ)" else "Смартфон / Планшет"}"
+            progress = 0.35f
+            delay(1100L)
 
-        val audioType = if (isHu) "Гибрид MCU (FYT/DUDU) + Android" else "Android AudioManager + BT"
-        scanStepText = "Определение аудиошины: $audioType (шагов: $maxVol)"
-        progress = 0.72f
-        delay(1100L)
+            val audioType = if (isHu) "Гибрид MCU (FYT/DUDU) + Android" else "Android AudioManager + BT"
+            scanStepText = "Определение аудиошины: $audioType (шагов: $maxVol)"
+            progress = 0.72f
+            delay(1100L)
 
-        scanStepText = "Калибровка GPS / CAN и голосового модуля завершена!"
-        progress = 1.0f
-        delay(900L)
+            scanStepText = "Калибровка GPS / CAN и голосового модуля завершена!"
+            progress = 1.0f
+            delay(900L)
 
-        onScanFinished(summary, audioType, maxVol)
+            onFinished(summary, audioType, maxVol)
+        } else {
+            delay(300L)
+            headlightsOn = true
+            delay(260L)
+            headlightsOn = false
+            delay(220L)
+            headlightsOn = true
+            delay(380L)
+            headlightsOn = false
+            delay(850L)
+            onFinished(
+                SettingsStore.detectedHardwareProfile,
+                SettingsStore.detectedAudioBackend,
+                SettingsStore.maxVolumeSteps
+            )
+        }
+    }
+
+    val headerText = if (isFirstScanMode) {
+        "Захват мира будет скоро, но не сегодня..."
+    } else {
+        "Привет, меня зовут $assistantName..."
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF060B19))
+            .clickable {
+                if (!isFirstScanMode) {
+                    onFinished(
+                        SettingsStore.detectedHardwareProfile,
+                        SettingsStore.detectedAudioBackend,
+                        SettingsStore.maxVolumeSteps
+                    )
+                }
+            }
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
-            text = "Захват мира будет скоро, но не сегодня...",
+            text = headerText,
             color = Color(0xFF38BDF8),
-            fontSize = 20.sp,
+            fontSize = 21.sp,
             fontWeight = FontWeight.ExtraBold,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 12.dp)
         )
 
-        // Графическая сцена: автомобиль стоит и сканирует людей перед собой
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -237,7 +291,6 @@ private fun FirstBootHardwareScannerScreen(
                 val h = size.height
                 val groundY = h * 0.82f
 
-                // Дорога / горизонт
                 drawLine(
                     color = Color(0xFF334155),
                     start = Offset(16f, groundY),
@@ -245,7 +298,6 @@ private fun FirstBootHardwareScannerScreen(
                     strokeWidth = 4f
                 )
 
-                // Автомобиль слева (стоит на месте)
                 val carX = w * 0.12f
                 val carW = w * 0.30f
                 val carH = h * 0.24f
@@ -271,24 +323,26 @@ private fun FirstBootHardwareScannerScreen(
                 drawCircle(Color(0xFF020617), radius = 16f, center = Offset(carX + carW * 0.78f, groundY - 8f))
                 drawCircle(Color(0xFF94A3B8), radius = 7f, center = Offset(carX + carW * 0.78f, groundY - 8f))
 
-                // Фара авто (источник сканера)
+                // Фара авто
                 val headlight = Offset(carX + carW, carTop + carH * 0.45f)
-                drawCircle(Color(0xFF22D3EE), radius = 8f, center = headlight)
+                drawCircle(
+                    color = if (headlightsOn && !isFirstScanMode) Color(0xFFFEF08A) else Color(0xFF22D3EE),
+                    radius = if (headlightsOn && !isFirstScanMode) 11f else 8f,
+                    center = headlight
+                )
 
-                // Люди справа перед машиной (2 силуэта)
+                // Люди справа перед машиной
                 val personPositions = listOf(w * 0.68f, w * 0.82f)
                 personPositions.forEachIndexed { idx, px ->
                     val personH = if (idx == 0) h * 0.34f else h * 0.30f
                     val headR = 13f
                     val bodyTop = groundY - personH + headR * 2f
 
-                    // Голова
                     drawCircle(
                         color = Color(0xFFE2E8F0),
                         radius = headR,
                         center = Offset(px, groundY - personH + headR)
                     )
-                    // Туловище
                     drawLine(
                         color = Color(0xFFE2E8F0),
                         start = Offset(px, bodyTop),
@@ -296,7 +350,6 @@ private fun FirstBootHardwareScannerScreen(
                         strokeWidth = 7f,
                         cap = StrokeCap.Round
                     )
-                    // Руки
                     drawLine(
                         color = Color(0xFFCBD5E1),
                         start = Offset(px - 16f, bodyTop + 18f),
@@ -304,7 +357,6 @@ private fun FirstBootHardwareScannerScreen(
                         strokeWidth = 5f,
                         cap = StrokeCap.Round
                     )
-                    // Ноги
                     drawLine(
                         color = Color(0xFFCBD5E1),
                         start = Offset(px, groundY - 26f),
@@ -321,54 +373,85 @@ private fun FirstBootHardwareScannerScreen(
                     )
                 }
 
-                // Сканирующий лазерный луч от фары авто по людям
-                val scanTargetY = (groundY - h * 0.42f) + (h * 0.42f * laserPhase)
-                val scanEndX = w * 0.88f
+                if (isFirstScanMode) {
+                    val scanTargetY = (groundY - h * 0.42f) + (h * 0.42f * laserPhase)
+                    val scanEndX = w * 0.88f
 
-                val beamPath = Path().apply {
-                    moveTo(headlight.x, headlight.y)
-                    lineTo(scanEndX, scanTargetY - 24f)
-                    lineTo(scanEndX, scanTargetY + 24f)
-                    close()
-                }
-                drawPath(
-                    path = beamPath,
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color(0xFF10B981).copy(alpha = 0.55f),
-                            Color(0xFF38BDF8).copy(alpha = 0.15f)
-                        ),
-                        startX = headlight.x,
-                        endX = scanEndX
+                    val beamPath = Path().apply {
+                        moveTo(headlight.x, headlight.y)
+                        lineTo(scanEndX, scanTargetY - 24f)
+                        lineTo(scanEndX, scanTargetY + 24f)
+                        close()
+                    }
+                    drawPath(
+                        path = beamPath,
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color(0xFF10B981).copy(alpha = 0.55f),
+                                Color(0xFF38BDF8).copy(alpha = 0.15f)
+                            ),
+                            startX = headlight.x,
+                            endX = scanEndX
+                        )
                     )
-                )
-                drawLine(
-                    color = Color(0xFF10B981),
-                    start = headlight,
-                    end = Offset(scanEndX, scanTargetY),
-                    strokeWidth = 3f
-                )
+                    drawLine(
+                        color = Color(0xFF10B981),
+                        start = headlight,
+                        end = Offset(scanEndX, scanTargetY),
+                        strokeWidth = 3f
+                    )
+                } else if (headlightsOn) {
+                    val lightEndX = w * 0.90f
+                    val lightBeam = Path().apply {
+                        moveTo(headlight.x, headlight.y - 6f)
+                        lineTo(lightEndX, groundY - h * 0.44f)
+                        lineTo(lightEndX, groundY)
+                        lineTo(headlight.x, headlight.y + 8f)
+                        close()
+                    }
+                    drawPath(
+                        path = lightBeam,
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color(0xFFFEF08A).copy(alpha = 0.72f),
+                                Color(0xFFFDE047).copy(alpha = 0.08f)
+                            ),
+                            startX = headlight.x,
+                            endX = lightEndX
+                        )
+                    )
+                }
             }
         }
 
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp),
-                color = Color(0xFF10B981),
-                trackColor = Color(0xFF1E293B)
-            )
+        if (isFirstScanMode) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp),
+                    color = Color(0xFF10B981),
+                    trackColor = Color(0xFF1E293B)
+                )
+                Text(
+                    text = scanStepText,
+                    color = Color(0xFF94A3B8),
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else {
             Text(
-                text = scanStepText,
+                text = "Smart Drive Suite готов к поездке",
                 color = Color(0xFF94A3B8),
                 fontSize = 13.sp,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(bottom = 8.dp)
             )
         }
     }
@@ -928,7 +1011,6 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             )
         }
 
-        // Ориентация пилюли: Вертикальная / Горизонтальная
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             OverlayOrientation.entries.forEach { orient ->
                 val active = SettingsStore.overlayOrientation == orient
@@ -968,7 +1050,6 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             valueRange = 0.7f..1.5f
         )
 
-        // Точка привязки при нажатии закрепа 📌
         Text(
             text = "Точка фиксации (при нажатии 📌 на пилюле):",
             color = palette.textPrimary,
@@ -1292,7 +1373,6 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
                     Text(mode.title, color = palette.textPrimary, fontSize = 14.sp)
                 }
 
-                // При выборе «Вручную» прямо под ним раскрываются Дневная / Ночная
                 if (mode == DayNightAutoMode.MANUAL && SettingsStore.dayNightAutoMode == DayNightAutoMode.MANUAL) {
                     Row(
                         modifier = Modifier
@@ -1368,6 +1448,27 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
             onValueChange = { SettingsStore.uiScale = it; SettingsStore.save(context) },
             valueRange = 0.8f..1.3f
         )
+
+        HorizontalDivider(color = palette.cardBorder)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Заставка при запуске",
+                color = palette.textPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
+            Switch(
+                checked = SettingsStore.splashScreenEnabled,
+                onCheckedChange = {
+                    SettingsStore.splashScreenEnabled = it
+                    SettingsStore.save(context)
+                }
+            )
+        }
     }
 }
 
