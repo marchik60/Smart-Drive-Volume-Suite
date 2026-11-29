@@ -13,6 +13,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -20,13 +21,16 @@ import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.speech.RecognitionListener as AndroidSpeechListener
@@ -67,6 +71,11 @@ class SmartDriveService : Service(), LocationListener {
     private lateinit var windowManager: WindowManager
     private val handler = Handler(Looper.getMainLooper())
 
+    private var voiceWakeLock: PowerManager.WakeLock? = null
+    private var isVoiceDucked = false
+    private var duckStepsApplied = 0
+    private var duckFocusRequest: AudioFocusRequest? = null
+
     private var lastGpsTime = 0L
     private var lastGpsSpeed = 0f
     private var lastCanTime = 0L
@@ -79,7 +88,6 @@ class SmartDriveService : Service(), LocationListener {
     private var isTrafficMuted = false
     private var speedOver20Since = 0L
 
-    // Универсальный счётчик реальной громкости (синхронизируется с MCU и Android)
     private var mcuReportedVolume: Int? = null
     private var lastMcuReportTime = 0L
     private var trackedVolume = 12
@@ -104,6 +112,10 @@ class SmartDriveService : Service(), LocationListener {
     private var activeWakeWordInRecognizer = ""
     private var wakeWordArmedUntilMs = 0L
 
+    private val restoreDuckRunnable = Runnable {
+        releaseVoiceDucking()
+    }
+
     private val gnssCallback = object : GnssStatus.Callback() {
         override fun onSatelliteStatusChanged(status: GnssStatus) {
             var usedCount = 0
@@ -119,7 +131,6 @@ class SmartDriveService : Service(), LocationListener {
             val action = intent?.action ?: return
             val extras = intent.extras
 
-            // 1. Слушаем изменение громкости от Android или MCU магнитолы (FYT / DUDU / Teyes / Topway)
             if (action == "android.media.VOLUME_CHANGED_ACTION" ||
                 action.contains("VOLUME", ignoreCase = true) ||
                 action.contains("vol", ignoreCase = true)
@@ -148,7 +159,6 @@ class SmartDriveService : Service(), LocationListener {
                 }
             }
 
-            // 2. Слушаем скорость по CAN-шине
             if (extras != null) {
                 val speedKeys = listOf("speed", "car_speed", "vehicle_speed", "value", "data")
                 for (k in speedKeys) {
@@ -338,10 +348,6 @@ class SmartDriveService : Service(), LocationListener {
         }
     }
 
-    /**
-     * Чтение реального уровня громкости с учётом особенностей ГУ (где STREAM_MUSIC может быть зафиксирован,
-     * а громкость меняется через MCU или Settings.System).
-     */
     private fun readRealCurrentVolume(): Int {
         val now = System.currentTimeMillis()
         val mcuVol = mcuReportedVolume
@@ -352,7 +358,6 @@ class SmartDriveService : Service(), LocationListener {
         val sysMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         SettingsStore.maxVolumeSteps = sysMax.coerceAtLeast(15)
 
-        // На некоторых прошивках FYT громкость MCU дублируется в Settings.System
         val fytVol = try {
             Settings.System.getInt(contentResolver, "volume_music_speaker", -1)
                 .takeIf { it >= 0 }
@@ -365,7 +370,7 @@ class SmartDriveService : Service(), LocationListener {
 
     private fun updateMainLoop() {
         val now = System.currentTimeMillis()
-        val resolvedNight = SettingsStore.resolveIsNight()
+        val resolvedNight = SettingsStore.resolveIsNight(this)
         SettingsStore.isNightActive = resolvedNight
 
         val gpsValid = (now - lastGpsTime) < 2500L
@@ -410,7 +415,7 @@ class SmartDriveService : Service(), LocationListener {
             }
         }
 
-        // Обновление плавающей пилюли
+        // Обновление плавающей пилюли (синхронизировано с темой)
         if (SettingsStore.overlayEnabled) {
             val anchorChanged = SettingsStore.overlayPinned && lastOverlayAnchor != SettingsStore.overlaySnapAnchor
 
@@ -440,9 +445,10 @@ class SmartDriveService : Service(), LocationListener {
             removeFloatingOverlay()
         }
 
-        // Голосовой ассистент
+        // Голосовой ассистент (работает и при заблокированном экране благодаря WakeLock + Foreground Microphone)
         val currentWake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
         if (SettingsStore.voiceAssistantEnabled) {
+            acquireVoiceWakeLock()
             if (!isListeningVoice && !voiceInitInProgress) {
                 startVoiceEngine()
             } else if (voskModel != null && activeWakeWordInRecognizer != currentWake) {
@@ -450,6 +456,7 @@ class SmartDriveService : Service(), LocationListener {
                 startVoskRecognizer(voskModel!!)
             }
         } else {
+            releaseVoiceWakeLock()
             if (isListeningVoice) stopVoiceEngine()
             SettingsStore.voiceEngineStatus = "Выключен"
         }
@@ -459,7 +466,6 @@ class SmartDriveService : Service(), LocationListener {
             return
         }
 
-        // Умный светофор
         if (SettingsStore.trafficLightMuteEnabled && calibratedSpeed < 2f && SettingsStore.activeSpeedSource != "ПОИСК") {
             if (stoppedSince == 0L) stoppedSince = now
             if (!isTrafficMuted && (now - stoppedSince) > 5000L) {
@@ -475,7 +481,6 @@ class SmartDriveService : Service(), LocationListener {
             }
         }
 
-        // Плавное изменение громкости от скорости
         val targetBoost = SettingsStore.calculateTargetBoost(calibratedSpeed)
         if (targetBoost != pendingTargetBoost) {
             pendingTargetBoost = targetBoost
@@ -486,14 +491,96 @@ class SmartDriveService : Service(), LocationListener {
         if (pendingTargetBoost != lastAppliedBoost && (now - speedStableSince) >= holdMillis) {
             if (pendingTargetBoost > lastAppliedBoost) {
                 lastAppliedBoost += 1
-                if (!isTrafficMuted) stepVolumeUniversal(up = true, showUi = false)
+                if (!isTrafficMuted && !isVoiceDucked) stepVolumeUniversal(up = true, showUi = false)
             } else {
                 lastAppliedBoost -= 1
-                if (!isTrafficMuted) stepVolumeUniversal(up = false, showUi = false)
+                if (!isTrafficMuted && !isVoiceDucked) stepVolumeUniversal(up = false, showUi = false)
             }
             SettingsStore.currentVolumeBoost = lastAppliedBoost
             speedStableSince = now
         }
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireVoiceWakeLock() {
+        try {
+            if (voiceWakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                voiceWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmartDriveSuite::VoiceWakeLock")
+            }
+            if (voiceWakeLock?.isHeld == false) {
+                voiceWakeLock?.acquire()
+            }
+        } catch (_: Exception) { }
+    }
+
+    private fun releaseVoiceWakeLock() {
+        try {
+            if (voiceWakeLock?.isHeld == true) {
+                voiceWakeLock?.release()
+            }
+        } catch (_: Exception) { }
+    }
+
+    /**
+     * Кратковременное приглушение музыки (на ~1.8 сек) при обращении по имени ассистента,
+     * чтобы дать звуковой отклик и лучше расслышать команду.
+     */
+    private fun triggerVoiceWakeDucking() {
+        handler.removeCallbacks(restoreDuckRunnable)
+        handler.postDelayed(restoreDuckRunnable, 1800L)
+
+        if (isVoiceDucked) return
+        isVoiceDucked = true
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .build()
+                duckFocusRequest = req
+                audioManager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+            }
+
+            // Дополнительно снижаем на 3 шага, если плеер не поддерживает AudioFocus ducking
+            val cur = readRealCurrentVolume()
+            val steps = cur.coerceAtMost(3)
+            duckStepsApplied = steps
+            repeat(steps) {
+                stepVolumeUniversal(up = false, showUi = false)
+            }
+        } catch (_: Exception) { }
+    }
+
+    private fun releaseVoiceDucking() {
+        if (!isVoiceDucked) return
+        isVoiceDucked = false
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                duckFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                duckFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(null)
+            }
+            val steps = duckStepsApplied
+            duckStepsApplied = 0
+            repeat(steps) {
+                stepVolumeUniversal(up = true, showUi = false)
+            }
+        } catch (_: Exception) { }
     }
 
     private fun handleCallRouting(callState: String?) {
@@ -573,11 +660,6 @@ class SmartDriveService : Service(), LocationListener {
         SettingsStore.overlayY = params.y
     }
 
-    /**
-     * Плавающая пилюля:
-     * - Горизонтальная: [⋮⋮] [⏮] [−] [Цифра] [+] [⏭] [🔇] [📌]
-     * - Вертикальная:   [⋯⋯] [⏭] [+] [Цифра] [−] [⏮] [🔇] [📌]
-     */
     @SuppressLint("ClickableViewAccessibility")
     private fun showFloatingOverlay() {
         if (!Settings.canDrawOverlays(this) || overlayView != null) return
@@ -593,7 +675,7 @@ class SmartDriveService : Service(), LocationListener {
             lastNightState = isNight
 
             val bgColorInt = if (isNight) Color.parseColor("#F00B1120") else Color.parseColor("#F7FFFFFF")
-            val borderColorInt = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#0284C7")
+            val borderColorInt = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
             val textColorInt = if (isNight) Color.WHITE else Color.parseColor("#0F172A")
             val accentColorInt = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
 
@@ -667,14 +749,12 @@ class SmartDriveService : Service(), LocationListener {
 
             container.addView(dragHandle)
             if (isHoriz) {
-                // Горизонтальная: слева от цифры минус, потом назад; справа плюс, потом далее
                 container.addView(prevBtn)
                 container.addView(btnMinus)
                 container.addView(volLabel)
                 container.addView(btnPlus)
                 container.addView(nextBtn)
             } else {
-                // Вертикальная: вперед над +, цифра, -, назад под -
                 container.addView(nextBtn)
                 container.addView(btnPlus)
                 container.addView(volLabel)
@@ -902,6 +982,7 @@ class SmartDriveService : Service(), LocationListener {
                             val wakeWord = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
                             if (partial.lowercase().contains(wakeWord)) {
                                 wakeWordArmedUntilMs = System.currentTimeMillis() + 5000L
+                                handler.post { triggerVoiceWakeDucking() }
                             }
                         }
                     }
@@ -988,6 +1069,7 @@ class SmartDriveService : Service(), LocationListener {
 
         if (clean.contains(wake)) {
             wakeWordArmedUntilMs = now + 5000L
+            triggerVoiceWakeDucking()
         }
 
         val canExecute = !SettingsStore.voiceRequireWakeWord ||
@@ -996,19 +1078,41 @@ class SmartDriveService : Service(), LocationListener {
 
         if (!canExecute) return
 
-        var executed = true
+        // Перед выполнением команды громкости возвращаем уровень после приглушения
+        var hasCommand = true
         when {
-            clean.contains("громче") -> repeat(2) { stepVolumeUniversal(up = true, showUi = true) }
-            clean.contains("тише") -> repeat(2) { stepVolumeUniversal(up = false, showUi = true) }
-            clean.contains("выключи звук") || clean.contains("включи звук") || clean.contains("мут") -> toggleMute()
-            clean.contains("дальше") || clean.contains("следующий") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-            clean.contains("назад") || clean.contains("предыдущий") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-            clean.contains("пауза") || clean.contains("стоп") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
-            clean.contains("играй") || clean.contains("продолжи") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-            else -> executed = false
+            clean.contains("громче") -> {
+                releaseVoiceDucking()
+                repeat(2) { stepVolumeUniversal(up = true, showUi = true) }
+            }
+            clean.contains("тише") -> {
+                releaseVoiceDucking()
+                repeat(2) { stepVolumeUniversal(up = false, showUi = true) }
+            }
+            clean.contains("выключи звук") || clean.contains("включи звук") || clean.contains("мут") -> {
+                releaseVoiceDucking()
+                toggleMute()
+            }
+            clean.contains("дальше") || clean.contains("следующий") -> {
+                releaseVoiceDucking()
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+            }
+            clean.contains("назад") || clean.contains("предыдущий") -> {
+                releaseVoiceDucking()
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            }
+            clean.contains("пауза") || clean.contains("стоп") -> {
+                releaseVoiceDucking()
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            }
+            clean.contains("играй") || clean.contains("продолжи") -> {
+                releaseVoiceDucking()
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+            }
+            else -> hasCommand = false
         }
 
-        if (executed) {
+        if (hasCommand) {
             wakeWordArmedUntilMs = 0L
             AppLog.i("VOICE", "Выполнена команда: «$clean»")
         }
@@ -1016,6 +1120,7 @@ class SmartDriveService : Service(), LocationListener {
 
     private fun stopVoiceEngine() {
         isListeningVoice = false
+        releaseVoiceDucking()
         try {
             voskSpeechService?.stop()
             voskSpeechService?.shutdown()
@@ -1028,9 +1133,6 @@ class SmartDriveService : Service(), LocationListener {
         } catch (_: Exception) { }
     }
 
-    /**
-     * Открывает штатную полосу регулировки громкости системы / ГУ.
-     */
     private fun openSystemVolumeSliderBar() {
         try {
             audioManager.adjustSuggestedStreamVolume(
@@ -1043,7 +1145,6 @@ class SmartDriveService : Service(), LocationListener {
                 AudioManager.ADJUST_SAME,
                 AudioManager.FLAG_SHOW_UI
             )
-            // Дополнительно посылаем intent вызова системной шторки звука для ГУ FYT/DUDU
             sendBroadcast(Intent("com.syu.ms.action.SHOW_VOLUME"))
             sendBroadcast(Intent("com.dudu.action.SHOW_VOLUME_BAR"))
         } catch (e: Exception) {
@@ -1051,9 +1152,6 @@ class SmartDriveService : Service(), LocationListener {
         }
     }
 
-    /**
-     * Универсальная регулировка громкости для любых устройств (смартфоны + ГУ FYT/DUDU/Topway).
-     */
     private fun stepVolumeUniversal(up: Boolean, showUi: Boolean) {
         if (SettingsStore.isMuted && up) {
             SettingsStore.isMuted = false
@@ -1063,21 +1161,17 @@ class SmartDriveService : Service(), LocationListener {
         val flags = if (showUi) AudioManager.FLAG_SHOW_UI else 0
 
         try {
-            // 1. Стандартный Android API (показывает системную полосу, если showUi = true)
             audioManager.adjustSuggestedStreamVolume(direction, AudioManager.STREAM_MUSIC, flags)
             audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, flags)
 
-            // 2. Аппаратные клавиши громкости (работает во многих лаунчерах и смартфонах)
             val now = SystemClock.uptimeMillis()
             audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
             audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
 
-            // 3. MCU-шины автомагнитол (Teyes / FYT / DUDU / Topway)
             sendBroadcast(Intent(if (up) "com.syu.ms.action.VOLUME_UP" else "com.syu.ms.action.VOLUME_DOWN"))
             sendBroadcast(Intent(if (up) "com.dudu.service.VOLUME_UP" else "com.dudu.service.VOLUME_DOWN"))
             sendBroadcast(Intent(if (up) "com.ts.MainUI.VOLUME_UP" else "com.ts.MainUI.VOLUME_DOWN"))
 
-            // 4. Обновляем индикатор в пилюле
             val maxSteps = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
             val currentRead = readRealCurrentVolume()
             trackedVolume = if (currentRead != trackedVolume) {
@@ -1131,15 +1225,30 @@ class SmartDriveService : Service(), LocationListener {
         }
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Smart Drive Suite активен")
-            .setContentText("Автогромкость, пилюля и ассистент")
+            .setContentText("Автогромкость, пилюля и голосовой ассистент")
             .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
             .setOngoing(true)
             .build()
-        startForeground(1001, notification)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                startForeground(
+                    1001,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } catch (_: Exception) {
+                startForeground(1001, notification)
+            }
+        } else {
+            startForeground(1001, notification)
+        }
     }
 
     override fun onDestroy() {
         handler.removeCallbacks(controlLoop)
+        handler.removeCallbacks(restoreDuckRunnable)
+        releaseVoiceWakeLock()
         removeFloatingOverlay()
         stopVoiceEngine()
         try {
