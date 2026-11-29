@@ -6,6 +6,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -43,7 +44,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.HardwareInfo
-import com.smartvolume.pro.data.OverlayDockMode
 import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.SnapAnchor
@@ -79,6 +79,11 @@ class SmartDriveService : Service(), LocationListener {
     private var isTrafficMuted = false
     private var speedOver20Since = 0L
 
+    // Универсальный счётчик реальной громкости (синхронизируется с MCU и Android)
+    private var mcuReportedVolume: Int? = null
+    private var lastMcuReportTime = 0L
+    private var trackedVolume = 12
+
     private var overlayView: View? = null
     private var overlayParams: WindowManager.LayoutParams? = null
     private var overlayVolText: TextView? = null
@@ -87,7 +92,6 @@ class SmartDriveService : Service(), LocationListener {
     private var btnNextTrack: TextView? = null
     private var lastOverlayScale = 1.0f
     private var lastOverlayOrientation = OverlayOrientation.VERTICAL
-    private var lastOverlayDockMode = OverlayDockMode.PILL
     private var lastOverlayAnchor = SnapAnchor.RIGHT
     private var lastOverlayPinned = false
     private var lastNightState = true
@@ -98,6 +102,7 @@ class SmartDriveService : Service(), LocationListener {
     private var fallbackRecognizer: SpeechRecognizer? = null
     private var isListeningVoice = false
     private var activeWakeWordInRecognizer = ""
+    private var wakeWordArmedUntilMs = 0L
 
     private val gnssCallback = object : GnssStatus.Callback() {
         override fun onSatelliteStatusChanged(status: GnssStatus) {
@@ -109,26 +114,59 @@ class SmartDriveService : Service(), LocationListener {
         }
     }
 
-    private val canReceiver = object : BroadcastReceiver() {
+    private val systemAndMcuReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
-            val extras = intent.extras ?: return
-            val keys = listOf("speed", "car_speed", "vehicle_speed", "value", "data")
-            for (k in keys) {
-                if (extras.containsKey(k)) {
-                    val v = extras.get(k)
-                    val spd = when (v) {
-                        is Float -> v
-                        is Int -> v.toFloat()
-                        is Double -> v.toFloat()
-                        is String -> v.toFloatOrNull() ?: -1f
-                        else -> -1f
+            val extras = intent.extras
+
+            // 1. Слушаем изменение громкости от Android или MCU магнитолы (FYT / DUDU / Teyes / Topway)
+            if (action == "android.media.VOLUME_CHANGED_ACTION" ||
+                action.contains("VOLUME", ignoreCase = true) ||
+                action.contains("vol", ignoreCase = true)
+            ) {
+                if (extras != null) {
+                    val volKeys = listOf("volume", "vol", "cur_vol", "android.media.EXTRA_VOLUME_STREAM_VALUE", "value")
+                    for (vk in volKeys) {
+                        if (extras.containsKey(vk)) {
+                            val raw = extras.get(vk)
+                            val parsedVol = when (raw) {
+                                is Int -> raw
+                                is Float -> raw.toInt()
+                                is String -> raw.toIntOrNull() ?: -1
+                                else -> -1
+                            }
+                            if (parsedVol in 0..60) {
+                                mcuReportedVolume = parsedVol
+                                lastMcuReportTime = System.currentTimeMillis()
+                                trackedVolume = parsedVol
+                                SettingsStore.baseVolume = parsedVol
+                                overlayVolText?.text = if (SettingsStore.isMuted || parsedVol == 0) "MUTE" else "$parsedVol"
+                                break
+                            }
+                        }
                     }
-                    if (spd in 0f..320f) {
-                        if (lastCanTime == 0L) AppLog.i("CAN", "Активен CAN-канал: $action")
-                        lastCanSpeed = spd
-                        lastCanTime = System.currentTimeMillis()
-                        return
+                }
+            }
+
+            // 2. Слушаем скорость по CAN-шине
+            if (extras != null) {
+                val speedKeys = listOf("speed", "car_speed", "vehicle_speed", "value", "data")
+                for (k in speedKeys) {
+                    if (extras.containsKey(k)) {
+                        val v = extras.get(k)
+                        val spd = when (v) {
+                            is Float -> v
+                            is Int -> v.toFloat()
+                            is Double -> v.toFloat()
+                            is String -> v.toFloatOrNull() ?: -1f
+                            else -> -1f
+                        }
+                        if (spd in 0f..320f && !action.contains("VOLUME", ignoreCase = true)) {
+                            if (lastCanTime == 0L) AppLog.i("CAN", "Активен CAN-канал: $action")
+                            lastCanSpeed = spd
+                            lastCanTime = System.currentTimeMillis()
+                            return
+                        }
                     }
                 }
             }
@@ -147,13 +185,21 @@ class SmartDriveService : Service(), LocationListener {
                         intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
                     }
                     val devName = try { device?.name ?: "" } catch (_: Exception) { "" }
-                    if (devName.isNotEmpty() && (SettingsStore.carBluetoothName.isEmpty() ||
-                                devName.contains(SettingsStore.carBluetoothName, ignoreCase = true))) {
-                        SettingsStore.isCarConnected = true
-                        AppLog.i("BT", "Подключено к авто: $devName")
-                        if (SettingsStore.autoHotspotOnBt && !HardwareInfo.isHeadUnit()) {
-                            HotspotAccessibilityService.triggerHotspotToggle(this@SmartDriveService, true)
-                        }
+                    onBluetoothDeviceConnected(devName)
+                }
+                BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(BluetoothAdapter.EXTRA_CONNECTION_STATE, BluetoothAdapter.STATE_DISCONNECTED)
+                    val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    }
+                    val devName = try { device?.name ?: "" } catch (_: Exception) { "" }
+                    if (state == BluetoothAdapter.STATE_CONNECTED) {
+                        onBluetoothDeviceConnected(devName)
+                    } else if (state == BluetoothAdapter.STATE_DISCONNECTED) {
+                        onBluetoothDeviceDisconnected(devName)
                     }
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
@@ -164,14 +210,7 @@ class SmartDriveService : Service(), LocationListener {
                         intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
                     }
                     val devName = try { device?.name ?: "" } catch (_: Exception) { "" }
-                    if (SettingsStore.isCarConnected && (SettingsStore.carBluetoothName.isEmpty() ||
-                                devName.contains(SettingsStore.carBluetoothName, ignoreCase = true))) {
-                        SettingsStore.isCarConnected = false
-                        saveParkingLocation()
-                        if (SettingsStore.autoHotspotOnBt && !HardwareInfo.isHeadUnit()) {
-                            HotspotAccessibilityService.triggerHotspotToggle(this@SmartDriveService, false)
-                        }
-                    }
+                    onBluetoothDeviceDisconnected(devName)
                 }
                 TelephonyManager.ACTION_PHONE_STATE_CHANGED -> {
                     handleCallRouting(intent.getStringExtra(TelephonyManager.EXTRA_STATE))
@@ -180,10 +219,42 @@ class SmartDriveService : Service(), LocationListener {
         }
     }
 
+    private fun onBluetoothDeviceConnected(devName: String) {
+        val filter = SettingsStore.carBluetoothName.trim()
+        if (filter.isNotEmpty() && !devName.contains(filter, ignoreCase = true)) return
+
+        if (!SettingsStore.isCarConnected) {
+            SettingsStore.isCarConnected = true
+            AppLog.i("BT", "Соединение с авто установлено: ${devName.ifEmpty { "Bluetooth" }}")
+        }
+        if (SettingsStore.autoHotspotOnBt && !HardwareInfo.isHeadUnit()) {
+            AppLog.i("HOTSPOT", "Автозапуск раздачи Wi-Fi по Bluetooth...")
+            HotspotAccessibilityService.triggerHotspotToggle(this, true)
+            handler.postDelayed({
+                if (!SettingsStore.isHotspotActive) {
+                    HotspotAccessibilityService.triggerHotspotToggle(this, true)
+                }
+            }, 1800L)
+        }
+    }
+
+    private fun onBluetoothDeviceDisconnected(devName: String) {
+        val filter = SettingsStore.carBluetoothName.trim()
+        if (filter.isNotEmpty() && !devName.contains(filter, ignoreCase = true)) return
+
+        if (SettingsStore.isCarConnected) {
+            SettingsStore.isCarConnected = false
+            saveParkingLocation()
+            if (SettingsStore.autoHotspotOnBt && !HardwareInfo.isHeadUnit()) {
+                HotspotAccessibilityService.triggerHotspotToggle(this, false)
+            }
+        }
+    }
+
     private val controlLoop = object : Runnable {
         override fun run() {
             updateMainLoop()
-            val delay = if (HardwareInfo.isLowEndCpu()) 700L else 350L
+            val delay = if (HardwareInfo.isLowEndCpu()) 600L else 300L
             handler.postDelayed(this, delay)
         }
     }
@@ -199,11 +270,13 @@ class SmartDriveService : Service(), LocationListener {
         registerReceivers()
         startGpsUpdates()
 
-        val initialVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        SettingsStore.baseVolume = initialVol
-        if (SettingsStore.safeStartEnabled && SettingsStore.baseVolume > SettingsStore.safeStartVolume) {
-            val diff = SettingsStore.baseVolume - SettingsStore.safeStartVolume
-            repeat(diff.coerceAtMost(10)) { stepVolumeUniversal(up = false) }
+        val sysVol = readRealCurrentVolume()
+        trackedVolume = sysVol
+        SettingsStore.baseVolume = sysVol
+
+        if (SettingsStore.safeStartEnabled && trackedVolume > SettingsStore.safeStartVolume) {
+            val diff = trackedVolume - SettingsStore.safeStartVolume
+            repeat(diff.coerceAtMost(10)) { stepVolumeUniversal(up = false, showUi = false) }
             AppLog.i("AUDIO", "Безопасный старт: снижение на $diff шагов")
         }
 
@@ -217,9 +290,12 @@ class SmartDriveService : Service(), LocationListener {
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     private fun registerReceivers() {
         try {
-            val canFilter = IntentFilter().apply {
+            val sysFilter = IntentFilter().apply {
+                addAction("android.media.VOLUME_CHANGED_ACTION")
                 addAction("com.syu.ms.canbus.speed")
+                addAction("com.syu.ms.action.VOLUME_CHANGED")
                 addAction("com.dudu.canbus.SPEED_CHANGED")
+                addAction("com.dudu.VOLUME_CHANGED")
                 addAction("com.ts.can.SPEED_INFO")
                 addAction("com.tw.canbus.SPEED")
                 addAction("android.intent.action.CAR_SPEED")
@@ -227,13 +303,14 @@ class SmartDriveService : Service(), LocationListener {
             val driveFilter = IntentFilter().apply {
                 addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
                 addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+                addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
                 addAction(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(canReceiver, canFilter, RECEIVER_EXPORTED)
+                registerReceiver(systemAndMcuReceiver, sysFilter, RECEIVER_EXPORTED)
                 registerReceiver(driveEventsReceiver, driveFilter, RECEIVER_EXPORTED)
             } else {
-                registerReceiver(canReceiver, canFilter)
+                registerReceiver(systemAndMcuReceiver, sysFilter)
                 registerReceiver(driveEventsReceiver, driveFilter)
             }
         } catch (e: Exception) {
@@ -259,6 +336,31 @@ class SmartDriveService : Service(), LocationListener {
             lastGpsSpeed = location.speed * 3.6f
             lastGpsTime = System.currentTimeMillis()
         }
+    }
+
+    /**
+     * Чтение реального уровня громкости с учётом особенностей ГУ (где STREAM_MUSIC может быть зафиксирован,
+     * а громкость меняется через MCU или Settings.System).
+     */
+    private fun readRealCurrentVolume(): Int {
+        val now = System.currentTimeMillis()
+        val mcuVol = mcuReportedVolume
+        if (mcuVol != null && (now - lastMcuReportTime) < 15000L) {
+            return mcuVol
+        }
+        val sysMusic = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val sysMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        SettingsStore.maxVolumeSteps = sysMax.coerceAtLeast(15)
+
+        // На некоторых прошивках FYT громкость MCU дублируется в Settings.System
+        val fytVol = try {
+            Settings.System.getInt(contentResolver, "volume_music_speaker", -1)
+                .takeIf { it >= 0 }
+                ?: Settings.System.getInt(contentResolver, "com.syu.ms.vol", -1)
+        } catch (_: Exception) {
+            -1
+        }
+        return if (fytVol in 0..60) fytVol else sysMusic
     }
 
     private fun updateMainLoop() {
@@ -308,14 +410,13 @@ class SmartDriveService : Service(), LocationListener {
             }
         }
 
+        // Обновление плавающей пилюли
         if (SettingsStore.overlayEnabled) {
-            val anchorChanged = (SettingsStore.overlayPinned || SettingsStore.overlayDockMode == OverlayDockMode.DOCK_BAR) &&
-                lastOverlayAnchor != SettingsStore.overlaySnapAnchor
+            val anchorChanged = SettingsStore.overlayPinned && lastOverlayAnchor != SettingsStore.overlaySnapAnchor
 
             val needRebuild = overlayView == null ||
                 abs(lastOverlayScale - SettingsStore.overlayScale) > 0.02f ||
                 lastOverlayOrientation != SettingsStore.overlayOrientation ||
-                lastOverlayDockMode != SettingsStore.overlayDockMode ||
                 lastOverlayPinned != SettingsStore.overlayPinned ||
                 anchorChanged ||
                 lastNightState != resolvedNight
@@ -325,7 +426,8 @@ class SmartDriveService : Service(), LocationListener {
                 showFloatingOverlay()
             }
 
-            val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val curVol = readRealCurrentVolume()
+            trackedVolume = curVol
             SettingsStore.baseVolume = curVol
             overlayVolText?.text = if (SettingsStore.isMuted || curVol == 0) "MUTE" else "$curVol"
             overlayPinBtn?.text = if (SettingsStore.overlayPinned) "📌" else "🔓"
@@ -338,6 +440,7 @@ class SmartDriveService : Service(), LocationListener {
             removeFloatingOverlay()
         }
 
+        // Голосовой ассистент
         val currentWake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
         if (SettingsStore.voiceAssistantEnabled) {
             if (!isListeningVoice && !voiceInitInProgress) {
@@ -356,21 +459,23 @@ class SmartDriveService : Service(), LocationListener {
             return
         }
 
+        // Умный светофор
         if (SettingsStore.trafficLightMuteEnabled && calibratedSpeed < 2f && SettingsStore.activeSpeedSource != "ПОИСК") {
             if (stoppedSince == 0L) stoppedSince = now
             if (!isTrafficMuted && (now - stoppedSince) > 5000L) {
                 isTrafficMuted = true
-                repeat(2) { stepVolumeUniversal(up = false) }
+                repeat(2) { stepVolumeUniversal(up = false, showUi = false) }
                 AppLog.i("AUDIO", "Умный светофор: приглушение -2")
             }
         } else {
             stoppedSince = 0L
             if (isTrafficMuted) {
                 isTrafficMuted = false
-                repeat(2) { stepVolumeUniversal(up = true) }
+                repeat(2) { stepVolumeUniversal(up = true, showUi = false) }
             }
         }
 
+        // Плавное изменение громкости от скорости
         val targetBoost = SettingsStore.calculateTargetBoost(calibratedSpeed)
         if (targetBoost != pendingTargetBoost) {
             pendingTargetBoost = targetBoost
@@ -381,10 +486,10 @@ class SmartDriveService : Service(), LocationListener {
         if (pendingTargetBoost != lastAppliedBoost && (now - speedStableSince) >= holdMillis) {
             if (pendingTargetBoost > lastAppliedBoost) {
                 lastAppliedBoost += 1
-                if (!isTrafficMuted) stepVolumeUniversal(up = true)
+                if (!isTrafficMuted) stepVolumeUniversal(up = true, showUi = false)
             } else {
                 lastAppliedBoost -= 1
-                if (!isTrafficMuted) stepVolumeUniversal(up = false)
+                if (!isTrafficMuted) stepVolumeUniversal(up = false, showUi = false)
             }
             SettingsStore.currentVolumeBoost = lastAppliedBoost
             speedStableSince = now
@@ -402,7 +507,7 @@ class SmartDriveService : Service(), LocationListener {
                     }
                     if (headset != null) {
                         audioManager.setCommunicationDevice(headset)
-                        AppLog.i("ROUTE", "Звонок перенаправлен в Bluetooth-гарнитуру: ${headset.productName}")
+                        AppLog.i("ROUTE", "Звонок в гарнитуру: ${headset.productName}")
                     }
                 }
             }
@@ -412,7 +517,6 @@ class SmartDriveService : Service(), LocationListener {
                 }
                 handler.postDelayed({
                     sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-                    AppLog.i("ROUTE", "Звонок завершён: автовозобновление музыки")
                 }, 800L)
             }
         }
@@ -428,30 +532,10 @@ class SmartDriveService : Service(), LocationListener {
         AppLog.i("PARK", "Авто припарковано: $lat, $lon (${SettingsStore.parkedTime})")
     }
 
-    private fun applyPinnedOrDockParams(params: WindowManager.LayoutParams) {
+    private fun applyPinnedAnchorParams(params: WindowManager.LayoutParams) {
         val dm = resources.displayMetrics
         val w = dm.widthPixels
         val h = dm.heightPixels
-        val isDock = SettingsStore.overlayDockMode == OverlayDockMode.DOCK_BAR
-        val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
-
-        if (isDock) {
-            if (isHoriz) {
-                params.width = w
-                params.height = WindowManager.LayoutParams.WRAP_CONTENT
-                params.x = 0
-                params.y = if (SettingsStore.overlaySnapAnchor == SnapAnchor.TOP) 0 else (h - 140).coerceAtLeast(0)
-            } else {
-                params.width = WindowManager.LayoutParams.WRAP_CONTENT
-                params.height = h
-                params.y = 0
-                params.x = if (SettingsStore.overlaySnapAnchor == SnapAnchor.LEFT) 0 else (w - 130).coerceAtLeast(0)
-            }
-            return
-        }
-
-        params.width = WindowManager.LayoutParams.WRAP_CONTENT
-        params.height = WindowManager.LayoutParams.WRAP_CONTENT
 
         if (!SettingsStore.overlayPinned) {
             params.x = SettingsStore.overlayX.coerceIn(0, (w - 120).coerceAtLeast(0))
@@ -462,18 +546,18 @@ class SmartDriveService : Service(), LocationListener {
         when (SettingsStore.overlaySnapAnchor) {
             SnapAnchor.LEFT -> {
                 params.x = 12
-                params.y = params.y.coerceIn(100, (h - 320).coerceAtLeast(100))
+                params.y = params.y.coerceIn(80, (h - 320).coerceAtLeast(80))
             }
             SnapAnchor.CENTER_V -> {
                 params.x = (w / 2) - 70
-                params.y = params.y.coerceIn(100, (h - 320).coerceAtLeast(100))
+                params.y = params.y.coerceIn(80, (h - 320).coerceAtLeast(80))
             }
             SnapAnchor.RIGHT -> {
                 params.x = (w - 150).coerceAtLeast(12)
-                params.y = params.y.coerceIn(100, (h - 320).coerceAtLeast(100))
+                params.y = params.y.coerceIn(80, (h - 320).coerceAtLeast(80))
             }
             SnapAnchor.TOP -> {
-                params.y = 90
+                params.y = 70
                 params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
             }
             SnapAnchor.CENTER_H -> {
@@ -481,7 +565,7 @@ class SmartDriveService : Service(), LocationListener {
                 params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
             }
             SnapAnchor.BOTTOM -> {
-                params.y = (h - 190).coerceAtLeast(90)
+                params.y = (h - 180).coerceAtLeast(70)
                 params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
             }
         }
@@ -489,23 +573,26 @@ class SmartDriveService : Service(), LocationListener {
         SettingsStore.overlayY = params.y
     }
 
+    /**
+     * Плавающая пилюля:
+     * - Горизонтальная: [⋮⋮] [⏮] [−] [Цифра] [+] [⏭] [🔇] [📌]
+     * - Вертикальная:   [⋯⋯] [⏭] [+] [Цифра] [−] [⏮] [🔇] [📌]
+     */
     @SuppressLint("ClickableViewAccessibility")
     private fun showFloatingOverlay() {
         if (!Settings.canDrawOverlays(this) || overlayView != null) return
         try {
             val sc = SettingsStore.overlayScale
             val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
-            val isDock = SettingsStore.overlayDockMode == OverlayDockMode.DOCK_BAR
             val isNight = SettingsStore.isNightActive
 
             lastOverlayScale = sc
             lastOverlayOrientation = SettingsStore.overlayOrientation
-            lastOverlayDockMode = SettingsStore.overlayDockMode
             lastOverlayAnchor = SettingsStore.overlaySnapAnchor
             lastOverlayPinned = SettingsStore.overlayPinned
             lastNightState = isNight
 
-            val bgColorInt = if (isNight) Color.parseColor("#F00B1120") else Color.parseColor("#F7F8FAFC")
+            val bgColorInt = if (isNight) Color.parseColor("#F00B1120") else Color.parseColor("#F7FFFFFF")
             val borderColorInt = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#0284C7")
             val textColorInt = if (isNight) Color.WHITE else Color.parseColor("#0F172A")
             val accentColorInt = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
@@ -515,14 +602,14 @@ class SmartDriveService : Service(), LocationListener {
                 gravity = Gravity.CENTER
                 setPadding(
                     (12 * sc).toInt(),
+                    (10 * sc).toInt(),
                     (12 * sc).toInt(),
-                    (12 * sc).toInt(),
-                    (12 * sc).toInt()
+                    (10 * sc).toInt()
                 )
                 alpha = SettingsStore.overlayAlpha
                 background = GradientDrawable().apply {
                     setColor(bgColorInt)
-                    cornerRadius = if (isDock) 0f else 42f * sc
+                    cornerRadius = 42f * sc
                     setStroke((2 * sc).toInt().coerceAtLeast(1), borderColorInt)
                 }
             }
@@ -532,14 +619,7 @@ class SmartDriveService : Service(), LocationListener {
                 textSize = 18f * sc
                 setTextColor(colorOverride ?: textColorInt)
                 gravity = Gravity.CENTER
-                setPadding((10 * sc).toInt(), (10 * sc).toInt(), (10 * sc).toInt(), (10 * sc).toInt())
-                if (isDock) {
-                    layoutParams = if (isHoriz) {
-                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    } else {
-                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 0, 1f)
-                    }
-                }
+                setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
                 setOnClickListener { onClick() }
             }
 
@@ -549,66 +629,58 @@ class SmartDriveService : Service(), LocationListener {
                 setTextColor(accentColorInt)
                 gravity = Gravity.CENTER
                 setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
-                visibility = if (isDock) View.GONE else View.VISIBLE
             }
 
-            // Порядок: Вперёд (⏭) над +, затем цифра громкости, затем −, затем Назад (⏮) под −
             val initialMusicVis = if (audioManager.isMusicActive) View.VISIBLE else View.GONE
+            val prevBtn = makeBtn("⏮") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }.apply {
+                visibility = initialMusicVis
+            }
             val nextBtn = makeBtn("⏭") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }.apply {
                 visibility = initialMusicVis
             }
-            val btnPlus = makeBtn("+") { stepVolumeUniversal(true) }
+            btnPrevTrack = prevBtn
+            btnNextTrack = nextBtn
 
-            val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val btnMinus = makeBtn("−") { stepVolumeUniversal(up = false, showUi = true) }
+            val btnPlus = makeBtn("+") { stepVolumeUniversal(up = true, showUi = true) }
+
+            val curVol = readRealCurrentVolume()
             val volLabel = TextView(this).apply {
                 text = if (SettingsStore.isMuted || curVol == 0) "MUTE" else "$curVol"
                 textSize = 16f * sc
                 setTextColor(accentColorInt)
                 gravity = Gravity.CENTER
                 setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
-                if (isDock) {
-                    layoutParams = if (isHoriz) {
-                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    } else {
-                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 0, 1f)
-                    }
-                }
                 setOnClickListener {
-                    try {
-                        audioManager.adjustStreamVolume(
-                            AudioManager.STREAM_MUSIC,
-                            AudioManager.ADJUST_SAME,
-                            AudioManager.FLAG_SHOW_UI
-                        )
-                    } catch (_: Exception) { }
+                    openSystemVolumeSliderBar()
                 }
             }
             overlayVolText = volLabel
-
-            val btnMinus = makeBtn("−") { stepVolumeUniversal(false) }
-
-            val prevBtn = makeBtn("⏮") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }.apply {
-                visibility = initialMusicVis
-            }
-            btnNextTrack = nextBtn
-            btnPrevTrack = prevBtn
 
             val btnMute = makeBtn("🔇") { toggleMute() }
 
             val pinBtn = makeBtn(if (SettingsStore.overlayPinned) "📌" else "🔓", accentColorInt) {
                 SettingsStore.overlayPinned = !SettingsStore.overlayPinned
                 SettingsStore.save(this)
-            }.apply {
-                visibility = if (isDock) View.GONE else View.VISIBLE
             }
             overlayPinBtn = pinBtn
 
             container.addView(dragHandle)
-            container.addView(nextBtn)
-            container.addView(btnPlus)
-            container.addView(volLabel)
-            container.addView(btnMinus)
-            container.addView(prevBtn)
+            if (isHoriz) {
+                // Горизонтальная: слева от цифры минус, потом назад; справа плюс, потом далее
+                container.addView(prevBtn)
+                container.addView(btnMinus)
+                container.addView(volLabel)
+                container.addView(btnPlus)
+                container.addView(nextBtn)
+            } else {
+                // Вертикальная: вперед над +, цифра, -, назад под -
+                container.addView(nextBtn)
+                container.addView(btnPlus)
+                container.addView(volLabel)
+                container.addView(btnMinus)
+                container.addView(prevBtn)
+            }
             container.addView(btnMute)
             container.addView(pinBtn)
 
@@ -621,7 +693,7 @@ class SmartDriveService : Service(), LocationListener {
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
             }
-            applyPinnedOrDockParams(params)
+            applyPinnedAnchorParams(params)
             overlayParams = params
 
             var initX = 0
@@ -631,7 +703,7 @@ class SmartDriveService : Service(), LocationListener {
             var isDragging = false
 
             val freeDragListener = View.OnTouchListener { _, event ->
-                if (isDock || SettingsStore.overlayPinned) return@OnTouchListener false
+                if (SettingsStore.overlayPinned) return@OnTouchListener false
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         initX = params.x
@@ -644,7 +716,7 @@ class SmartDriveService : Service(), LocationListener {
                     MotionEvent.ACTION_MOVE -> {
                         val dx = event.rawX - downX
                         val dy = event.rawY - downY
-                        if (abs(dx) > 8f || abs(dy) > 8f) {
+                        if (abs(dx) > 6f || abs(dy) > 6f) {
                             isDragging = true
                             params.x = (initX + dx.toInt()).coerceAtLeast(0)
                             params.y = (initY + dy.toInt()).coerceAtLeast(0)
@@ -695,7 +767,7 @@ class SmartDriveService : Service(), LocationListener {
             windowManager.addView(container, params)
             overlayView = container
         } catch (e: Exception) {
-            AppLog.e("OVERLAY", "Ошибка создания панели", e)
+            AppLog.e("OVERLAY", "Ошибка создания пилюли", e)
         }
     }
 
@@ -762,7 +834,6 @@ class SmartDriveService : Service(), LocationListener {
         }
         if (isListeningVoice || voiceInitInProgress) return
 
-        // 1. Модель уже в памяти
         voskModel?.let {
             startVoskRecognizer(it)
             return
@@ -775,12 +846,10 @@ class SmartDriveService : Service(), LocationListener {
             val localModelsRoot = File(filesDir, "vosk-model-ru")
             var readyModelDir = findVoskModelDir(localModelsRoot)
 
-            // 2. Если на устройстве ещё нет — устанавливаем из встроенной в APK (assets/model-ru)
             if (readyModelDir == null) {
                 handler.post {
                     SettingsStore.voiceEngineStatus = "Установка встроенной модели..."
                 }
-                AppLog.i("VOICE", "Распаковка встроенной модели из assets/model-ru...")
                 val copied = try {
                     copyAssetFolder("model-ru", localModelsRoot)
                 } catch (e: Exception) {
@@ -792,14 +861,12 @@ class SmartDriveService : Service(), LocationListener {
                 }
             }
 
-            // 3. Загружаем найденную или только что установленную модель
             if (readyModelDir != null) {
                 try {
                     val model = Model(readyModelDir!!.absolutePath)
                     voskModel = model
                     handler.post {
                         voiceInitInProgress = false
-                        AppLog.i("VOICE", "Офлайн-модель готова: ${readyModelDir!!.name}")
                         if (SettingsStore.voiceAssistantEnabled) {
                             startVoskRecognizer(model)
                         }
@@ -810,7 +877,6 @@ class SmartDriveService : Service(), LocationListener {
                 }
             }
 
-            // 4. Резерв: если встроенная модель не найдена в APK
             handler.post {
                 voiceInitInProgress = false
                 SettingsStore.voiceEngineStatus = "Встроенная модель не найдена в APK"
@@ -828,7 +894,17 @@ class SmartDriveService : Service(), LocationListener {
             val recognizer = Recognizer(model, 16000.0f, grammar)
             voskSpeechService = SpeechService(recognizer, 16000.0f).apply {
                 startListening(object : VoskRecognitionListener {
-                    override fun onPartialResult(hypothesis: String?) {}
+                    override fun onPartialResult(hypothesis: String?) {
+                        val partial = try {
+                            JSONObject(hypothesis ?: "{}").optString("partial", "")
+                        } catch (_: Exception) { "" }
+                        if (partial.isNotEmpty() && partial != "[unk]") {
+                            val wakeWord = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
+                            if (partial.lowercase().contains(wakeWord)) {
+                                wakeWordArmedUntilMs = System.currentTimeMillis() + 5000L
+                            }
+                        }
+                    }
                     override fun onResult(hypothesis: String?) {
                         val text = try {
                             JSONObject(hypothesis ?: "{}").optString("text", "")
@@ -855,7 +931,7 @@ class SmartDriveService : Service(), LocationListener {
 
     private fun startFallbackSpeechRecognizer() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            SettingsStore.voiceEngineStatus = "Встроенная модель отсутствует, системный голос недоступен"
+            SettingsStore.voiceEngineStatus = "Системный голос недоступен"
             return
         }
         val wake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
@@ -907,18 +983,34 @@ class SmartDriveService : Service(), LocationListener {
     private fun processVoicePhrase(phrase: String) {
         val clean = phrase.lowercase().trim()
         val wake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
+        val now = System.currentTimeMillis()
         SettingsStore.lastVoiceHeard = clean
-        if (!clean.contains(wake)) return
-        AppLog.i("VOICE", "Команда ($wake): «$clean»")
 
+        if (clean.contains(wake)) {
+            wakeWordArmedUntilMs = now + 5000L
+        }
+
+        val canExecute = !SettingsStore.voiceRequireWakeWord ||
+            clean.contains(wake) ||
+            now <= wakeWordArmedUntilMs
+
+        if (!canExecute) return
+
+        var executed = true
         when {
-            clean.contains("громче") -> repeat(2) { stepVolumeUniversal(true) }
-            clean.contains("тише") -> repeat(2) { stepVolumeUniversal(false) }
+            clean.contains("громче") -> repeat(2) { stepVolumeUniversal(up = true, showUi = true) }
+            clean.contains("тише") -> repeat(2) { stepVolumeUniversal(up = false, showUi = true) }
             clean.contains("выключи звук") || clean.contains("включи звук") || clean.contains("мут") -> toggleMute()
             clean.contains("дальше") || clean.contains("следующий") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
             clean.contains("назад") || clean.contains("предыдущий") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
             clean.contains("пауза") || clean.contains("стоп") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
             clean.contains("играй") || clean.contains("продолжи") -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+            else -> executed = false
+        }
+
+        if (executed) {
+            wakeWordArmedUntilMs = 0L
+            AppLog.i("VOICE", "Выполнена команда: «$clean»")
         }
     }
 
@@ -936,30 +1028,65 @@ class SmartDriveService : Service(), LocationListener {
         } catch (_: Exception) { }
     }
 
-    private fun stepVolumeUniversal(up: Boolean) {
+    /**
+     * Открывает штатную полосу регулировки громкости системы / ГУ.
+     */
+    private fun openSystemVolumeSliderBar() {
+        try {
+            audioManager.adjustSuggestedStreamVolume(
+                AudioManager.ADJUST_SAME,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.FLAG_SHOW_UI
+            )
+            audioManager.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                AudioManager.ADJUST_SAME,
+                AudioManager.FLAG_SHOW_UI
+            )
+            // Дополнительно посылаем intent вызова системной шторки звука для ГУ FYT/DUDU
+            sendBroadcast(Intent("com.syu.ms.action.SHOW_VOLUME"))
+            sendBroadcast(Intent("com.dudu.action.SHOW_VOLUME_BAR"))
+        } catch (e: Exception) {
+            AppLog.e("AUDIO", "Не удалось открыть системный слайдер", e)
+        }
+    }
+
+    /**
+     * Универсальная регулировка громкости для любых устройств (смартфоны + ГУ FYT/DUDU/Topway).
+     */
+    private fun stepVolumeUniversal(up: Boolean, showUi: Boolean) {
         if (SettingsStore.isMuted && up) {
             SettingsStore.isMuted = false
         }
         val direction = if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
         val keyCode = if (up) KeyEvent.KEYCODE_VOLUME_UP else KeyEvent.KEYCODE_VOLUME_DOWN
+        val flags = if (showUi) AudioManager.FLAG_SHOW_UI else 0
+
         try {
-            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            val targetVol = (if (up) curVol + 1 else curVol - 1).coerceIn(0, maxVol)
+            // 1. Стандартный Android API (показывает системную полосу, если showUi = true)
+            audioManager.adjustSuggestedStreamVolume(direction, AudioManager.STREAM_MUSIC, flags)
+            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, flags)
 
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, AudioManager.FLAG_SHOW_UI)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
-
+            // 2. Аппаратные клавиши громкости (работает во многих лаунчерах и смартфонах)
             val now = SystemClock.uptimeMillis()
             audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
             audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
 
+            // 3. MCU-шины автомагнитол (Teyes / FYT / DUDU / Topway)
             sendBroadcast(Intent(if (up) "com.syu.ms.action.VOLUME_UP" else "com.syu.ms.action.VOLUME_DOWN"))
+            sendBroadcast(Intent(if (up) "com.dudu.service.VOLUME_UP" else "com.dudu.service.VOLUME_DOWN"))
             sendBroadcast(Intent(if (up) "com.ts.MainUI.VOLUME_UP" else "com.ts.MainUI.VOLUME_DOWN"))
 
-            val updated = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            SettingsStore.baseVolume = updated
-            overlayVolText?.text = if (SettingsStore.isMuted || updated == 0) "MUTE" else "$updated"
+            // 4. Обновляем индикатор в пилюле
+            val maxSteps = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
+            val currentRead = readRealCurrentVolume()
+            trackedVolume = if (currentRead != trackedVolume) {
+                currentRead
+            } else {
+                (trackedVolume + if (up) 1 else -1).coerceIn(0, maxSteps)
+            }
+            SettingsStore.baseVolume = trackedVolume
+            overlayVolText?.text = if (SettingsStore.isMuted || trackedVolume == 0) "MUTE" else "$trackedVolume"
         } catch (e: Exception) {
             AppLog.e("AUDIO", "Ошибка изменения громкости", e)
         }
@@ -967,19 +1094,22 @@ class SmartDriveService : Service(), LocationListener {
 
     private fun toggleMute() {
         try {
-            val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val current = readRealCurrentVolume()
             if (!SettingsStore.isMuted && current > 0) {
                 SettingsStore.volumeBeforeMute = current
                 SettingsStore.isMuted = true
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, AudioManager.FLAG_SHOW_UI)
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+                sendBroadcast(Intent("com.syu.ms.action.MUTE"))
+                trackedVolume = 0
             } else {
                 SettingsStore.isMuted = false
                 val restore = SettingsStore.volumeBeforeMute.coerceAtLeast(4)
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, restore, AudioManager.FLAG_SHOW_UI)
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI)
+                sendBroadcast(Intent("com.syu.ms.action.UNMUTE"))
+                trackedVolume = restore
             }
-            val updated = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            SettingsStore.baseVolume = updated
-            overlayVolText?.text = if (SettingsStore.isMuted || updated == 0) "MUTE" else "$updated"
+            SettingsStore.baseVolume = trackedVolume
+            overlayVolText?.text = if (SettingsStore.isMuted || trackedVolume == 0) "MUTE" else "$trackedVolume"
         } catch (e: Exception) {
             AppLog.e("AUDIO", "Ошибка переключения Mute", e)
         }
@@ -1001,7 +1131,7 @@ class SmartDriveService : Service(), LocationListener {
         }
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Smart Drive Suite активен")
-            .setContentText("Автогромкость, панель управления и ассистент")
+            .setContentText("Автогромкость, пилюля и ассистент")
             .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
             .setOngoing(true)
             .build()
@@ -1013,7 +1143,7 @@ class SmartDriveService : Service(), LocationListener {
         removeFloatingOverlay()
         stopVoiceEngine()
         try {
-            unregisterReceiver(canReceiver)
+            unregisterReceiver(systemAndMcuReceiver)
             unregisterReceiver(driveEventsReceiver)
             locationManager.removeUpdates(this)
             locationManager.unregisterGnssStatusCallback(gnssCallback)
