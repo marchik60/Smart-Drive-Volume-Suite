@@ -47,6 +47,7 @@ import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
+import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.SettingsStore
@@ -110,6 +111,7 @@ class SmartDriveService : Service(), LocationListener {
     private var fallbackRecognizer: SpeechRecognizer? = null
     private var isListeningVoice = false
     private var activeWakeWordInRecognizer = ""
+    private var activeLangInRecognizer = false
     private var wakeWordArmedUntilMs = 0L
 
     private val restoreDuckRunnable = Runnable {
@@ -445,18 +447,19 @@ class SmartDriveService : Service(), LocationListener {
         }
 
         val currentWake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
+        val wantEn = AppStrings.isEnglish()
         if (SettingsStore.voiceAssistantEnabled) {
             acquireVoiceWakeLock()
             if (!isListeningVoice && !voiceInitInProgress) {
                 startVoiceEngine()
-            } else if (voskModel != null && activeWakeWordInRecognizer != currentWake) {
+            } else if (voskModel != null && (activeWakeWordInRecognizer != currentWake || activeLangInRecognizer != wantEn)) {
                 stopVoiceEngine()
-                startVoskRecognizer(voskModel!!)
+                startVoiceEngine()
             }
         } else {
             releaseVoiceWakeLock()
             if (isListeningVoice) stopVoiceEngine()
-            SettingsStore.voiceEngineStatus = "Выключен"
+            SettingsStore.voiceEngineStatus = AppStrings.tr("Выключен", "Disabled")
         }
 
         if (!SettingsStore.isEnabled) {
@@ -924,32 +927,37 @@ class SmartDriveService : Service(), LocationListener {
 
     private fun startVoiceEngine() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            SettingsStore.voiceEngineStatus = "Нет разрешения на микрофон!"
+            SettingsStore.voiceEngineStatus = AppStrings.tr("Нет разрешения на микрофон!", "Microphone permission denied!")
             AppLog.e("VOICE", "Не выдано разрешение RECORD_AUDIO", null)
             return
         }
         if (isListeningVoice || voiceInitInProgress) return
 
-        voskModel?.let {
-            startVoskRecognizer(it)
+        val wantEn = AppStrings.isEnglish()
+        if (voskModel != null && activeLangInRecognizer == wantEn) {
+            startVoskRecognizer(voskModel!!)
             return
+        } else if (voskModel != null && activeLangInRecognizer != wantEn) {
+            voskModel = null
         }
 
         voiceInitInProgress = true
-        SettingsStore.voiceEngineStatus = "Проверка офлайн-модели..."
+        SettingsStore.voiceEngineStatus = AppStrings.tr("Проверка офлайн-модели...", "Checking offline model...")
 
         Thread {
-            val localModelsRoot = File(filesDir, "vosk-model-ru")
+            val folderName = if (wantEn) "vosk-model-en" else "vosk-model-ru"
+            val assetName = if (wantEn) "model-en" else "model-ru"
+            val localModelsRoot = File(filesDir, folderName)
             var readyModelDir = findVoskModelDir(localModelsRoot)
 
             if (readyModelDir == null) {
                 handler.post {
-                    SettingsStore.voiceEngineStatus = "Установка встроенной модели..."
+                    SettingsStore.voiceEngineStatus = AppStrings.tr("Установка встроенной модели...", "Installing built-in voice model...")
                 }
                 val copied = try {
-                    copyAssetFolder("model-ru", localModelsRoot)
+                    copyAssetFolder(assetName, localModelsRoot)
                 } catch (e: Exception) {
-                    AppLog.w("VOICE", "Ошибка копирования assets/model-ru: ${e.message}")
+                    AppLog.w("VOICE", "Ошибка копирования assets/$assetName: ${e.message}")
                     false
                 }
                 if (copied) {
@@ -957,10 +965,19 @@ class SmartDriveService : Service(), LocationListener {
                 }
             }
 
+            if (readyModelDir == null && wantEn) {
+                val ruRoot = File(filesDir, "vosk-model-ru")
+                readyModelDir = findVoskModelDir(ruRoot)
+                if (readyModelDir == null && copyAssetFolder("model-ru", ruRoot)) {
+                    readyModelDir = findVoskModelDir(ruRoot)
+                }
+            }
+
             if (readyModelDir != null) {
                 try {
                     val model = Model(readyModelDir!!.absolutePath)
                     voskModel = model
+                    activeLangInRecognizer = wantEn
                     handler.post {
                         voiceInitInProgress = false
                         if (SettingsStore.voiceAssistantEnabled) {
@@ -975,7 +992,7 @@ class SmartDriveService : Service(), LocationListener {
 
             handler.post {
                 voiceInitInProgress = false
-                SettingsStore.voiceEngineStatus = "Встроенная модель не найдена в APK"
+                SettingsStore.voiceEngineStatus = AppStrings.tr("Системное распознавание речи", "System speech recognizer")
                 startFallbackSpeechRecognizer()
             }
         }.start()
@@ -984,10 +1001,27 @@ class SmartDriveService : Service(), LocationListener {
     private fun startVoskRecognizer(model: Model) {
         if (isListeningVoice) return
         try {
-            val wake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
-            activeWakeWordInRecognizer = wake
-            val grammar = """["$wake", "громче", "тише", "мут", "выключи звук", "включи звук", "дальше", "следующий", "назад", "предыдущий", "пауза", "стоп", "играй", "продолжи", "[unk]"]"""
-            val recognizer = Recognizer(model, 16000.0f, grammar)
+            val rawWake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
+            activeWakeWordInRecognizer = rawWake
+            val wakeVariants = AppStrings.getWakeWordVariants(rawWake)
+
+            val allTokens = LinkedHashSet<String>()
+            wakeVariants.forEach { variant ->
+                variant.split(" ").filter { it.isNotBlank() }.forEach { allTokens.add(it) }
+                allTokens.add(variant)
+            }
+            allTokens.addAll(
+                listOf(
+                    "громче", "тише", "мут", "выключи звук", "включи звук",
+                    "дальше", "следующий", "назад", "предыдущий", "пауза", "стоп", "играй", "продолжи",
+                    "louder", "volume up", "quieter", "volume down", "mute", "unmute",
+                    "next", "skip", "previous", "back", "pause", "stop", "play", "resume",
+                    "[unk]"
+                )
+            )
+            val grammarJson = allTokens.joinToString(prefix = "[", postfix = "]") { "\"$it\"" }
+
+            val recognizer = Recognizer(model, 16000.0f, grammarJson)
             voskSpeechService = SpeechService(recognizer, 16000.0f).apply {
                 startListening(object : VoskRecognitionListener {
                     override fun onPartialResult(hypothesis: String?) {
@@ -995,8 +1029,9 @@ class SmartDriveService : Service(), LocationListener {
                             JSONObject(hypothesis ?: "{}").optString("partial", "")
                         } catch (_: Exception) { "" }
                         if (partial.isNotEmpty() && partial != "[unk]") {
-                            val wakeWord = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
-                            if (partial.lowercase().contains(wakeWord)) {
+                            val variants = AppStrings.getWakeWordVariants(SettingsStore.wakeWord)
+                            val pLow = partial.lowercase()
+                            if (variants.any { pLow.contains(it) }) {
                                 wakeWordArmedUntilMs = System.currentTimeMillis() + 5000L
                                 handler.post { triggerVoiceWakeDucking() }
                             }
@@ -1019,22 +1054,25 @@ class SmartDriveService : Service(), LocationListener {
                 })
             }
             isListeningVoice = true
-            SettingsStore.voiceEngineStatus = "Офлайн Vosk активен · «$wake»"
+            SettingsStore.voiceEngineStatus = AppStrings.tr(
+                "Офлайн Vosk активен · «$rawWake»",
+                "Offline Vosk active · «$rawWake»"
+            )
         } catch (e: Exception) {
             isListeningVoice = false
-            SettingsStore.voiceEngineStatus = "Ошибка Vosk: ${e.message}"
+            SettingsStore.voiceEngineStatus = "Vosk error: ${e.message}"
         }
     }
 
     private fun startFallbackSpeechRecognizer() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            SettingsStore.voiceEngineStatus = "Системный голос недоступен"
+            SettingsStore.voiceEngineStatus = AppStrings.tr("Системный голос недоступен", "System voice unavailable")
             return
         }
         val wake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
         activeWakeWordInRecognizer = wake
         isListeningVoice = true
-        SettingsStore.voiceEngineStatus = "Системный голос · «$wake»"
+        SettingsStore.voiceEngineStatus = AppStrings.tr("Системный голос · «$wake»", "System voice · «$wake»")
 
         try {
             fallbackRecognizer?.destroy()
@@ -1067,60 +1105,66 @@ class SmartDriveService : Service(), LocationListener {
 
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (AppStrings.isEnglish()) "en-US" else "ru-RU")
                 }
                 startListening(intent)
             }
         } catch (e: Exception) {
             isListeningVoice = false
-            SettingsStore.voiceEngineStatus = "Ошибка микрофона: ${e.message}"
+            SettingsStore.voiceEngineStatus = "Mic error: ${e.message}"
         }
     }
 
     private fun processVoicePhrase(phrase: String) {
         val clean = phrase.lowercase().trim()
-        val wake = SettingsStore.wakeWord.trim().lowercase().ifEmpty { "марчик" }
+        val variants = AppStrings.getWakeWordVariants(SettingsStore.wakeWord)
         val now = System.currentTimeMillis()
         SettingsStore.lastVoiceHeard = clean
 
-        if (clean.contains(wake)) {
+        val hasWake = variants.any { clean.contains(it) }
+        if (hasWake) {
             wakeWordArmedUntilMs = now + 5000L
             triggerVoiceWakeDucking()
         }
 
         val canExecute = !SettingsStore.voiceRequireWakeWord ||
-            clean.contains(wake) ||
+            hasWake ||
             now <= wakeWordArmedUntilMs
 
         if (!canExecute) return
 
         var hasCommand = true
         when {
-            clean.contains("громче") -> {
+            clean.contains("громче") || clean.contains("louder") || clean.contains("volume up") -> {
                 releaseVoiceDucking()
                 repeat(2) { stepVolumeUniversal(up = true, showUi = true) }
             }
-            clean.contains("тише") -> {
+            clean.contains("тише") || clean.contains("quieter") || clean.contains("volume down") -> {
                 releaseVoiceDucking()
                 repeat(2) { stepVolumeUniversal(up = false, showUi = true) }
             }
-            clean.contains("выключи звук") || clean.contains("включи звук") || clean.contains("мут") -> {
+            clean.contains("выключи звук") || clean.contains("включи звук") || clean.contains("мут") ||
+                clean.contains("mute") || clean.contains("unmute") -> {
                 releaseVoiceDucking()
                 toggleMute()
             }
-            clean.contains("дальше") || clean.contains("следующий") -> {
+            clean.contains("дальше") || clean.contains("следующий") ||
+                clean.contains("next") || clean.contains("skip") -> {
                 releaseVoiceDucking()
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
             }
-            clean.contains("назад") || clean.contains("предыдущий") -> {
+            clean.contains("назад") || clean.contains("предыдущий") ||
+                clean.contains("previous") || clean.contains("back") -> {
                 releaseVoiceDucking()
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
             }
-            clean.contains("пауза") || clean.contains("стоп") -> {
+            clean.contains("пауза") || clean.contains("стоп") ||
+                clean.contains("pause") || clean.contains("stop") -> {
                 releaseVoiceDucking()
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
             }
-            clean.contains("играй") || clean.contains("продолжи") -> {
+            clean.contains("играй") || clean.contains("продолжи") ||
+                clean.contains("play") || clean.contains("resume") -> {
                 releaseVoiceDucking()
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
             }
@@ -1239,8 +1283,8 @@ class SmartDriveService : Service(), LocationListener {
             )
         }
         val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Smart Drive Suite активен")
-            .setContentText("Автогромкость, пилюля и голосовой ассистент")
+            .setContentTitle("Smart Drive Suite")
+            .setContentText(AppStrings.tr("Автогромкость, пилюля и голосовой ассистент", "Auto volume, floating pill & voice assistant"))
             .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
             .setOngoing(true)
             .build()
