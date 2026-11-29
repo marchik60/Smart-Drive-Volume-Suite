@@ -46,6 +46,7 @@ enum class SnapAnchor(val title: String) {
 object SettingsStore {
     var firstScanCompleted by mutableStateOf(false)
     var splashScreenEnabled by mutableStateOf(true)
+    var openSettingsRequested by mutableStateOf(false)
     var detectedHardwareProfile by mutableStateOf("Универсальный профиль")
     var detectedAudioBackend by mutableStateOf("Android AudioManager")
 
@@ -78,7 +79,7 @@ object SettingsStore {
     var overlayAlpha by mutableFloatStateOf(0.94f)
     var overlaySwipesEnabled by mutableStateOf(true)
     var overlayOrientation by mutableStateOf(OverlayOrientation.VERTICAL)
-    var overlaySnapAnchor by mutableStateOf(SnapAnchor.RIGHT)
+    var overlaySnapAnchor by mutableStateOf<SnapAnchor?>(null)
     var overlayPinned by mutableStateOf(false)
     var overlayX by mutableIntStateOf(24)
     var overlayY by mutableIntStateOf(200)
@@ -162,7 +163,12 @@ object SettingsStore {
         overlayAlpha = prefs.getFloat("overlayAlpha", 0.94f)
         overlaySwipesEnabled = prefs.getBoolean("overlaySwipesEnabled", true)
         overlayOrientation = OverlayOrientation.entries.getOrElse(prefs.getInt("overlayOrientation", 0)) { OverlayOrientation.VERTICAL }
-        overlaySnapAnchor = SnapAnchor.entries.getOrElse(prefs.getInt("overlaySnapAnchor", 2)) { SnapAnchor.RIGHT }
+        val anchorIdx = prefs.getInt("overlaySnapAnchor", -1)
+        overlaySnapAnchor = if (anchorIdx in SnapAnchor.entries.indices) {
+            SnapAnchor.entries[anchorIdx]
+        } else {
+            null
+        }
         overlayPinned = prefs.getBoolean("overlayPinned", false)
         overlayX = prefs.getInt("overlayX", 24)
         overlayY = prefs.getInt("overlayY", 200)
@@ -222,7 +228,7 @@ object SettingsStore {
             .putFloat("overlayAlpha", overlayAlpha)
             .putBoolean("overlaySwipesEnabled", overlaySwipesEnabled)
             .putInt("overlayOrientation", overlayOrientation.ordinal)
-            .putInt("overlaySnapAnchor", overlaySnapAnchor.ordinal)
+            .putInt("overlaySnapAnchor", overlaySnapAnchor?.ordinal ?: -1)
             .putBoolean("overlayPinned", overlayPinned)
             .putInt("overlayX", overlayX)
             .putInt("overlayY", overlayY)
