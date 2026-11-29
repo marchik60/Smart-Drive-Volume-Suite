@@ -71,7 +71,7 @@ object SettingsStore {
     var smoothingSeconds by mutableIntStateOf(3)
     var safeStartEnabled by mutableStateOf(true)
     var safeStartVolume by mutableIntStateOf(10)
-    var trafficLightMuteEnabled by mutableStateOf(true)
+    var trafficLightMuteEnabled by mutableStateOf(false)
 
     // Плавающая пилюля
     var overlayEnabled by mutableStateOf(false)
@@ -156,7 +156,7 @@ object SettingsStore {
         smoothingSeconds = prefs.getInt("smoothingSeconds", 3)
         safeStartEnabled = prefs.getBoolean("safeStartEnabled", true)
         safeStartVolume = prefs.getInt("safeStartVolume", 10)
-        trafficLightMuteEnabled = prefs.getBoolean("trafficLightMuteEnabled", true)
+        trafficLightMuteEnabled = prefs.getBoolean("trafficLightMuteEnabled", false)
 
         overlayEnabled = prefs.getBoolean("overlayEnabled", false)
         overlayScale = prefs.getFloat("overlayScale", 1.0f)
