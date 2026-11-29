@@ -25,6 +25,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -54,6 +55,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.smartvolume.pro.data.*
 import com.smartvolume.pro.service.HotspotAccessibilityService
 import kotlinx.coroutines.delay
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 @Composable
@@ -182,12 +184,20 @@ fun MainScreen() {
     }
 }
 
+/**
+ * Единая пропорциональная 16:9 сцена для вертикальных и горизонтальных экранов.
+ * Все элементы рисуются в виртуальной сетке 640x360, поэтому колёса, кузов, фары и люди
+ * никогда не сплющиваются и не раздуваются при смене ориентации.
+ */
 @Composable
 private fun StartupCarSceneScreen(
     isFirstScanMode: Boolean,
     onFinished: (profile: String, audioBackend: String, maxVol: Int) -> Unit
 ) {
     val context = LocalContext.current
+    val config = LocalConfiguration.current
+    val isLandscape = config.screenWidthDp > config.screenHeightDp
+
     var scanStepText by remember { mutableStateOf("Инициализация сенсоров...") }
     var progress by remember { mutableFloatStateOf(0f) }
     var headlightsOn by remember { mutableStateOf(false) }
@@ -267,294 +277,336 @@ private fun StartupCarSceneScreen(
                     )
                 }
             }
-            .padding(24.dp),
+            .padding(horizontal = 20.dp, vertical = if (isLandscape) 12.dp else 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
             text = headerText,
             color = Color(0xFF38BDF8),
-            fontSize = 21.sp,
+            fontSize = if (isLandscape) 19.sp else 22.sp,
             fontWeight = FontWeight.ExtraBold,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 12.dp)
+            textAlign = TextAlign.Center
         )
 
+        // Центрированный блок сцены строго с соотношением сторон 16:9
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(270.dp)
-                .shadow(16.dp, RoundedCornerShape(24.dp))
-                .background(Color(0xFF0B1120), RoundedCornerShape(24.dp))
-                .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(24.dp))
+                .weight(1f, fill = false)
+                .padding(vertical = 10.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val horizonY = h * 0.56f
-                val groundY = h * 0.84f
+            val sceneModifier = if (isLandscape) {
+                Modifier
+                    .fillMaxHeight()
+                    .aspectRatio(16f / 9f)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+            }
 
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0xFF030712), Color(0xFF0F172A), Color(0xFF1E293B)),
-                        startY = 0f,
-                        endY = horizonY
-                    ),
-                    size = Size(w, horizonY)
-                )
+            Box(
+                modifier = sceneModifier
+                    .shadow(16.dp, RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xFF0B1120))
+                    .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(22.dp))
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    // Виртуальная система координат 640 x 360
+                    val u = min(size.width / 640f, size.height / 360f)
+                    fun px(v: Float) = v * u
 
-                val stars = listOf(
-                    Offset(w * 0.14f, h * 0.14f),
-                    Offset(w * 0.28f, h * 0.22f),
-                    Offset(w * 0.46f, h * 0.11f),
-                    Offset(w * 0.63f, h * 0.19f),
-                    Offset(w * 0.84f, h * 0.13f),
-                    Offset(w * 0.91f, h * 0.26f)
-                )
-                stars.forEach { st ->
-                    drawCircle(Color.White.copy(alpha = 0.55f), radius = 2.2f, center = st)
-                }
+                    val w = size.width
+                    val h = size.height
+                    val horizonY = px(198f)
+                    val groundY = px(304f)
 
-                val buildings = listOf(
-                    Triple(w * 0.04f, w * 0.11f, h * 0.24f),
-                    Triple(w * 0.16f, w * 0.09f, h * 0.34f),
-                    Triple(w * 0.27f, w * 0.12f, h * 0.20f),
-                    Triple(w * 0.55f, w * 0.10f, h * 0.28f),
-                    Triple(w * 0.67f, w * 0.13f, h * 0.36f),
-                    Triple(w * 0.82f, w * 0.12f, h * 0.22f)
-                )
-                buildings.forEach { (bx, bw, bh) ->
+                    // 1. Ночное градиентное небо
                     drawRect(
-                        color = Color(0xFF0B1324),
-                        topLeft = Offset(bx, horizonY - bh),
-                        size = Size(bw, bh)
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color(0xFF030712), Color(0xFF0F172A), Color(0xFF1E293B)),
+                            startY = 0f,
+                            endY = horizonY
+                        ),
+                        size = Size(w, horizonY)
                     )
-                }
 
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0xFF111827), Color(0xFF1F2937), Color(0xFF090D16)),
-                        startY = horizonY,
-                        endY = h
-                    ),
-                    topLeft = Offset(0f, horizonY),
-                    size = Size(w, h - horizonY)
-                )
-                drawLine(Color(0xFF334155), Offset(0f, horizonY), Offset(w, horizonY), strokeWidth = 2.5f)
-                for (i in 0..4) {
-                    val dashX = w * 0.08f + i * (w * 0.21f)
-                    drawLine(
-                        color = Color(0xFF64748B).copy(alpha = 0.5f),
-                        start = Offset(dashX, groundY + 14f),
-                        end = Offset(dashX + w * 0.10f, groundY + 14f),
-                        strokeWidth = 4f,
-                        cap = StrokeCap.Round
+                    // Звёзды
+                    val stars = listOf(
+                        Offset(px(85f), px(46f)),
+                        Offset(px(178f), px(74f)),
+                        Offset(px(292f), px(38f)),
+                        Offset(px(405f), px(66f)),
+                        Offset(px(530f), px(44f)),
+                        Offset(px(585f), px(88f))
                     )
-                }
+                    stars.forEach { st ->
+                        drawCircle(Color.White.copy(alpha = 0.6f), radius = px(2.0f), center = st)
+                    }
 
-                val carLeft = w * 0.07f
-                val carRight = w * 0.48f
-                val carW = carRight - carLeft
-                val wheelR = h * 0.075f
-                val wheelY = groundY - wheelR * 0.65f
-                val frontWheelX = carLeft + carW * 0.77f
-                val rearWheelX = carLeft + carW * 0.22f
-
-                drawOval(
-                    color = Color.Black.copy(alpha = 0.7f),
-                    topLeft = Offset(carLeft - 8f, groundY - 4f),
-                    size = Size(carW + 16f, 16f)
-                )
-
-                val bodyPath = Path().apply {
-                    moveTo(carLeft + 8f, wheelY - 4f)
-                    lineTo(carLeft, wheelY - 26f)
-                    lineTo(carLeft + carW * 0.06f, wheelY - 46f)
-                    cubicTo(
-                        carLeft + carW * 0.22f, wheelY - 82f,
-                        carLeft + carW * 0.45f, wheelY - 84f,
-                        carLeft + carW * 0.64f, wheelY - 48f
+                    // Городской горизонт с окнами
+                    val buildings = listOf(
+                        Triple(px(26f), px(64f), px(82f)),
+                        Triple(px(102f), px(54f), px(118f)),
+                        Triple(px(170f), px(74f), px(72f)),
+                        Triple(px(345f), px(62f), px(96f)),
+                        Triple(px(420f), px(82f), px(124f)),
+                        Triple(px(518f), px(72f), px(78f))
                     )
-                    cubicTo(
-                        carLeft + carW * 0.84f, wheelY - 44f,
-                        carRight - 4f, wheelY - 36f,
-                        carRight, wheelY - 14f
+                    buildings.forEach { (bx, bw, bh) ->
+                        drawRect(
+                            color = Color(0xFF0A1120),
+                            topLeft = Offset(bx, horizonY - bh),
+                            size = Size(bw, bh)
+                        )
+                    }
+
+                    // 2. Дорожное полотно
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color(0xFF111827), Color(0xFF1E293B), Color(0xFF090D16)),
+                            startY = horizonY,
+                            endY = h
+                        ),
+                        topLeft = Offset(0f, horizonY),
+                        size = Size(w, h - horizonY)
                     )
-                    lineTo(carRight - 6f, wheelY - 2f)
-                    close()
-                }
-                drawPath(
-                    path = bodyPath,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0xFF38BDF8), Color(0xFF0284C7), Color(0xFF0F172A)),
-                        startY = wheelY - 85f,
-                        endY = wheelY
-                    )
-                )
-                drawPath(
-                    path = bodyPath,
-                    color = Color(0xFF7DD3FC).copy(alpha = 0.6f),
-                    style = Stroke(width = 2f, join = StrokeJoin.Round)
-                )
+                    drawLine(Color(0xFF334155), Offset(0f, horizonY), Offset(w, horizonY), strokeWidth = px(2f))
 
-                val glassPath = Path().apply {
-                    moveTo(carLeft + carW * 0.14f, wheelY - 46f)
-                    cubicTo(
-                        carLeft + carW * 0.25f, wheelY - 75f,
-                        carLeft + carW * 0.43f, wheelY - 76f,
-                        carLeft + carW * 0.60f, wheelY - 47f
-                    )
-                    close()
-                }
-                drawPath(
-                    path = glassPath,
-                    brush = Brush.linearGradient(
-                        colors = listOf(Color(0xFF090D16), Color(0xFF1E293B))
-                    )
-                )
-                drawLine(
-                    color = Color(0xFF0F172A),
-                    start = Offset(carLeft + carW * 0.36f, wheelY - 74f),
-                    end = Offset(carLeft + carW * 0.37f, wheelY - 46f),
-                    strokeWidth = 4f
-                )
+                    // Дорожная разметка
+                    for (i in 0..4) {
+                        val dashX = px(44f + i * 128f)
+                        drawLine(
+                            color = Color(0xFF64748B).copy(alpha = 0.45f),
+                            start = Offset(dashX, groundY + px(22f)),
+                            end = Offset(dashX + px(64f), groundY + px(22f)),
+                            strokeWidth = px(4f),
+                            cap = StrokeCap.Round
+                        )
+                    }
 
-                drawRoundRect(
-                    color = Color(0xFFEF4444),
-                    topLeft = Offset(carLeft + 2f, wheelY - 38f),
-                    size = Size(12f, 6f),
-                    cornerRadius = CornerRadius(3f, 3f)
-                )
+                    // 3. Детализированный современный автомобиль (пропорциональный кроссовер / фастбэк)
+                    val carLeft = px(44f)
+                    val carRight = px(316f)
+                    val carW = carRight - carLeft // 272u
+                    val wheelR = px(25f)
+                    val wheelY = groundY - wheelR + px(3f)
+                    val rearWheelX = carLeft + px(58f)
+                    val frontWheelX = carLeft + px(214f)
 
-                val headlightPos = Offset(carRight - 10f, wheelY - 25f)
-                drawRoundRect(
-                    color = if (headlightsOn && !isFirstScanMode) Color(0xFFFEF9C3) else Color(0xFF38BDF8),
-                    topLeft = Offset(carRight - 18f, wheelY - 29f),
-                    size = Size(16f, 7f),
-                    cornerRadius = CornerRadius(4f, 4f)
-                )
-
-                listOf(rearWheelX, frontWheelX).forEach { wx ->
-                    drawCircle(Color(0xFF030712), radius = wheelR + 3f, center = Offset(wx, wheelY))
-                    drawCircle(Color(0xFF1E293B), radius = wheelR * 0.65f, center = Offset(wx, wheelY))
-                    drawCircle(Color(0xFF94A3B8), radius = wheelR * 0.56f, center = Offset(wx, wheelY), style = Stroke(2.5f))
-                    drawLine(Color(0xFFCBD5E1), Offset(wx - wheelR * 0.5f, wheelY), Offset(wx + wheelR * 0.5f, wheelY), 2f)
-                    drawLine(Color(0xFFCBD5E1), Offset(wx, wheelY - wheelR * 0.5f), Offset(wx, wheelY + wheelR * 0.5f), 2f)
-                    drawCircle(Color(0xFF38BDF8), radius = 3.5f, center = Offset(wx, wheelY))
-                }
-
-                data class PersonSpec(val x: Float, val scale: Float, val coatColor: Color)
-                val people = listOf(
-                    PersonSpec(w * 0.69f, 1.0f, Color(0xFF334155)),
-                    PersonSpec(w * 0.83f, 0.90f, Color(0xFF475569))
-                )
-
-                people.forEach { p ->
-                    val ph = h * 0.34f * p.scale
-                    val footY = groundY + 4f
-                    val headCenterY = footY - ph + 13f * p.scale
-                    val shoulderY = headCenterY + 17f * p.scale
-                    val hipY = footY - ph * 0.44f
-
+                    // Тень под автомобилем
                     drawOval(
-                        color = Color.Black.copy(alpha = 0.55f),
-                        topLeft = Offset(p.x - 18f * p.scale, footY - 4f),
-                        size = Size(36f * p.scale, 10f)
+                        color = Color.Black.copy(alpha = 0.72f),
+                        topLeft = Offset(carLeft - px(10f), groundY - px(5f)),
+                        size = Size(carW + px(20f), px(15f))
                     )
 
-                    drawLine(
-                        color = Color(0xFF1E293B),
-                        start = Offset(p.x - 6f * p.scale, hipY),
-                        end = Offset(p.x - 9f * p.scale, footY),
-                        strokeWidth = 7.5f * p.scale,
-                        cap = StrokeCap.Round
-                    )
-                    drawLine(
-                        color = Color(0xFF1E293B),
-                        start = Offset(p.x + 6f * p.scale, hipY),
-                        end = Offset(p.x + 9f * p.scale, footY),
-                        strokeWidth = 7.5f * p.scale,
-                        cap = StrokeCap.Round
-                    )
-
-                    val torsoPath = Path().apply {
-                        moveTo(p.x - 14f * p.scale, shoulderY)
-                        lineTo(p.x + 14f * p.scale, shoulderY)
-                        lineTo(p.x + 11f * p.scale, hipY)
-                        lineTo(p.x - 11f * p.scale, hipY)
-                        close()
-                    }
-                    drawPath(torsoPath, color = p.coatColor)
-
-                    drawLine(
-                        color = p.coatColor,
-                        start = Offset(p.x - 14f * p.scale, shoulderY + 2f),
-                        end = Offset(p.x - 18f * p.scale, hipY + 4f),
-                        strokeWidth = 5.5f * p.scale,
-                        cap = StrokeCap.Round
-                    )
-                    drawLine(
-                        color = p.coatColor,
-                        start = Offset(p.x + 14f * p.scale, shoulderY + 2f),
-                        end = Offset(p.x + 18f * p.scale, hipY + 4f),
-                        strokeWidth = 5.5f * p.scale,
-                        cap = StrokeCap.Round
-                    )
-
-                    drawCircle(
-                        color = Color(0xFFE2E8F0),
-                        radius = 11.5f * p.scale,
-                        center = Offset(p.x, headCenterY)
-                    )
-                }
-
-                if (isFirstScanMode) {
-                    val scanTargetY = (groundY - h * 0.40f) + (h * 0.40f * laserPhase)
-                    val scanEndX = w * 0.90f
-
-                    val beamPath = Path().apply {
-                        moveTo(headlightPos.x, headlightPos.y)
-                        lineTo(scanEndX, scanTargetY - 26f)
-                        lineTo(scanEndX, scanTargetY + 26f)
+                    // Силуэт кузова (высота кузова ~96u при длине 272u — естественные пропорции)
+                    val bodyPath = Path().apply {
+                        moveTo(carLeft + px(10f), wheelY - px(2f))
+                        lineTo(carLeft, wheelY - px(28f))
+                        lineTo(carLeft + px(14f), wheelY - px(52f))
+                        cubicTo(
+                            carLeft + px(56f), wheelY - px(96f),
+                            carLeft + px(124f), wheelY - px(98f),
+                            carLeft + px(178f), wheelY - px(54f)
+                        )
+                        cubicTo(
+                            carLeft + px(228f), wheelY - px(49f),
+                            carRight - px(4f), wheelY - px(40f),
+                            carRight, wheelY - px(14f)
+                        )
+                        lineTo(carRight - px(8f), wheelY - px(1f))
                         close()
                     }
                     drawPath(
-                        path = beamPath,
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                Color(0xFF10B981).copy(alpha = 0.62f),
-                                Color(0xFF38BDF8).copy(alpha = 0.14f)
-                            ),
-                            startX = headlightPos.x,
-                            endX = scanEndX
+                        path = bodyPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color(0xFF38BDF8), Color(0xFF0284C7), Color(0xFF0F172A)),
+                            startY = wheelY - px(98f),
+                            endY = wheelY
                         )
                     )
-                    drawLine(
-                        color = Color(0xFF34D399),
-                        start = headlightPos,
-                        end = Offset(scanEndX, scanTargetY),
-                        strokeWidth = 3f
+                    drawPath(
+                        path = bodyPath,
+                        color = Color(0xFF7DD3FC).copy(alpha = 0.65f),
+                        style = Stroke(width = px(2f), join = StrokeJoin.Round)
                     )
-                } else if (headlightsOn) {
-                    val lightEndX = w * 0.94f
-                    val lightBeam = Path().apply {
-                        moveTo(headlightPos.x, headlightPos.y - 4f)
-                        lineTo(lightEndX, groundY - h * 0.44f)
-                        lineTo(lightEndX, groundY + 6f)
-                        lineTo(headlightPos.x, headlightPos.y + 6f)
+
+                    // Остекление салона
+                    val glassPath = Path().apply {
+                        moveTo(carLeft + px(34f), wheelY - px(52f))
+                        cubicTo(
+                            carLeft + px(64f), wheelY - px(87f),
+                            carLeft + px(118f), wheelY - px(88f),
+                            carLeft + px(166f), wheelY - px(53f)
+                        )
                         close()
                     }
                     drawPath(
-                        path = lightBeam,
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                Color(0xFFFEF9C3).copy(alpha = 0.80f),
-                                Color(0xFFFDE047).copy(alpha = 0.06f)
-                            ),
-                            startX = headlightPos.x,
-                            endX = lightEndX
+                        path = glassPath,
+                        brush = Brush.linearGradient(
+                            colors = listOf(Color(0xFF090D16), Color(0xFF1E293B))
                         )
                     )
+                    // Центральная стойка окна и линия двери
+                    drawLine(
+                        color = Color(0xFF0F172A),
+                        start = Offset(carLeft + px(98f), wheelY - px(86f)),
+                        end = Offset(carLeft + px(100f), wheelY - px(52f)),
+                        strokeWidth = px(4f)
+                    )
+                    drawLine(
+                        color = Color(0xFF0369A1).copy(alpha = 0.7f),
+                        start = Offset(carLeft + px(54f), wheelY - px(28f)),
+                        end = Offset(carLeft + px(190f), wheelY - px(28f)),
+                        strokeWidth = px(2f)
+                    )
+
+                    // Задний LED-фонарь
+                    drawRoundRect(
+                        color = Color(0xFFEF4444),
+                        topLeft = Offset(carLeft + px(2f), wheelY - px(44f)),
+                        size = Size(px(14f), px(7f)),
+                        cornerRadius = CornerRadius(px(3f), px(3f))
+                    )
+
+                    // Передняя LED-фара
+                    val headlightPos = Offset(carRight - px(10f), wheelY - px(28f))
+                    drawRoundRect(
+                        color = if (headlightsOn && !isFirstScanMode) Color(0xFFFEF9C3) else Color(0xFF38BDF8),
+                        topLeft = Offset(carRight - px(20f), wheelY - px(33f)),
+                        size = Size(px(18f), px(8f)),
+                        cornerRadius = CornerRadius(px(4f), px(4f))
+                    )
+
+                    // Колёса и литые диски
+                    listOf(rearWheelX, frontWheelX).forEach { wx ->
+                        drawCircle(Color(0xFF030712), radius = wheelR + px(3f), center = Offset(wx, wheelY))
+                        drawCircle(Color(0xFF1E293B), radius = wheelR * 0.64f, center = Offset(wx, wheelY))
+                        drawCircle(Color(0xFF94A3B8), radius = wheelR * 0.56f, center = Offset(wx, wheelY), style = Stroke(px(2.4f)))
+                        drawLine(Color(0xFFCBD5E1), Offset(wx - wheelR * 0.5f, wheelY), Offset(wx + wheelR * 0.5f, wheelY), px(2f))
+                        drawLine(Color(0xFFCBD5E1), Offset(wx, wheelY - wheelR * 0.5f), Offset(wx, wheelY + wheelR * 0.5f), px(2f))
+                        drawCircle(Color(0xFF38BDF8), radius = px(3.5f), center = Offset(wx, wheelY))
+                    }
+
+                    // 4. Пропорциональные люди на обочине
+                    data class PersonSpec(val x: Float, val scale: Float, val coatColor: Color)
+                    val people = listOf(
+                        PersonSpec(px(445f), 1.0f, Color(0xFF334155)),
+                        PersonSpec(px(535f), 0.90f, Color(0xFF475569))
+                    )
+
+                    people.forEach { p ->
+                        val ph = px(124f) * p.scale
+                        val footY = groundY + px(4f)
+                        val headCenterY = footY - ph + px(13f) * p.scale
+                        val shoulderY = headCenterY + px(18f) * p.scale
+                        val hipY = footY - ph * 0.44f
+
+                        drawOval(
+                            color = Color.Black.copy(alpha = 0.55f),
+                            topLeft = Offset(p.x - px(18f) * p.scale, footY - px(4f)),
+                            size = Size(px(36f) * p.scale, px(10f))
+                        )
+
+                        drawLine(
+                            color = Color(0xFF1E293B),
+                            start = Offset(p.x - px(6f) * p.scale, hipY),
+                            end = Offset(p.x - px(9f) * p.scale, footY),
+                            strokeWidth = px(7.5f) * p.scale,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = Color(0xFF1E293B),
+                            start = Offset(p.x + px(6f) * p.scale, hipY),
+                            end = Offset(p.x + px(9f) * p.scale, footY),
+                            strokeWidth = px(7.5f) * p.scale,
+                            cap = StrokeCap.Round
+                        )
+
+                        val torsoPath = Path().apply {
+                            moveTo(p.x - px(14f) * p.scale, shoulderY)
+                            lineTo(p.x + px(14f) * p.scale, shoulderY)
+                            lineTo(p.x + px(11f) * p.scale, hipY)
+                            lineTo(p.x - px(11f) * p.scale, hipY)
+                            close()
+                        }
+                        drawPath(torsoPath, color = p.coatColor)
+
+                        drawLine(
+                            color = p.coatColor,
+                            start = Offset(p.x - px(14f) * p.scale, shoulderY + px(2f)),
+                            end = Offset(p.x - px(18f) * p.scale, hipY + px(4f)),
+                            strokeWidth = px(5.5f) * p.scale,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = p.coatColor,
+                            start = Offset(p.x + px(14f) * p.scale, shoulderY + px(2f)),
+                            end = Offset(p.x + px(18f) * p.scale, hipY + px(4f)),
+                            strokeWidth = px(5.5f) * p.scale,
+                            cap = StrokeCap.Round
+                        )
+
+                        drawCircle(
+                            color = Color(0xFFE2E8F0),
+                            radius = px(11.5f) * p.scale,
+                            center = Offset(p.x, headCenterY)
+                        )
+                    }
+
+                    // 5. Световые эффекты: лазерный сканер при первом запуске или моргание фарами
+                    if (isFirstScanMode) {
+                        val scanTargetY = (groundY - px(144f)) + (px(144f) * laserPhase)
+                        val scanEndX = px(580f)
+
+                        val beamPath = Path().apply {
+                            moveTo(headlightPos.x, headlightPos.y)
+                            lineTo(scanEndX, scanTargetY - px(26f))
+                            lineTo(scanEndX, scanTargetY + px(26f))
+                            close()
+                        }
+                        drawPath(
+                            path = beamPath,
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color(0xFF10B981).copy(alpha = 0.62f),
+                                    Color(0xFF38BDF8).copy(alpha = 0.14f)
+                                ),
+                                startX = headlightPos.x,
+                                endX = scanEndX
+                            )
+                        )
+                        drawLine(
+                            color = Color(0xFF34D399),
+                            start = headlightPos,
+                            end = Offset(scanEndX, scanTargetY),
+                            strokeWidth = px(3f)
+                        )
+                    } else if (headlightsOn) {
+                        val lightEndX = px(605f)
+                        val lightBeam = Path().apply {
+                            moveTo(headlightPos.x, headlightPos.y - px(4f))
+                            lineTo(lightEndX, groundY - px(155f))
+                            lineTo(lightEndX, groundY + px(6f))
+                            lineTo(headlightPos.x, headlightPos.y + px(6f))
+                            close()
+                        }
+                        drawPath(
+                            path = lightBeam,
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color(0xFFFEF9C3).copy(alpha = 0.80f),
+                                    Color(0xFFFDE047).copy(alpha = 0.06f)
+                                ),
+                                startX = headlightPos.x,
+                                endX = lightEndX
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -563,7 +615,7 @@ private fun StartupCarSceneScreen(
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 LinearProgressIndicator(
                     progress = { progress },
@@ -585,8 +637,7 @@ private fun StartupCarSceneScreen(
                 text = "Smart Drive Suite готов к поездке",
                 color = Color(0xFF94A3B8),
                 fontSize = 13.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(bottom = 8.dp)
+                textAlign = TextAlign.Center
             )
         }
     }
@@ -1297,52 +1348,60 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = draftWakeWord,
-                onValueChange = { draftWakeWord = it },
-                textStyle = TextStyle(color = palette.textPrimary, fontSize = 14.sp),
-                label = { Text("Имя ассистента (на что отзываться)", color = palette.textSecondary, fontSize = 12.sp) },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = palette.textPrimary,
-                    unfocusedTextColor = palette.textPrimary,
-                    focusedContainerColor = palette.bgPrimary,
-                    unfocusedContainerColor = palette.bgPrimary,
-                    cursorColor = palette.accent,
-                    focusedBorderColor = palette.accent,
-                    unfocusedBorderColor = palette.cardBorder
-                )
+        // Аккуратная подпись над полем и компактная кнопка утверждения сбоку
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Имя ассистента (на что отзываться):",
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
             )
-
-            val isDirty = draftWakeWord.trim().lowercase() != SettingsStore.wakeWord.trim().lowercase()
-            Surface(
-                modifier = Modifier
-                    .height(54.dp)
-                    .width(54.dp)
-                    .clickable {
-                        val cleaned = draftWakeWord.trim().lowercase().ifEmpty { "марчик" }
-                        draftWakeWord = cleaned
-                        SettingsStore.wakeWord = cleaned
-                        SettingsStore.save(context)
-                        Toast.makeText(context, "Имя запомнено: $cleaned", Toast.LENGTH_SHORT).show()
-                    },
-                shape = RoundedCornerShape(12.dp),
-                color = if (isDirty) palette.accentSecondary else palette.accent
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Default.Check,
-                        contentDescription = "Утвердить имя",
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
+                OutlinedTextField(
+                    value = draftWakeWord,
+                    onValueChange = { draftWakeWord = it },
+                    textStyle = TextStyle(color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                    placeholder = { Text("Например: марчик", color = palette.textSecondary, fontSize = 14.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = palette.textPrimary,
+                        unfocusedTextColor = palette.textPrimary,
+                        focusedContainerColor = palette.bgPrimary,
+                        unfocusedContainerColor = palette.bgPrimary,
+                        cursorColor = palette.accent,
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.cardBorder
                     )
+                )
+
+                val isDirty = draftWakeWord.trim().lowercase() != SettingsStore.wakeWord.trim().lowercase()
+                Surface(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clickable {
+                            val cleaned = draftWakeWord.trim().lowercase().ifEmpty { "марчик" }
+                            draftWakeWord = cleaned
+                            SettingsStore.wakeWord = cleaned
+                            SettingsStore.save(context)
+                            Toast.makeText(context, "Имя запомнено: $cleaned", Toast.LENGTH_SHORT).show()
+                        },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isDirty) palette.accentSecondary else palette.accent
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.Check,
+                            contentDescription = "Утвердить имя",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
