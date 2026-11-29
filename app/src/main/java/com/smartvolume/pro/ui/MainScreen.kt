@@ -53,6 +53,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.smartvolume.pro.data.*
+import com.smartvolume.pro.data.AppStrings.tr
 import com.smartvolume.pro.service.HotspotAccessibilityService
 import kotlinx.coroutines.delay
 import kotlin.math.min
@@ -184,11 +185,6 @@ fun MainScreen() {
     }
 }
 
-/**
- * Единая пропорциональная 16:9 сцена для вертикальных и горизонтальных экранов.
- * Все элементы рисуются в виртуальной сетке 640x360, поэтому колёса, кузов, фары и люди
- * никогда не сплющиваются и не раздуваются при смене ориентации.
- */
 @Composable
 private fun StartupCarSceneScreen(
     isFirstScanMode: Boolean,
@@ -198,14 +194,15 @@ private fun StartupCarSceneScreen(
     val config = LocalConfiguration.current
     val isLandscape = config.screenWidthDp > config.screenHeightDp
 
-    var scanStepText by remember { mutableStateOf("Инициализация сенсоров...") }
+    var scanStepText by remember { mutableStateOf(tr("Инициализация сенсоров...", "Initializing sensors...")) }
     var progress by remember { mutableFloatStateOf(0f) }
     var headlightsOn by remember { mutableStateOf(false) }
 
-    val assistantName = remember {
+    val defaultName = tr("Марчик", "Marchik")
+    val assistantName = remember(SettingsStore.wakeWord, SettingsStore.appLanguage) {
         SettingsStore.wakeWord.trim()
             .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-            .ifBlank { "Марчик" }
+            .ifBlank { defaultName }
     }
 
     val infiniteTransition = rememberInfiniteTransition(label = "laserScan")
@@ -226,16 +223,25 @@ private fun StartupCarSceneScreen(
             val isHu = HardwareInfo.isHeadUnit()
             val summary = HardwareInfo.getPlatformSummary(context)
 
-            scanStepText = "Сканирование платформы: ${if (isHu) "Автомагнитола (ГУ)" else "Смартфон / Планшет"}"
+            scanStepText = tr(
+                "Сканирование платформы: ${if (isHu) "Автомагнитола (ГУ)" else "Смартфон / Планшет"}",
+                "Scanning platform: ${if (isHu) "Car Head Unit" else "Smartphone / Tablet"}"
+            )
             progress = 0.35f
             delay(1100L)
 
             val audioType = if (isHu) "Гибрид MCU (FYT/DUDU) + Android" else "Android AudioManager + BT"
-            scanStepText = "Определение аудиошины: $audioType (шагов: $maxVol)"
+            scanStepText = tr(
+                "Определение аудиошины: $audioType (шагов: $maxVol)",
+                "Detecting audio bus: $audioType (steps: $maxVol)"
+            )
             progress = 0.72f
             delay(1100L)
 
-            scanStepText = "Калибровка GPS / CAN и голосового модуля завершена!"
+            scanStepText = tr(
+                "Калибровка GPS / CAN и голосового модуля завершена!",
+                "GPS / CAN and voice module calibration complete!"
+            )
             progress = 1.0f
             delay(900L)
 
@@ -259,9 +265,9 @@ private fun StartupCarSceneScreen(
     }
 
     val headerText = if (isFirstScanMode) {
-        "Захват мира будет скоро, но не сегодня..."
+        tr("Захват мира будет скоро, но не сегодня...", "World domination is coming soon, just not today...")
     } else {
-        "Привет, меня зовут $assistantName..."
+        tr("Привет, меня зовут $assistantName...", "Hi, my name is $assistantName...")
     }
 
     Column(
@@ -289,7 +295,6 @@ private fun StartupCarSceneScreen(
             textAlign = TextAlign.Center
         )
 
-        // Центрированный блок сцены строго с соотношением сторон 16:9
         Box(
             modifier = Modifier
                 .weight(1f, fill = false)
@@ -314,7 +319,6 @@ private fun StartupCarSceneScreen(
                     .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(22.dp))
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    // Виртуальная система координат 640 x 360
                     val u = min(size.width / 640f, size.height / 360f)
                     fun px(v: Float) = v * u
 
@@ -323,7 +327,6 @@ private fun StartupCarSceneScreen(
                     val horizonY = px(198f)
                     val groundY = px(304f)
 
-                    // 1. Ночное градиентное небо
                     drawRect(
                         brush = Brush.verticalGradient(
                             colors = listOf(Color(0xFF030712), Color(0xFF0F172A), Color(0xFF1E293B)),
@@ -333,7 +336,6 @@ private fun StartupCarSceneScreen(
                         size = Size(w, horizonY)
                     )
 
-                    // Звёзды
                     val stars = listOf(
                         Offset(px(85f), px(46f)),
                         Offset(px(178f), px(74f)),
@@ -346,7 +348,6 @@ private fun StartupCarSceneScreen(
                         drawCircle(Color.White.copy(alpha = 0.6f), radius = px(2.0f), center = st)
                     }
 
-                    // Городской горизонт с окнами
                     val buildings = listOf(
                         Triple(px(26f), px(64f), px(82f)),
                         Triple(px(102f), px(54f), px(118f)),
@@ -363,7 +364,6 @@ private fun StartupCarSceneScreen(
                         )
                     }
 
-                    // 2. Дорожное полотно
                     drawRect(
                         brush = Brush.verticalGradient(
                             colors = listOf(Color(0xFF111827), Color(0xFF1E293B), Color(0xFF090D16)),
@@ -375,7 +375,6 @@ private fun StartupCarSceneScreen(
                     )
                     drawLine(Color(0xFF334155), Offset(0f, horizonY), Offset(w, horizonY), strokeWidth = px(2f))
 
-                    // Дорожная разметка
                     for (i in 0..4) {
                         val dashX = px(44f + i * 128f)
                         drawLine(
@@ -387,23 +386,20 @@ private fun StartupCarSceneScreen(
                         )
                     }
 
-                    // 3. Детализированный современный автомобиль (пропорциональный кроссовер / фастбэк)
                     val carLeft = px(44f)
                     val carRight = px(316f)
-                    val carW = carRight - carLeft // 272u
+                    val carW = carRight - carLeft
                     val wheelR = px(25f)
                     val wheelY = groundY - wheelR + px(3f)
                     val rearWheelX = carLeft + px(58f)
                     val frontWheelX = carLeft + px(214f)
 
-                    // Тень под автомобилем
                     drawOval(
                         color = Color.Black.copy(alpha = 0.72f),
                         topLeft = Offset(carLeft - px(10f), groundY - px(5f)),
                         size = Size(carW + px(20f), px(15f))
                     )
 
-                    // Силуэт кузова (высота кузова ~96u при длине 272u — естественные пропорции)
                     val bodyPath = Path().apply {
                         moveTo(carLeft + px(10f), wheelY - px(2f))
                         lineTo(carLeft, wheelY - px(28f))
@@ -435,7 +431,6 @@ private fun StartupCarSceneScreen(
                         style = Stroke(width = px(2f), join = StrokeJoin.Round)
                     )
 
-                    // Остекление салона
                     val glassPath = Path().apply {
                         moveTo(carLeft + px(34f), wheelY - px(52f))
                         cubicTo(
@@ -451,7 +446,6 @@ private fun StartupCarSceneScreen(
                             colors = listOf(Color(0xFF090D16), Color(0xFF1E293B))
                         )
                     )
-                    // Центральная стойка окна и линия двери
                     drawLine(
                         color = Color(0xFF0F172A),
                         start = Offset(carLeft + px(98f), wheelY - px(86f)),
@@ -465,7 +459,6 @@ private fun StartupCarSceneScreen(
                         strokeWidth = px(2f)
                     )
 
-                    // Задний LED-фонарь
                     drawRoundRect(
                         color = Color(0xFFEF4444),
                         topLeft = Offset(carLeft + px(2f), wheelY - px(44f)),
@@ -473,7 +466,6 @@ private fun StartupCarSceneScreen(
                         cornerRadius = CornerRadius(px(3f), px(3f))
                     )
 
-                    // Передняя LED-фара
                     val headlightPos = Offset(carRight - px(10f), wheelY - px(28f))
                     drawRoundRect(
                         color = if (headlightsOn && !isFirstScanMode) Color(0xFFFEF9C3) else Color(0xFF38BDF8),
@@ -482,7 +474,6 @@ private fun StartupCarSceneScreen(
                         cornerRadius = CornerRadius(px(4f), px(4f))
                     )
 
-                    // Колёса и литые диски
                     listOf(rearWheelX, frontWheelX).forEach { wx ->
                         drawCircle(Color(0xFF030712), radius = wheelR + px(3f), center = Offset(wx, wheelY))
                         drawCircle(Color(0xFF1E293B), radius = wheelR * 0.64f, center = Offset(wx, wheelY))
@@ -492,7 +483,6 @@ private fun StartupCarSceneScreen(
                         drawCircle(Color(0xFF38BDF8), radius = px(3.5f), center = Offset(wx, wheelY))
                     }
 
-                    // 4. Пропорциональные люди на обочине
                     data class PersonSpec(val x: Float, val scale: Float, val coatColor: Color)
                     val people = listOf(
                         PersonSpec(px(445f), 1.0f, Color(0xFF334155)),
@@ -558,7 +548,6 @@ private fun StartupCarSceneScreen(
                         )
                     }
 
-                    // 5. Световые эффекты: лазерный сканер при первом запуске или моргание фарами
                     if (isFirstScanMode) {
                         val scanTargetY = (groundY - px(144f)) + (px(144f) * laserPhase)
                         val scanEndX = px(580f)
@@ -634,7 +623,7 @@ private fun StartupCarSceneScreen(
             }
         } else {
             Text(
-                text = "Smart Drive Suite готов к поездке",
+                text = tr("Smart Drive Suite готов к поездке", "Smart Drive Suite is ready to drive"),
                 color = Color(0xFF94A3B8),
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center
@@ -694,12 +683,12 @@ private fun TopHeaderBar(
             ) {
                 Icon(
                     Icons.Default.Terminal,
-                    contentDescription = "Лог",
+                    contentDescription = tr("Лог", "Log"),
                     tint = if (hasErr) Color(0xFFEF4444) else palette.textSecondary,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Лог", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                Text(tr("Лог", "Log"), color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
 
@@ -714,7 +703,7 @@ private fun TopHeaderBar(
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     Icons.Default.Settings,
-                    contentDescription = "Настройки",
+                    contentDescription = tr("Настройки", "Settings"),
                     tint = palette.textPrimary,
                     modifier = Modifier.size(20.dp)
                 )
@@ -730,14 +719,8 @@ private fun SpeedometerCard(
     onOpenPro: () -> Unit
 ) {
     val speed = SettingsStore.currentSpeedKmh.roundToInt()
-    val source = SettingsStore.activeSpeedSource
-    val sats = SettingsStore.connectedSatellites
-
-    val sourceLabel = when (source) {
-        "GPS" -> if (sats > 0) "GPS · $sats сп." else "GPS"
-        else -> source
-    }
-    val sourceColor = when (source) {
+    val sourceLabel = AppStrings.speedSourceLabel(SettingsStore.activeSpeedSource, SettingsStore.connectedSatellites)
+    val sourceColor = when (SettingsStore.activeSpeedSource) {
         "GPS" -> Color(0xFF10B981)
         "CAN" -> Color(0xFF38BDF8)
         else -> Color(0xFFF59E0B)
@@ -802,7 +785,7 @@ private fun SpeedometerCard(
                 lineHeight = 84.sp
             )
             Text(
-                text = "км/ч",
+                text = tr("км/ч", "km/h"),
                 color = palette.textSecondary,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Medium
@@ -832,8 +815,12 @@ private fun ControlAndSuiteCard(palette: SmartPalette, modifier: Modifier) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text("Автогромкость", color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Text("Пресет: ${SettingsStore.activePreset}", color = palette.textSecondary, fontSize = 12.sp)
+                Text(tr("Автогромкость", "Auto Volume"), color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    tr("Пресет: ${AppStrings.presetTitle(SettingsStore.activePreset)}", "Preset: ${AppStrings.presetTitle(SettingsStore.activePreset)}"),
+                    color = palette.textSecondary,
+                    fontSize = 12.sp
+                )
             }
             Switch(
                 checked = SettingsStore.isEnabled,
@@ -849,13 +836,13 @@ private fun ControlAndSuiteCard(palette: SmartPalette, modifier: Modifier) {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = if (SettingsStore.isEnabled) "+$boost" else "ВЫКЛ",
+                text = if (SettingsStore.isEnabled) "+$boost" else tr("ВЫКЛ", "OFF"),
                 color = if (boost > 0 && SettingsStore.isEnabled) palette.accentSecondary else palette.textPrimary,
                 fontSize = 46.sp,
                 fontWeight = FontWeight.ExtraBold
             )
             Text(
-                text = "База: $base  |  Итого: $total",
+                text = tr("База: $base  |  Итого: $total", "Base: $base  |  Total: $total"),
                 color = palette.textSecondary,
                 fontSize = 13.sp
             )
@@ -864,7 +851,7 @@ private fun ControlAndSuiteCard(palette: SmartPalette, modifier: Modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QuickModuleToggle(
-                    title = "Пилюля",
+                    title = tr("Пилюля", "Pill"),
                     active = SettingsStore.overlayEnabled,
                     palette = palette,
                     modifier = Modifier.weight(1f)
@@ -877,7 +864,8 @@ private fun ControlAndSuiteCard(palette: SmartPalette, modifier: Modifier) {
                     }
                 }
 
-                val voiceTitle = SettingsStore.wakeWord.replaceFirstChar { it.uppercase() }.ifBlank { "Марчик" }
+                val defaultVoiceTitle = tr("Марчик", "Marchik")
+                val voiceTitle = SettingsStore.wakeWord.replaceFirstChar { it.uppercase() }.ifBlank { defaultVoiceTitle }
                 QuickModuleToggle(
                     title = voiceTitle,
                     active = SettingsStore.voiceAssistantEnabled,
@@ -892,20 +880,21 @@ private fun ControlAndSuiteCard(palette: SmartPalette, modifier: Modifier) {
             Button(
                 onClick = {
                     if (SettingsStore.isCarConnected || HardwareInfo.isHeadUnit()) {
-                        Toast.makeText(context, "Вы уже нашли своё авто!", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, tr("Вы уже нашли своё авто!", "You already found your car!"), Toast.LENGTH_LONG).show()
                     } else {
                         val lat = SettingsStore.parkedLat
                         val lon = SettingsStore.parkedLon
                         if (lat != null && lon != null) {
-                            val geoUri = Uri.parse("geo:$lat,$lon?q=$lat,$lon(Мой автомобиль)")
+                            val label = tr("Мой автомобиль", "My Car")
+                            val geoUri = Uri.parse("geo:$lat,$lon?q=$lat,$lon($label)")
                             val mapIntent = Intent(Intent.ACTION_VIEW, geoUri)
                             try {
                                 context.startActivity(mapIntent)
                             } catch (_: Exception) {
-                                Toast.makeText(context, "Навигатор не найден ($lat, $lon)", Toast.LENGTH_LONG).show()
+                                Toast.makeText(context, tr("Навигатор не найден ($lat, $lon)", "Navigator not found ($lat, $lon)"), Toast.LENGTH_LONG).show()
                             }
                         } else {
-                            Toast.makeText(context, "Координаты парковки ещё не записаны", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, tr("Координаты парковки ещё не записаны", "Parking coordinates not saved yet"), Toast.LENGTH_SHORT).show()
                         }
                     }
                 },
@@ -915,7 +904,7 @@ private fun ControlAndSuiteCard(palette: SmartPalette, modifier: Modifier) {
             ) {
                 Icon(Icons.Default.DirectionsCar, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Найти автомобиль", fontWeight = FontWeight.SemiBold)
+                Text(tr("Найти автомобиль", "Find My Car"), fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -929,6 +918,7 @@ private fun QuickModuleToggle(
     modifier: Modifier,
     onClick: () -> Unit
 ) {
+    val stateLabel = if (active) tr("ВКЛ", "ON") else tr("ВЫКЛ", "OFF")
     Surface(
         modifier = modifier.clickable { onClick() },
         shape = RoundedCornerShape(12.dp),
@@ -936,7 +926,7 @@ private fun QuickModuleToggle(
         border = androidx.compose.foundation.BorderStroke(1.dp, if (active) palette.accentSecondary else palette.cardBorder)
     ) {
         Text(
-            text = if (active) "$title: ВКЛ" else "$title: ВЫКЛ",
+            text = "$title: $stateLabel",
             color = if (active) palette.accentSecondary else palette.textSecondary,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
@@ -955,7 +945,13 @@ private fun SettingsDialog(
     onDismiss: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(initialTab) }
-    val tabs = listOf("Кривая", "Пилюля/Голос", "Смартфон", "Экран/Темы", "Pro и ID")
+    val tabs = listOf(
+        tr("Кривая", "Curve"),
+        tr("Пилюля/Голос", "Pill/Voice"),
+        tr("Смартфон", "Phone"),
+        tr("Экран/Язык", "Screen/Lang"),
+        tr("Pro и ID", "Pro & ID")
+    )
     val context = LocalContext.current
 
     Dialog(onDismissRequest = onDismiss) {
@@ -972,9 +968,9 @@ private fun SettingsDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Настройки", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(tr("Настройки", "Settings"), color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = palette.textPrimary)
+                    Icon(Icons.Default.Close, contentDescription = tr("Закрыть", "Close"), tint = palette.textPrimary)
                 }
             }
 
@@ -1045,7 +1041,7 @@ private fun CurveSettingsTab(palette: SmartPalette, context: Context) {
                 border = androidx.compose.foundation.BorderStroke(1.dp, if (active) palette.accent else palette.cardBorder)
             ) {
                 Text(
-                    preset,
+                    AppStrings.presetTitle(preset),
                     color = if (active) Color.White else palette.textPrimary,
                     textAlign = TextAlign.Center,
                     fontSize = 13.sp,
@@ -1106,7 +1102,7 @@ private fun CurveSettingsTab(palette: SmartPalette, context: Context) {
             }
         }
         Text(
-            text = if (isCustomMode) "Тяните точки" else "Фиксированный профиль",
+            text = if (isCustomMode) tr("Тяните точки", "Drag points") else tr("Фиксированный профиль", "Fixed profile"),
             color = if (isCustomMode) palette.accentSecondary else palette.textSecondary,
             fontSize = 11.sp,
             modifier = Modifier.align(Alignment.TopEnd)
@@ -1127,7 +1123,11 @@ private fun CurveSettingsTab(palette: SmartPalette, context: Context) {
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("Плавность реакции: ${SettingsStore.smoothingSeconds} сек.", color = palette.textPrimary, fontSize = 14.sp)
+        Text(
+            tr("Плавность реакции: ${SettingsStore.smoothingSeconds} сек.", "Response smoothing: ${SettingsStore.smoothingSeconds} sec."),
+            color = palette.textPrimary,
+            fontSize = 14.sp
+        )
         Slider(
             value = SettingsStore.smoothingSeconds.toFloat(),
             onValueChange = { SettingsStore.smoothingSeconds = it.roundToInt(); SettingsStore.save(context) },
@@ -1136,7 +1136,7 @@ private fun CurveSettingsTab(palette: SmartPalette, context: Context) {
         )
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text(
-                text = "Безопасный старт ГУ (до ${SettingsStore.safeStartVolume})",
+                text = tr("Безопасный старт ГУ (до ${SettingsStore.safeStartVolume})", "Safe head-unit start (max ${SettingsStore.safeStartVolume})"),
                 color = palette.textPrimary,
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -1145,7 +1145,7 @@ private fun CurveSettingsTab(palette: SmartPalette, context: Context) {
         }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text(
-                text = "Умный светофор (тише на 0 км/ч)",
+                text = tr("Умный светофор (тише на 0 км/ч)", "Smart traffic light (quieter at 0 km/h)"),
                 color = palette.textPrimary,
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -1174,14 +1174,14 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("Плавающая панель (Пилюля)", color = palette.textPrimary, fontWeight = FontWeight.Bold)
+        Text(tr("Плавающая панель (Пилюля)", "Floating Panel (Pill)"), color = palette.textPrimary, fontWeight = FontWeight.Bold)
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Показывать поверх всех окон",
+                text = tr("Показывать поверх всех окон", "Display over other apps"),
                 color = palette.textPrimary,
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -1213,7 +1213,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
                     border = androidx.compose.foundation.BorderStroke(1.dp, if (active) palette.accent else palette.cardBorder)
                 ) {
                     Text(
-                        text = orient.title,
+                        text = AppStrings.orientationTitle(orient),
                         color = if (active) Color.White else palette.textPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1225,7 +1225,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
         }
 
         Text(
-            text = "Размер пилюли: ${(SettingsStore.overlayScale * 100).roundToInt()}%",
+            text = tr("Размер пилюли: ${(SettingsStore.overlayScale * 100).roundToInt()}%", "Pill size: ${(SettingsStore.overlayScale * 100).roundToInt()}%"),
             color = palette.textPrimary,
             fontSize = 13.sp
         )
@@ -1239,7 +1239,10 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
         )
 
         Text(
-            text = "Быстрое положение на экране (отжимается при ручном переносе):",
+            text = tr(
+                "Быстрое положение на экране (отжимается при ручном переносе):",
+                "Quick screen position (resets when dragged manually):"
+            ),
             color = palette.textPrimary,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold
@@ -1276,7 +1279,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
                         border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) palette.accent else palette.cardBorder)
                     ) {
                         Text(
-                            text = anchor.title,
+                            text = AppStrings.anchorTitle(anchor),
                             color = if (selected) Color.White else palette.textPrimary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -1292,7 +1295,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Управление свайпами (влево / вправо)",
+                text = tr("Управление свайпами (влево / вправо)", "Swipe gestures (left / right)"),
                 color = palette.textPrimary,
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -1308,14 +1311,14 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
 
         HorizontalDivider(color = palette.cardBorder)
 
-        Text("Офлайн-голосовой ассистент", color = palette.textPrimary, fontWeight = FontWeight.Bold)
+        Text(tr("Офлайн-голосовой ассистент", "Offline Voice Assistant"), color = palette.textPrimary, fontWeight = FontWeight.Bold)
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Голосовое управление без интернета",
+                text = tr("Голосовое управление без интернета", "Offline voice control"),
                 color = palette.textPrimary,
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -1334,7 +1337,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Требовать имя перед командой",
+                text = tr("Требовать имя перед командой", "Require wake word before command"),
                 color = palette.textPrimary,
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -1348,10 +1351,9 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             )
         }
 
-        // Аккуратная подпись над полем и компактная кнопка утверждения сбоку
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "Имя ассистента (на что отзываться):",
+                text = tr("Имя ассистента (на русском или English):", "Assistant wake word (English or Russian):"),
                 color = palette.textSecondary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium
@@ -1365,7 +1367,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
                     value = draftWakeWord,
                     onValueChange = { draftWakeWord = it },
                     textStyle = TextStyle(color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                    placeholder = { Text("Например: марчик", color = palette.textSecondary, fontSize = 14.sp) },
+                    placeholder = { Text(tr("Например: марчик / cruz", "e.g. marchik / cruz"), color = palette.textSecondary, fontSize = 14.sp) },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp),
@@ -1389,7 +1391,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
                             draftWakeWord = cleaned
                             SettingsStore.wakeWord = cleaned
                             SettingsStore.save(context)
-                            Toast.makeText(context, "Имя запомнено: $cleaned", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, tr("Имя запомнено: $cleaned", "Wake word saved: $cleaned"), Toast.LENGTH_SHORT).show()
                         },
                     shape = RoundedCornerShape(12.dp),
                     color = if (isDirty) palette.accentSecondary else palette.accent
@@ -1397,7 +1399,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             Icons.Default.Check,
-                            contentDescription = "Утвердить имя",
+                            contentDescription = tr("Утвердить имя", "Confirm wake word"),
                             tint = Color.White,
                             modifier = Modifier.size(20.dp)
                         )
@@ -1408,7 +1410,10 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
 
         val wName = SettingsStore.wakeWord.ifBlank { "марчик" }
         Text(
-            text = "Статус: ${SettingsStore.voiceEngineStatus}\nКоманды: «$wName громче», «тише», «мут», «дальше», «назад», «пауза», «играй».\nУслышано: ${SettingsStore.lastVoiceHeard}",
+            text = tr(
+                "Статус: ${SettingsStore.voiceEngineStatus}\nКоманды (RU/EN): «$wName громче / louder», «тише / quieter», «мут / mute», «дальше / next», «назад / back», «пауза / pause», «играй / play».\nУслышано: ${SettingsStore.lastVoiceHeard}",
+                "Status: ${SettingsStore.voiceEngineStatus}\nCommands (EN/RU): «$wName louder / громче», «quieter / тише», «mute», «next», «back», «pause», «play».\nHeard: ${SettingsStore.lastVoiceHeard}"
+            ),
             color = palette.textSecondary,
             fontSize = 12.sp
         )
@@ -1464,11 +1469,11 @@ private fun PhoneDriverSettingsTab(palette: SmartPalette, context: Context) {
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("Авто-раздача интернета (без Root)", color = palette.textPrimary, fontWeight = FontWeight.Bold)
+        Text(tr("Авто-раздача интернета (без Root)", "Auto Wi-Fi Hotspot (No Root)"), color = palette.textPrimary, fontWeight = FontWeight.Bold)
 
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "Включать при Bluetooth авто",
+                text = tr("Включать при Bluetooth авто", "Enable on Car Bluetooth"),
                 color = palette.textPrimary,
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -1484,7 +1489,7 @@ private fun PhoneDriverSettingsTab(palette: SmartPalette, context: Context) {
 
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "Включать при скорости больше 20 км/ч",
+                text = tr("Включать при скорости больше 20 км/ч", "Enable when speed > 20 km/h"),
                 color = palette.textPrimary,
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -1508,7 +1513,7 @@ private fun PhoneDriverSettingsTab(palette: SmartPalette, context: Context) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = if (hasAccessibility) "Служба авто-нажатия активна" else "Для авто-включения точки доступа:",
+                    text = if (hasAccessibility) tr("Служба авто-нажатия активна", "Auto-tap service active") else tr("Для авто-включения точки доступа:", "For automatic hotspot toggle:"),
                     color = palette.textPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
@@ -1519,24 +1524,24 @@ private fun PhoneDriverSettingsTab(palette: SmartPalette, context: Context) {
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
                 ) {
-                    Text("1. Включить в Доступности", fontWeight = FontWeight.Bold)
+                    Text(tr("1. Включить в Доступности", "1. Enable in Accessibility"), fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(
                     onClick = { openHotspotSettingsDirect(context) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("2. Проверить экран Модема", fontSize = 12.sp)
+                    Text(tr("2. Проверить экран Модема", "2. Check Hotspot Screen"), fontSize = 12.sp)
                 }
             }
         }
 
         HorizontalDivider(color = palette.cardBorder)
 
-        Text("Маршрутизация звука (Музыка / Гарнитура)", color = palette.textPrimary, fontWeight = FontWeight.Bold)
+        Text(tr("Маршрутизация звука (Музыка / Гарнитура)", "Audio Routing (Music / Headset)"), color = palette.textPrimary, fontWeight = FontWeight.Bold)
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "Звонки в гарнитуру, музыка в авто",
+                text = tr("Звонки в гарнитуру, музыка в авто", "Calls to headset, music to car"),
                 color = palette.textPrimary,
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -1553,8 +1558,11 @@ private fun PhoneDriverSettingsTab(palette: SmartPalette, context: Context) {
         HorizontalDivider(color = palette.cardBorder)
 
         val parkedInfo = if (SettingsStore.parkedLat != null)
-            "Последняя точка: ${SettingsStore.parkedTime} (${String.format("%.4f", SettingsStore.parkedLat)}, ${String.format("%.4f", SettingsStore.parkedLon)})"
-        else "Парковка ещё не фиксировалась (запишется при отключении BT)"
+            tr(
+                "Последняя точка: ${SettingsStore.parkedTime} (${String.format("%.4f", SettingsStore.parkedLat)}, ${String.format("%.4f", SettingsStore.parkedLon)})",
+                "Last spot: ${SettingsStore.parkedTime} (${String.format("%.4f", SettingsStore.parkedLat)}, ${String.format("%.4f", SettingsStore.parkedLon)})"
+            )
+        else tr("Парковка ещё не фиксировалась (запишется при отключении BT)", "Parking spot not recorded yet (saves on BT disconnect)")
         Text(parkedInfo, color = palette.textSecondary, fontSize = 12.sp)
     }
 }
@@ -1569,7 +1577,39 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("Источник скорости", color = palette.textPrimary, fontWeight = FontWeight.Bold)
+        Text(tr("Язык интерфейса / Language", "Language / Язык интерфейса"), color = palette.textPrimary, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            AppLanguage.entries.forEach { lang ->
+                val active = SettingsStore.appLanguage == lang
+                val shortTitle = when (lang) {
+                    AppLanguage.AUTO -> tr("Авто", "Auto")
+                    AppLanguage.RU -> "Русский"
+                    AppLanguage.EN -> "English"
+                }
+                Surface(
+                    modifier = Modifier.weight(1f).clickable {
+                        SettingsStore.appLanguage = lang
+                        SettingsStore.save(context)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (active) palette.accent else palette.bgPrimary,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, if (active) palette.accent else palette.cardBorder)
+                ) {
+                    Text(
+                        text = shortTitle,
+                        color = if (active) Color.White else palette.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = palette.cardBorder)
+
+        Text(tr("Источник скорости", "Speed Source"), color = palette.textPrimary, fontWeight = FontWeight.Bold)
         SpeedSourceMode.entries.forEach { mode ->
             Row(
                 modifier = Modifier.fillMaxWidth().clickable { SettingsStore.speedSourceMode = mode; SettingsStore.save(context) },
@@ -1577,13 +1617,13 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
             ) {
                 RadioButton(selected = SettingsStore.speedSourceMode == mode, onClick = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(mode.title, color = palette.textPrimary, fontSize = 14.sp)
+                Text(AppStrings.speedModeTitle(mode), color = palette.textPrimary, fontSize = 14.sp)
             }
         }
 
         HorizontalDivider(color = palette.cardBorder)
 
-        Text("Тема оформления (День / Ночь)", color = palette.textPrimary, fontWeight = FontWeight.Bold)
+        Text(tr("Тема оформления (День / Ночь)", "Theme (Day / Night)"), color = palette.textPrimary, fontWeight = FontWeight.Bold)
         DayNightAutoMode.entries.forEach { mode ->
             Column {
                 Row(
@@ -1595,7 +1635,7 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
                 ) {
                     RadioButton(selected = SettingsStore.dayNightAutoMode == mode, onClick = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(mode.title, color = palette.textPrimary, fontSize = 14.sp)
+                    Text(AppStrings.dayNightTitle(mode), color = palette.textPrimary, fontSize = 14.sp)
                 }
 
                 if (mode == DayNightAutoMode.MANUAL && SettingsStore.dayNightAutoMode == DayNightAutoMode.MANUAL) {
@@ -1618,7 +1658,7 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
                             )
                         ) {
                             Text(
-                                text = "☀️ Дневная",
+                                text = tr("☀️ Дневная", "☀️ Day"),
                                 color = if (!SettingsStore.manualNightTheme) Color.White else palette.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1640,7 +1680,7 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
                             )
                         ) {
                             Text(
-                                text = "🌙 Ночная",
+                                text = tr("🌙 Ночная", "🌙 Night"),
                                 color = if (SettingsStore.manualNightTheme) Color.White else palette.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1655,7 +1695,7 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
 
         HorizontalDivider(color = palette.cardBorder)
 
-        Text("Ориентация и масштаб экрана", color = palette.textPrimary, fontWeight = FontWeight.Bold)
+        Text(tr("Ориентация и масштаб экрана", "Screen Orientation & Scale"), color = palette.textPrimary, fontWeight = FontWeight.Bold)
         ScreenOverrideMode.entries.forEach { mode ->
             Row(
                 modifier = Modifier.fillMaxWidth().clickable { SettingsStore.screenOverrideMode = mode; SettingsStore.save(context) },
@@ -1663,11 +1703,11 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
             ) {
                 RadioButton(selected = SettingsStore.screenOverrideMode == mode, onClick = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(mode.title, color = palette.textPrimary, fontSize = 14.sp)
+                Text(AppStrings.screenModeTitle(mode), color = palette.textPrimary, fontSize = 14.sp)
             }
         }
 
-        Text("Масштаб интерфейса: ${(SettingsStore.uiScale * 100).roundToInt()}%", color = palette.textPrimary, fontSize = 14.sp)
+        Text(tr("Масштаб интерфейса: ${(SettingsStore.uiScale * 100).roundToInt()}%", "UI Scale: ${(SettingsStore.uiScale * 100).roundToInt()}%"), color = palette.textPrimary, fontSize = 14.sp)
         Slider(
             value = SettingsStore.uiScale,
             onValueChange = { SettingsStore.uiScale = it; SettingsStore.save(context) },
@@ -1681,7 +1721,7 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Заставка при запуске",
+                text = tr("Заставка при запуске", "Startup splash animation"),
                 color = palette.textPrimary,
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
@@ -1715,7 +1755,7 @@ private fun ProLicenseTab(palette: SmartPalette, context: Context) {
             color = palette.accentSecondary.copy(alpha = 0.18f)
         ) {
             Text(
-                text = "PRO ТЕСТОВЫЙ РЕЖИМ АКТИВЕН",
+                text = tr("PRO ТЕСТОВЫЙ РЕЖИМ АКТИВЕН", "PRO BETA TEST MODE ACTIVE"),
                 color = palette.accentSecondary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp,
@@ -1724,7 +1764,7 @@ private fun ProLicenseTab(palette: SmartPalette, context: Context) {
         }
 
         Text(
-            text = "ID устройства:",
+            text = tr("ID устройства:", "Device ID:"),
             color = palette.textSecondary,
             fontSize = 13.sp,
             textAlign = TextAlign.Center
@@ -1752,18 +1792,18 @@ private fun ProLicenseTab(palette: SmartPalette, context: Context) {
             onClick = {
                 val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cb.setPrimaryClip(ClipData.newPlainText("Device ID", deviceId))
-                Toast.makeText(context, "ID скопирован: $deviceId", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, tr("ID скопирован: $deviceId", "ID copied: $deviceId"), Toast.LENGTH_SHORT).show()
             },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp)
         ) {
             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Скопировать ID устройства")
+            Text(tr("Скопировать ID устройства", "Copy Device ID"))
         }
 
         Text(
-            text = "${SettingsStore.detectedHardwareProfile}\nАудиошина: ${SettingsStore.detectedAudioBackend}",
+            text = "${SettingsStore.detectedHardwareProfile}\n${tr("Аудиошина", "Audio bus")}: ${SettingsStore.detectedAudioBackend}",
             color = palette.textSecondary,
             fontSize = 11.sp,
             textAlign = TextAlign.Center
@@ -1790,9 +1830,9 @@ private fun DiagnosticLogDialog(palette: SmartPalette, onDismiss: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Диагностический лог", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(tr("Диагностический лог", "Diagnostic Log"), color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = palette.textPrimary)
+                    Icon(Icons.Default.Close, contentDescription = tr("Закрыть", "Close"), tint = palette.textPrimary)
                 }
             }
 
@@ -1829,14 +1869,14 @@ private fun DiagnosticLogDialog(palette: SmartPalette, onDismiss: () -> Unit) {
                 onClick = {
                     val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cb.setPrimaryClip(ClipData.newPlainText("SmartDriveLog", AppLog.exportText(hwInfo)))
-                    Toast.makeText(context, "Отчёт скопирован в буфер", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, tr("Отчёт скопирован в буфер", "Log copied to clipboard"), Toast.LENGTH_SHORT).show()
                 },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Скопировать весь лог")
+                Text(tr("Скопировать весь лог", "Copy Full Log"))
             }
         }
     }
