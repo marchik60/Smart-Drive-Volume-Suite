@@ -28,13 +28,15 @@ jobs:
           rm -rf vosk-ru.zip vosk_tmp
           ls -la app/src/main/assets/model-ru/
 
-          - name: Download & Extract English Vosk Model
+      - name: Download & Extract English Vosk Model
         run: |
+          rm -rf app/src/main/assets/model-en
           mkdir -p app/src/main/assets/model-en
-          curl -L -o vosk-en.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
-          unzip -q vosk-en.zip
-          mv vosk-model-small-en-us-0.15/* app/src/main/assets/model-en/
-          rm -rf vosk-en.zip vosk-model-small-en-us-0.15
+          curl -fL -o vosk-en.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+          unzip -q vosk-en.zip -d vosk_tmp_en
+          cp -r vosk_tmp_en/vosk-model-small-en-us-0.15/* app/src/main/assets/model-en/
+          rm -rf vosk-en.zip vosk_tmp_en
+          ls -la app/src/main/assets/model-en/
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
@@ -44,8 +46,8 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
-      - name: Upload APK Artifact
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SmartDriveSuite-v0.3-OfflineRu
+          name: SmartDriveSuite-v0.3-OfflineRU
           path: app/build/outputs/apk/debug/app-debug.apk
