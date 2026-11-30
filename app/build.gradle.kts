@@ -7,12 +7,12 @@ android {
     namespace = "com.smartvolume.pro"
     compileSdk = 34
 
-    defaultConfig {
+   defaultConfig {
         applicationId = "com.smartvolume.pro"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.3-suite-beta"
+        versionCode = 5
+        versionName = "0.5 beta"
     }
 
     buildTypes {
