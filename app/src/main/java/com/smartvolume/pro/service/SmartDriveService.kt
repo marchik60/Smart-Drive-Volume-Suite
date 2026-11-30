@@ -48,6 +48,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
+import com.smartvolume.pro.data.AudioControlMethod
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.SettingsStore
@@ -92,6 +93,7 @@ class SmartDriveService : Service(), LocationListener {
     private var mcuReportedVolume: Int? = null
     private var lastMcuReportTime = 0L
     private var trackedVolume = 12
+    private var isStreamMusicFixedMax = false
 
     private var overlayView: View? = null
     private var overlayParams: WindowManager.LayoutParams? = null
@@ -113,6 +115,7 @@ class SmartDriveService : Service(), LocationListener {
     private var activeWakeWordInRecognizer = ""
     private var activeLangInRecognizer = false
     private var wakeWordArmedUntilMs = 0L
+    private var lastVoiceCommandTimeMs = 0L
 
     private val restoreDuckRunnable = Runnable {
         releaseVoiceDucking()
@@ -138,7 +141,10 @@ class SmartDriveService : Service(), LocationListener {
                 action.contains("vol", ignoreCase = true)
             ) {
                 if (extras != null) {
-                    val volKeys = listOf("volume", "vol", "cur_vol", "android.media.EXTRA_VOLUME_STREAM_VALUE", "value")
+                    val volKeys = listOf(
+                        "volume", "vol", "cur_vol", "current_volume",
+                        "android.media.EXTRA_VOLUME_STREAM_VALUE", "value", "arg1"
+                    )
                     for (vk in volKeys) {
                         if (extras.containsKey(vk)) {
                             val raw = extras.get(vk)
@@ -149,6 +155,11 @@ class SmartDriveService : Service(), LocationListener {
                                 else -> -1
                             }
                             if (parsedVol in 0..60) {
+                                // Игнорируем фейковый 25 от STREAM_MUSIC, если это не MCU-событие на FYT/DUDU
+                                val isSystemStreamAction = action == "android.media.VOLUME_CHANGED_ACTION"
+                                if (isSystemStreamAction && isStreamMusicFixedMax && parsedVol == audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)) {
+                                    continue
+                                }
                                 mcuReportedVolume = parsedVol
                                 lastMcuReportTime = System.currentTimeMillis()
                                 trackedVolume = parsedVol
@@ -282,6 +293,8 @@ class SmartDriveService : Service(), LocationListener {
         registerReceivers()
         startGpsUpdates()
 
+        detectAndLockAudioMethod(forceRedetect = SettingsStore.audioControlMethod == AudioControlMethod.AUTO)
+
         val sysVol = readRealCurrentVolume()
         trackedVolume = sysVol
         SettingsStore.baseVolume = sysVol
@@ -295,8 +308,45 @@ class SmartDriveService : Service(), LocationListener {
         if (SettingsStore.overlayEnabled) showFloatingOverlay()
         if (SettingsStore.voiceAssistantEnabled) startVoiceEngine()
 
-        AppLog.i("SERVICE", "Smart Drive Suite запущен. ${HardwareInfo.getPlatformSummary(this)}")
+        AppLog.i("SERVICE", "Smart Drive Suite запущен. Метод звука: ${SettingsStore.audioControlMethod.id}")
         handler.post(controlLoop)
+    }
+
+    /**
+     * Автоматический подбор и запоминание рабочего способа регулировки громкости.
+     * На FYT/DUDU/Teyes STREAM_MUSIC всегда зафиксирован на максимуме (например 25/25 или 15/15),
+     * поэтому мы определяем это и включаем универсальный MCU + KeyEvent + Broadcast режим.
+     */
+    fun detectAndLockAudioMethod(forceRedetect: Boolean = false) {
+        val sysMusic = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val sysMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val isHu = HardwareInfo.isHeadUnit()
+
+        // Проверяем, залочен ли Android микшер на 100% (характерно для Teyes / DUDU / FYT / Topway)
+        isStreamMusicFixedMax = isHu && (sysMusic == sysMax) && (sysMax in listOf(15, 25, 30, 36, 40))
+
+        if (!forceRedetect && SettingsStore.audioControlMethod != AudioControlMethod.AUTO) {
+            SettingsStore.maxVolumeSteps = if (isStreamMusicFixedMax) 36 else sysMax.coerceAtLeast(15)
+            return
+        }
+
+        val chosen = when {
+            isStreamMusicFixedMax || isHu -> {
+                SettingsStore.maxVolumeSteps = 36
+                AudioControlMethod.BROADCAST_UNIVERSAL
+            }
+            else -> {
+                // Проверяем реальный отклик стандартного AudioManager без изменения итоговой громкости
+                val canAdjustStandard = !audioManager.isVolumeFixed
+                SettingsStore.maxVolumeSteps = sysMax.coerceAtLeast(15)
+                if (canAdjustStandard) AudioControlMethod.ANDROID_STANDARD else AudioControlMethod.BROADCAST_UNIVERSAL
+            }
+        }
+
+        SettingsStore.audioControlMethod = chosen
+        SettingsStore.detectedAudioBackend = chosen.titleRu
+        SettingsStore.save(this)
+        AppLog.i("AUDIO", "Автоподбор канала звука завершён и сохранён: ${chosen.id} (fixedMax=$isStreamMusicFixedMax)")
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
@@ -308,7 +358,9 @@ class SmartDriveService : Service(), LocationListener {
                 addAction("com.syu.ms.action.VOLUME_CHANGED")
                 addAction("com.dudu.canbus.SPEED_CHANGED")
                 addAction("com.dudu.VOLUME_CHANGED")
+                addAction("com.dudu.action.VOLUME_CHANGED")
                 addAction("com.ts.can.SPEED_INFO")
+                addAction("com.ts.MainUI.VOLUME_CHANGED")
                 addAction("com.tw.canbus.SPEED")
                 addAction("android.intent.action.CAR_SPEED")
             }
@@ -350,24 +402,57 @@ class SmartDriveService : Service(), LocationListener {
         }
     }
 
+    @SuppressLint("PrivateApi")
+    private fun readSystemPropertyInt(key: String): Int {
+        return try {
+            val spClass = Class.forName("android.os.SystemProperties")
+            val getMethod = spClass.getMethod("get", String::class.java, String::class.java)
+            val raw = getMethod.invoke(null, key, "") as? String ?: ""
+            raw.trim().toIntOrNull() ?: -1
+        } catch (_: Exception) {
+            -1
+        }
+    }
+
     private fun readRealCurrentVolume(): Int {
         val now = System.currentTimeMillis()
         val mcuVol = mcuReportedVolume
         if (mcuVol != null && (now - lastMcuReportTime) < 15000L) {
             return mcuVol
         }
+
+        // 1. Проверяем системные настройки FYT / DUDU / Teyes / Topway
+        val settingKeys = listOf(
+            "volume_music_speaker",
+            "com.syu.ms.vol",
+            "dudu_volume",
+            "mcu_volume",
+            "car_volume",
+            "media_volume"
+        )
+        for (k in settingKeys) {
+            val v = try {
+                Settings.System.getInt(contentResolver, k, -1)
+            } catch (_: Exception) { -1 }
+            if (v in 0..60) return v
+        }
+
+        // 2. Проверяем системные свойства FYT / DUDU через SystemProperties
+        val propKeys = listOf("persist.sys.fyt.vol", "sys.fyt.cur_vol", "persist.sys.volume", "sys.mcu.volume")
+        for (pk in propKeys) {
+            val pv = readSystemPropertyInt(pk)
+            if (pv in 0..60) return pv
+        }
+
+        // 3. Если на ГУ STREAM_MUSIC жёстко зафиксирован на 25, возвращаем наш отслеживаемый MCU-уровень
         val sysMusic = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         val sysMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        SettingsStore.maxVolumeSteps = sysMax.coerceAtLeast(15)
-
-        val fytVol = try {
-            Settings.System.getInt(contentResolver, "volume_music_speaker", -1)
-                .takeIf { it >= 0 }
-                ?: Settings.System.getInt(contentResolver, "com.syu.ms.vol", -1)
-        } catch (_: Exception) {
-            -1
+        if (isStreamMusicFixedMax && sysMusic == sysMax) {
+            return trackedVolume.coerceIn(0, SettingsStore.maxVolumeSteps)
         }
-        return if (fytVol in 0..60) fytVol else sysMusic
+
+        SettingsStore.maxVolumeSteps = sysMax.coerceAtLeast(15)
+        return sysMusic
     }
 
     private fun updateMainLoop() {
@@ -1012,10 +1097,10 @@ class SmartDriveService : Service(), LocationListener {
             }
             allTokens.addAll(
                 listOf(
-                    "громче", "тише", "мут", "выключи звук", "включи звук",
-                    "дальше", "следующий", "назад", "предыдущий", "пауза", "стоп", "играй", "продолжи",
+                    "громче", "тише", "выключи звук", "включи звук",
+                    "дальше", "следующий трек", "назад", "предыдущий трек", "пауза", "продолжи",
                     "louder", "volume up", "quieter", "volume down", "mute", "unmute",
-                    "next", "skip", "previous", "back", "pause", "stop", "play", "resume",
+                    "next track", "skip track", "previous track", "pause music", "play music", "resume music",
                     "[unk]"
                 )
             )
@@ -1030,9 +1115,9 @@ class SmartDriveService : Service(), LocationListener {
                         } catch (_: Exception) { "" }
                         if (partial.isNotEmpty() && partial != "[unk]") {
                             val variants = AppStrings.getWakeWordVariants(SettingsStore.wakeWord)
-                            val pLow = partial.lowercase()
-                            if (variants.any { pLow.contains(it) }) {
-                                wakeWordArmedUntilMs = System.currentTimeMillis() + 5000L
+                            val pLow = partial.lowercase().trim()
+                            if (variants.any { v -> v.length >= 3 && pLow.split(" ").any { w -> w == v } }) {
+                                wakeWordArmedUntilMs = System.currentTimeMillis() + 4500L
                                 handler.post { triggerVoiceWakeDucking() }
                             }
                         }
@@ -1116,15 +1201,22 @@ class SmartDriveService : Service(), LocationListener {
     }
 
     private fun processVoicePhrase(phrase: String) {
-        val clean = phrase.lowercase().trim()
+        val clean = phrase.lowercase().replace("[unk]", "").trim()
+        if (clean.length < 4) return
+
         val variants = AppStrings.getWakeWordVariants(SettingsStore.wakeWord)
         val now = System.currentTimeMillis()
-        SettingsStore.lastVoiceHeard = clean
+        val words = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
 
-        val hasWake = variants.any { clean.contains(it) }
+        // Проверяем точное совпадение слова-имени (а не случайной подстроки внутри шума)
+        val hasWake = variants.any { v ->
+            v.length >= 3 && (words.contains(v) || clean.startsWith("$v ") || clean == v)
+        }
+
         if (hasWake) {
-            wakeWordArmedUntilMs = now + 5000L
+            wakeWordArmedUntilMs = now + 4500L
             triggerVoiceWakeDucking()
+            SettingsStore.lastVoiceHeard = clean
         }
 
         val canExecute = !SettingsStore.voiceRequireWakeWord ||
@@ -1132,6 +1224,17 @@ class SmartDriveService : Service(), LocationListener {
             now <= wakeWordArmedUntilMs
 
         if (!canExecute) return
+
+        // Анти-дребезг: защита от повторного срабатывания на эхо/шум чаще чем раз в 1.8 сек
+        if ((now - lastVoiceCommandTimeMs) < 1800L) return
+
+        // Если имя не требовалось и не произносилось, игнорируем одиночные короткие слова при играющем динамике телефона
+        if (!hasWake && now > wakeWordArmedUntilMs) {
+            val isPhoneSpeakerPlaying = !HardwareInfo.isHeadUnit() && !SettingsStore.isCarConnected && audioManager.isMusicActive
+            if (isPhoneSpeakerPlaying && words.size < 2) {
+                return
+            }
+        }
 
         var hasCommand = true
         when {
@@ -1143,28 +1246,30 @@ class SmartDriveService : Service(), LocationListener {
                 releaseVoiceDucking()
                 repeat(2) { stepVolumeUniversal(up = false, showUi = true) }
             }
-            clean.contains("выключи звук") || clean.contains("включи звук") || clean.contains("мут") ||
+            clean.contains("выключи звук") || clean.contains("включи звук") ||
                 clean.contains("mute") || clean.contains("unmute") -> {
                 releaseVoiceDucking()
                 toggleMute()
             }
             clean.contains("дальше") || clean.contains("следующий") ||
-                clean.contains("next") || clean.contains("skip") -> {
+                clean.contains("next track") || clean.contains("skip track") ||
+                (hasWake && (clean.contains("next") || clean.contains("skip"))) -> {
                 releaseVoiceDucking()
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
             }
             clean.contains("назад") || clean.contains("предыдущий") ||
-                clean.contains("previous") || clean.contains("back") -> {
+                clean.contains("previous track") ||
+                (hasWake && (clean.contains("previous") || clean.contains("back"))) -> {
                 releaseVoiceDucking()
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
             }
-            clean.contains("пауза") || clean.contains("стоп") ||
-                clean.contains("pause") || clean.contains("stop") -> {
+            clean.contains("пауза") || clean.contains("pause music") ||
+                (hasWake && (clean.contains("pause") || clean.contains("stop"))) -> {
                 releaseVoiceDucking()
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
             }
-            clean.contains("играй") || clean.contains("продолжи") ||
-                clean.contains("play") || clean.contains("resume") -> {
+            clean.contains("продолжи") || clean.contains("play music") || clean.contains("resume music") ||
+                (hasWake && (clean.contains("play") || clean.contains("resume"))) -> {
                 releaseVoiceDucking()
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
             }
@@ -1173,6 +1278,8 @@ class SmartDriveService : Service(), LocationListener {
 
         if (hasCommand) {
             wakeWordArmedUntilMs = 0L
+            lastVoiceCommandTimeMs = now
+            SettingsStore.lastVoiceHeard = clean
             AppLog.i("VOICE", "Выполнена команда: «$clean»")
         }
     }
@@ -1204,11 +1311,34 @@ class SmartDriveService : Service(), LocationListener {
                 AudioManager.ADJUST_SAME,
                 AudioManager.FLAG_SHOW_UI
             )
+            // Бродкасты для DUDU OS / FYT / Teyes / Topway
             sendBroadcast(Intent("com.syu.ms.action.SHOW_VOLUME"))
             sendBroadcast(Intent("com.dudu.action.SHOW_VOLUME_BAR"))
+            sendBroadcast(Intent("com.dudu.os.SHOW_VOLUME"))
+            sendBroadcast(Intent("com.ts.MainUI.SHOW_VOLUME"))
+            sendBroadcast(Intent("com.tw.service.SHOW_VOLUME"))
+
+            // Если на FYT/DUDU системный ползунок не всплыл — открываем экран звука или системный контроллер
+            if (isStreamMusicFixedMax) {
+                val volPanelIntent = Intent("android.settings.panel.action.VOLUME").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (volPanelIntent.resolveActivity(packageManager) != null) {
+                    startActivity(volPanelIntent)
+                }
+            }
         } catch (e: Exception) {
             AppLog.e("AUDIO", "Не удалось открыть системный слайдер", e)
         }
+    }
+
+    private fun writeSystemVolumeIfAllowed(newVol: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(this)) return
+        try {
+            Settings.System.putInt(contentResolver, "volume_music_speaker", newVol)
+            Settings.System.putInt(contentResolver, "com.syu.ms.vol", newVol)
+            Settings.System.putInt(contentResolver, "dudu_volume", newVol)
+        } catch (_: Exception) { }
     }
 
     private fun stepVolumeUniversal(up: Boolean, showUi: Boolean) {
@@ -1218,26 +1348,67 @@ class SmartDriveService : Service(), LocationListener {
         val direction = if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
         val keyCode = if (up) KeyEvent.KEYCODE_VOLUME_UP else KeyEvent.KEYCODE_VOLUME_DOWN
         val flags = if (showUi) AudioManager.FLAG_SHOW_UI else 0
+        val method = SettingsStore.audioControlMethod
 
         try {
-            audioManager.adjustSuggestedStreamVolume(direction, AudioManager.STREAM_MUSIC, flags)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, flags)
+            // 1. Стандартный Android AudioManager (по всем основным потокам для совместимости с ГУ)
+            if (method == AudioControlMethod.ANDROID_STANDARD || method == AudioControlMethod.BROADCAST_UNIVERSAL || method == AudioControlMethod.AUTO) {
+                audioManager.adjustSuggestedStreamVolume(direction, AudioManager.STREAM_MUSIC, flags)
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, flags)
+                if (isStreamMusicFixedMax) {
+                    audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, direction, 0)
+                    audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, direction, 0)
+                }
+            }
 
+            // 2. Аппаратные KeyEvent (работают в DUDU OS / FYT / Teyes MCU)
             val now = SystemClock.uptimeMillis()
             audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
             audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
 
-            sendBroadcast(Intent(if (up) "com.syu.ms.action.VOLUME_UP" else "com.syu.ms.action.VOLUME_DOWN"))
-            sendBroadcast(Intent(if (up) "com.dudu.service.VOLUME_UP" else "com.dudu.service.VOLUME_DOWN"))
-            sendBroadcast(Intent(if (up) "com.ts.MainUI.VOLUME_UP" else "com.ts.MainUI.VOLUME_DOWN"))
+            // 3. MCU / CAN / OEM бродкасты (FYT / SYU / DUDU / Topway / TS / Microntek)
+            if (method == AudioControlMethod.FYT_DUDU_MCU || method == AudioControlMethod.BROADCAST_UNIVERSAL || isStreamMusicFixedMax) {
+                val volActions = if (up) {
+                    listOf(
+                        "com.syu.ms.action.VOLUME_UP",
+                        "com.dudu.service.VOLUME_UP",
+                        "com.dudu.action.VOLUME_UP",
+                        "com.ts.MainUI.VOLUME_UP",
+                        "com.tw.service.VOLUME_UP",
+                        "com.microntek.VOLUME_UP"
+                    )
+                } else {
+                    listOf(
+                        "com.syu.ms.action.VOLUME_DOWN",
+                        "com.dudu.service.VOLUME_DOWN",
+                        "com.dudu.action.VOLUME_DOWN",
+                        "com.ts.MainUI.VOLUME_DOWN",
+                        "com.tw.service.VOLUME_DOWN",
+                        "com.microntek.VOLUME_DOWN"
+                    )
+                }
+                volActions.forEach { act ->
+                    sendBroadcast(Intent(act).apply {
+                        putExtra("key", if (up) 24 else 25)
+                        putExtra("cmd", if (up) "vol_up" else "vol_down")
+                    })
+                }
+            }
 
             val maxSteps = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
             val currentRead = readRealCurrentVolume()
-            trackedVolume = if (currentRead != trackedVolume) {
+            val sysMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+
+            trackedVolume = if (!isStreamMusicFixedMax && currentRead != trackedVolume && currentRead != sysMax) {
                 currentRead
             } else {
                 (trackedVolume + if (up) 1 else -1).coerceIn(0, maxSteps)
             }
+
+            if (isStreamMusicFixedMax) {
+                writeSystemVolumeIfAllowed(trackedVolume)
+            }
+
             SettingsStore.baseVolume = trackedVolume
             overlayVolText?.text = if (SettingsStore.isMuted || trackedVolume == 0) "MUTE" else "$trackedVolume"
         } catch (e: Exception) {
@@ -1252,13 +1423,21 @@ class SmartDriveService : Service(), LocationListener {
                 SettingsStore.volumeBeforeMute = current
                 SettingsStore.isMuted = true
                 audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+                val now = SystemClock.uptimeMillis()
+                audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE, 0))
+                audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_VOLUME_MUTE, 0))
                 sendBroadcast(Intent("com.syu.ms.action.MUTE"))
+                sendBroadcast(Intent("com.dudu.action.MUTE"))
                 trackedVolume = 0
             } else {
                 SettingsStore.isMuted = false
                 val restore = SettingsStore.volumeBeforeMute.coerceAtLeast(4)
                 audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI)
+                val now = SystemClock.uptimeMillis()
+                audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE, 0))
+                audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_VOLUME_MUTE, 0))
                 sendBroadcast(Intent("com.syu.ms.action.UNMUTE"))
+                sendBroadcast(Intent("com.dudu.action.UNMUTE"))
                 trackedVolume = restore
             }
             SettingsStore.baseVolume = trackedVolume
