@@ -43,6 +43,14 @@ enum class SnapAnchor(val title: String) {
     BOTTOM("Вниз")
 }
 
+enum class AudioControlMethod(val id: String, val titleRu: String, val titleEn: String) {
+    AUTO("AUTO", "Автоподбор при старте", "Auto-detect on start"),
+    ANDROID_STANDARD("ANDROID_STANDARD", "Стандартный Android AudioManager", "Standard Android AudioManager"),
+    FYT_DUDU_MCU("FYT_DUDU_MCU", "FYT / DUDU / Teyes MCU + Settings", "FYT / DUDU / Teyes MCU + Settings"),
+    ACCESSIBILITY_KEY("ACCESSIBILITY_KEY", "Системные кнопки (Accessibility)", "System Volume Keys (Accessibility)"),
+    BROADCAST_UNIVERSAL("BROADCAST_UNIVERSAL", "Универсальный гибрид (Все шины)", "Universal Hybrid (All Buses)")
+}
+
 object SettingsStore {
     var appLanguage by mutableStateOf(AppLanguage.AUTO)
     var firstScanCompleted by mutableStateOf(false)
@@ -50,6 +58,7 @@ object SettingsStore {
     var openSettingsRequested by mutableStateOf(false)
     var detectedHardwareProfile by mutableStateOf("Универсальный профиль")
     var detectedAudioBackend by mutableStateOf("Android AudioManager")
+    var audioControlMethod by mutableStateOf(AudioControlMethod.AUTO)
 
     var isEnabled by mutableStateOf(true)
     var baseVolume by mutableIntStateOf(12)
@@ -146,6 +155,8 @@ object SettingsStore {
         splashScreenEnabled = prefs.getBoolean("splashScreenEnabled", true)
         detectedHardwareProfile = prefs.getString("detectedHardwareProfile", "Универсальный профиль") ?: "Универсальный профиль"
         detectedAudioBackend = prefs.getString("detectedAudioBackend", "Android AudioManager") ?: "Android AudioManager"
+        val savedMethodId = prefs.getString("audioControlMethod", AudioControlMethod.AUTO.id)
+        audioControlMethod = AudioControlMethod.entries.firstOrNull { it.id == savedMethodId } ?: AudioControlMethod.AUTO
 
         isEnabled = prefs.getBoolean("isEnabled", true)
         baseVolume = prefs.getInt("baseVolume", 12)
@@ -214,6 +225,7 @@ object SettingsStore {
             .putBoolean("splashScreenEnabled", splashScreenEnabled)
             .putString("detectedHardwareProfile", detectedHardwareProfile)
             .putString("detectedAudioBackend", detectedAudioBackend)
+            .putString("audioControlMethod", audioControlMethod.id)
             .putBoolean("isEnabled", isEnabled)
             .putInt("baseVolume", baseVolume)
             .putInt("maxVolumeSteps", maxVolumeSteps)
