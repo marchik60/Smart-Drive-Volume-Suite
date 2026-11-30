@@ -61,7 +61,6 @@ object AppStrings {
 
     fun dayNightTitle(m: DayNightAutoMode): String = when (m) {
         DayNightAutoMode.MANUAL -> tr("Вручную", "Manual")
-        DayNightAutoMode.SYSTEM -> tr("По фарам / Яркости / GPS", "By Headlights / Brightness / GPS")
         DayNightAutoMode.SCHEDULE -> tr("По времени (07:00 / 20:00)", "By Schedule (07:00 / 20:00)")
     }
 
@@ -71,11 +70,6 @@ object AppStrings {
         ScreenOverrideMode.FORCE_PORTRAIT -> tr("Принудительно Вертикальный (Tesla)", "Force Portrait (Tesla)")
     }
 
-    /**
-     * Возвращает все фонетические варианты имени (кириллица + латиница),
-     * чтобы имя "Cruz" / "Kruz" срабатывало в русской модели как "круз",
-     * а "Марчик" срабатывало в английской как "marchik".
-     */
     fun getWakeWordVariants(rawName: String): Set<String> {
         val base = rawName.trim().lowercase().ifEmpty { "марчик" }
         val result = linkedSetOf(base)
