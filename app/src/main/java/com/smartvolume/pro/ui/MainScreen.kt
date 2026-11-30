@@ -219,8 +219,11 @@ private fun StartupCarSceneScreen(
     LaunchedEffect(isFirstScanMode) {
         if (isFirstScanMode) {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(15)
+            val sysMusic = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val sysMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
             val isHu = HardwareInfo.isHeadUnit()
+            val fixedMax = isHu && (sysMusic == sysMax) && (sysMax in listOf(15, 25, 30, 36, 40))
+            val maxVol = if (fixedMax) 36 else sysMax.coerceAtLeast(15)
             val summary = HardwareInfo.getPlatformSummary(context)
 
             scanStepText = tr(
@@ -230,7 +233,9 @@ private fun StartupCarSceneScreen(
             progress = 0.35f
             delay(1100L)
 
-            val audioType = if (isHu) "Гибрид MCU (FYT/DUDU) + Android" else "Android AudioManager + BT"
+            val chosenMethod = if (fixedMax || isHu) AudioControlMethod.BROADCAST_UNIVERSAL else AudioControlMethod.ANDROID_STANDARD
+            SettingsStore.audioControlMethod = chosenMethod
+            val audioType = if (AppStrings.isEnglish()) chosenMethod.titleEn else chosenMethod.titleRu
             scanStepText = tr(
                 "Определение аудиошины: $audioType (шагов: $maxVol)",
                 "Detecting audio bus: $audioType (steps: $maxVol)"
@@ -1604,6 +1609,24 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
                 }
+            }
+        }
+
+        HorizontalDivider(color = palette.cardBorder)
+
+        Text(tr("Канал управления громкостью", "Volume Control Channel"), color = palette.textPrimary, fontWeight = FontWeight.Bold)
+        AudioControlMethod.entries.forEach { method ->
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable {
+                    SettingsStore.audioControlMethod = method
+                    SettingsStore.detectedAudioBackend = tr(method.titleRu, method.titleEn)
+                    SettingsStore.save(context)
+                },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RadioButton(selected = SettingsStore.audioControlMethod == method, onClick = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(tr(method.titleRu, method.titleEn), color = palette.textPrimary, fontSize = 14.sp)
             }
         }
 
