@@ -1,8 +1,6 @@
 package com.smartvolume.pro.data
 
 import android.content.Context
-import android.content.res.Configuration
-import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -13,7 +11,6 @@ import java.util.Calendar
 
 enum class DayNightAutoMode(val title: String) {
     MANUAL("Вручную"),
-    SYSTEM("По фарам / Яркости / GPS"),
     SCHEDULE("По времени (07:00 / 20:00)")
 }
 
@@ -55,6 +52,8 @@ object SettingsStore {
     var appLanguage by mutableStateOf(AppLanguage.AUTO)
     var firstScanCompleted by mutableStateOf(false)
     var splashScreenEnabled by mutableStateOf(true)
+    var autoStartOnBoot by mutableStateOf(true)
+    var isProActive by mutableStateOf(true)
     var openSettingsRequested by mutableStateOf(false)
     var detectedHardwareProfile by mutableStateOf("Универсальный профиль")
     var detectedAudioBackend by mutableStateOf("Android AudioManager")
@@ -93,7 +92,7 @@ object SettingsStore {
     var overlayX by mutableIntStateOf(24)
     var overlayY by mutableIntStateOf(200)
 
-    var dayNightAutoMode by mutableStateOf(DayNightAutoMode.SYSTEM)
+    var dayNightAutoMode by mutableStateOf(DayNightAutoMode.SCHEDULE)
     var manualNightTheme by mutableStateOf(true)
     var isNightActive by mutableStateOf(true)
 
@@ -116,34 +115,20 @@ object SettingsStore {
     var screenOverrideMode by mutableStateOf(ScreenOverrideMode.AUTO)
     var uiScale by mutableFloatStateOf(1.0f)
 
-    fun resolveIsNight(context: Context? = null): Boolean {
+    fun availablePresets(): List<String> {
+        return if (isProActive) {
+            listOf("Тихий", "Город", "Трасса", "Свой")
+        } else {
+            listOf("Тихий", "Город", "Трасса")
+        }
+    }
+
+    fun resolveIsNight(@Suppress("UNUSED_PARAMETER") context: Context? = null): Boolean {
         return when (dayNightAutoMode) {
             DayNightAutoMode.MANUAL -> manualNightTheme
             DayNightAutoMode.SCHEDULE -> {
                 val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
                 hour < 7 || hour >= 20
-            }
-            DayNightAutoMode.SYSTEM -> {
-                if (context != null) {
-                    val uiNight = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-                        Configuration.UI_MODE_NIGHT_YES
-                    val brightness = try {
-                        Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
-                    } catch (_: Exception) { -1 }
-
-                    when {
-                        uiNight -> true
-                        brightness in 0..45 -> true
-                        brightness in 150..255 -> false
-                        else -> {
-                            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                            hour < 7 || hour >= 20
-                        }
-                    }
-                } else {
-                    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                    hour < 7 || hour >= 20
-                }
             }
         }
     }
@@ -153,6 +138,8 @@ object SettingsStore {
         appLanguage = AppLanguage.entries.getOrElse(prefs.getInt("appLanguage", 0)) { AppLanguage.AUTO }
         firstScanCompleted = prefs.getBoolean("firstScanCompleted", false)
         splashScreenEnabled = prefs.getBoolean("splashScreenEnabled", true)
+        autoStartOnBoot = prefs.getBoolean("autoStartOnBoot", true)
+        isProActive = prefs.getBoolean("isProActive", true)
         detectedHardwareProfile = prefs.getString("detectedHardwareProfile", "Универсальный профиль") ?: "Универсальный профиль"
         detectedAudioBackend = prefs.getString("detectedAudioBackend", "Android AudioManager") ?: "Android AudioManager"
         val savedMethodId = prefs.getString("audioControlMethod", AudioControlMethod.AUTO.id)
@@ -181,7 +168,8 @@ object SettingsStore {
         overlayX = prefs.getInt("overlayX", 24)
         overlayY = prefs.getInt("overlayY", 200)
 
-        dayNightAutoMode = DayNightAutoMode.entries.getOrElse(prefs.getInt("dayNightAutoMode", DayNightAutoMode.SYSTEM.ordinal)) { DayNightAutoMode.SYSTEM }
+        val savedThemeOrdinal = prefs.getInt("dayNightAutoMode", DayNightAutoMode.SCHEDULE.ordinal)
+        dayNightAutoMode = DayNightAutoMode.entries.getOrElse(savedThemeOrdinal) { DayNightAutoMode.SCHEDULE }
         manualNightTheme = prefs.getBoolean("manualNightTheme", true)
 
         voiceAssistantEnabled = prefs.getBoolean("voiceAssistantEnabled", false)
@@ -210,19 +198,25 @@ object SettingsStore {
         if (parsed.size == 5) {
             for (i in 0..4) curvePoints[i] = parsed[i]
         }
-        activePreset = prefs.getString("activePreset", "Город") ?: "Город"
+        val loadedPreset = prefs.getString("activePreset", "Город") ?: "Город"
+        activePreset = if (!isProActive && loadedPreset == "Свой") "Город" else loadedPreset
         speedSourceMode = SpeedSourceMode.entries.getOrElse(prefs.getInt("speedSourceMode", 0)) { SpeedSourceMode.HYBRID }
         screenOverrideMode = ScreenOverrideMode.entries.getOrElse(prefs.getInt("screenOverrideMode", 0)) { ScreenOverrideMode.AUTO }
         isNightActive = resolveIsNight(context)
     }
 
     fun save(context: Context) {
+        if (!isProActive && activePreset == "Свой") {
+            activePreset = "Город"
+        }
         isNightActive = resolveIsNight(context)
         val prefs = context.getSharedPreferences("smart_drive_prefs", Context.MODE_PRIVATE)
         prefs.edit()
             .putInt("appLanguage", appLanguage.ordinal)
             .putBoolean("firstScanCompleted", firstScanCompleted)
             .putBoolean("splashScreenEnabled", splashScreenEnabled)
+            .putBoolean("autoStartOnBoot", autoStartOnBoot)
+            .putBoolean("isProActive", isProActive)
             .putString("detectedHardwareProfile", detectedHardwareProfile)
             .putString("detectedAudioBackend", detectedAudioBackend)
             .putString("audioControlMethod", audioControlMethod.id)
@@ -265,6 +259,7 @@ object SettingsStore {
     }
 
     fun applyPreset(name: String, context: Context) {
+        if (!isProActive && name == "Свой") return
         activePreset = name
         val vals = when (name) {
             "Тихий" -> listOf(0, 1, 2, 3, 4)
