@@ -1,5 +1,6 @@
 package com.smartvolume.pro.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -9,6 +10,7 @@ import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,9 +57,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.smartvolume.pro.data.*
 import com.smartvolume.pro.data.AppStrings.tr
 import com.smartvolume.pro.service.HotspotAccessibilityService
+import com.smartvolume.pro.service.SmartDriveService
 import kotlinx.coroutines.delay
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.system.exitProcess
 
 @Composable
 fun MainScreen() {
@@ -142,13 +146,13 @@ fun MainScreen() {
                 ) {
                     SpeedometerCard(
                         palette = palette,
-                        modifier = Modifier.weight(1.15f).fillMaxWidth(),
+                        modifier = Modifier.weight(1.05f).fillMaxWidth(),
                         onOpenPro = {
                             initialSettingsTab = 4
                             showSettings = true
                         }
                     )
-                    ControlAndSuiteCard(palette, Modifier.weight(1f).fillMaxWidth())
+                    ControlAndSuiteCard(palette, Modifier.weight(1.1f).fillMaxWidth())
                 }
             } else {
                 Row(
@@ -157,13 +161,13 @@ fun MainScreen() {
                 ) {
                     SpeedometerCard(
                         palette = palette,
-                        modifier = Modifier.weight(1.1f).fillMaxHeight(),
+                        modifier = Modifier.weight(1.05f).fillMaxHeight(),
                         onOpenPro = {
                             initialSettingsTab = 4
                             showSettings = true
                         }
                     )
-                    ControlAndSuiteCard(palette, Modifier.weight(1f).fillMaxHeight())
+                    ControlAndSuiteCard(palette, Modifier.weight(1.05f).fillMaxHeight())
                 }
             }
         }
@@ -272,7 +276,7 @@ private fun StartupCarSceneScreen(
     val headerText = if (isFirstScanMode) {
         tr("Захват мира будет скоро, но не сегодня...", "World domination is coming soon, just not today...")
     } else {
-        tr("Привет, меня зовут $assistantName...", "Hi, my name is $assistantName...")
+        tr("Привет, меня зовут $assistantName", "Hi, my name is $assistantName")
     }
 
     Column(
@@ -680,7 +684,7 @@ private fun TopHeaderBar(
             modifier = Modifier.clickable { onOpenLog() },
             shape = RoundedCornerShape(12.dp),
             color = if (hasErr) Color(0xFFEF4444).copy(alpha = 0.2f) else palette.cardBg,
-            border = androidx.compose.foundation.BorderStroke(1.dp, if (hasErr) Color(0xFFEF4444) else palette.cardBorder)
+            border = BorderStroke(1.dp, if (hasErr) Color(0xFFEF4444) else palette.cardBorder)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -703,7 +707,7 @@ private fun TopHeaderBar(
                 .clickable { onOpenSettings() },
             shape = RoundedCornerShape(12.dp),
             color = palette.cardBg,
-            border = androidx.compose.foundation.BorderStroke(1.dp, palette.cardBorder)
+            border = BorderStroke(1.dp, palette.cardBorder)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -765,7 +769,7 @@ private fun SpeedometerCard(
                 modifier = Modifier.clickable { onOpenPro() },
                 shape = RoundedCornerShape(16.dp),
                 color = palette.accent.copy(alpha = 0.16f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, palette.accent.copy(alpha = 0.4f))
+                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.4f))
             ) {
                 Text(
                     text = "PRO BETA",
@@ -805,35 +809,66 @@ private fun ControlAndSuiteCard(palette: SmartPalette, modifier: Modifier) {
     val base = SettingsStore.baseVolume
     val boost = SettingsStore.currentVolumeBoost
     val total = base + if (SettingsStore.isEnabled) boost else 0
+    val presetsList = SettingsStore.availablePresets()
 
     Column(
         modifier = modifier
             .shadow(10.dp, RoundedCornerShape(24.dp))
             .background(palette.cardBg, RoundedCornerShape(24.dp))
             .border(1.dp, palette.cardBorder, RoundedCornerShape(24.dp))
-            .padding(18.dp),
+            .padding(16.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(tr("Автогромкость", "Auto Volume"), color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    tr("Пресет: ${AppStrings.presetTitle(SettingsStore.activePreset)}", "Preset: ${AppStrings.presetTitle(SettingsStore.activePreset)}"),
-                    color = palette.textSecondary,
-                    fontSize = 12.sp
+                    text = tr("Автогромкость", "Auto Volume"),
+                    color = palette.textPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                Switch(
+                    checked = SettingsStore.isEnabled,
+                    onCheckedChange = {
+                        SettingsStore.isEnabled = it
+                        SettingsStore.save(context)
+                    }
                 )
             }
-            Switch(
-                checked = SettingsStore.isEnabled,
-                onCheckedChange = {
-                    SettingsStore.isEnabled = it
-                    SettingsStore.save(context)
+
+            // Выбор профиля звука прямо на главном экране (с учётом Pro-доступа к «Свой»)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                presetsList.forEach { preset ->
+                    val active = SettingsStore.activePreset == preset
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { SettingsStore.applyPreset(preset, context) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) palette.accent else palette.bgPrimary,
+                        border = BorderStroke(1.dp, if (active) palette.accent else palette.cardBorder)
+                    ) {
+                        Text(
+                            text = AppStrings.presetTitle(preset),
+                            color = if (active) Color.White else palette.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp)
+                        )
+                    }
                 }
-            )
+            }
         }
 
         Column(
@@ -843,23 +878,23 @@ private fun ControlAndSuiteCard(palette: SmartPalette, modifier: Modifier) {
             Text(
                 text = if (SettingsStore.isEnabled) "+$boost" else tr("ВЫКЛ", "OFF"),
                 color = if (boost > 0 && SettingsStore.isEnabled) palette.accentSecondary else palette.textPrimary,
-                fontSize = 46.sp,
+                fontSize = 42.sp,
                 fontWeight = FontWeight.ExtraBold
             )
             Text(
                 text = tr("База: $base  |  Итого: $total", "Base: $base  |  Total: $total"),
                 color = palette.textSecondary,
-                fontSize = 13.sp
+                fontSize = 12.sp
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QuickModuleToggle(
-                    title = tr("Пилюля", "Pill"),
+                    title = tr("Окно управления", "Control Window"),
                     active = SettingsStore.overlayEnabled,
                     palette = palette,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1.25f)
                 ) {
                     if (!Settings.canDrawOverlays(context)) {
                         context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
@@ -875,7 +910,7 @@ private fun ControlAndSuiteCard(palette: SmartPalette, modifier: Modifier) {
                     title = voiceTitle,
                     active = SettingsStore.voiceAssistantEnabled,
                     palette = palette,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(0.85f)
                 ) {
                     SettingsStore.voiceAssistantEnabled = !SettingsStore.voiceAssistantEnabled
                     SettingsStore.save(context)
@@ -903,13 +938,33 @@ private fun ControlAndSuiteCard(palette: SmartPalette, modifier: Modifier) {
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().height(40.dp),
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
             ) {
-                Icon(Icons.Default.DirectionsCar, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(tr("Найти автомобиль", "Find My Car"), fontWeight = FontWeight.SemiBold)
+                Icon(Icons.Default.DirectionsCar, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(tr("Найти автомобиль", "Find My Car"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            OutlinedButton(
+                onClick = {
+                    try {
+                        context.stopService(Intent(context, SmartDriveService::class.java))
+                    } catch (_: Exception) { }
+                    (context as? Activity)?.finishAffinity()
+                    exitProcess(0)
+                },
+                modifier = Modifier.fillMaxWidth().height(38.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.65f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Icon(Icons.Default.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(tr("Выход", "Exit"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -928,12 +983,12 @@ private fun QuickModuleToggle(
         modifier = modifier.clickable { onClick() },
         shape = RoundedCornerShape(12.dp),
         color = if (active) palette.accentSecondary.copy(alpha = 0.2f) else palette.bgPrimary,
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (active) palette.accentSecondary else palette.cardBorder)
+        border = BorderStroke(1.dp, if (active) palette.accentSecondary else palette.cardBorder)
     ) {
         Text(
             text = "$title: $stateLabel",
             color = if (active) palette.accentSecondary else palette.textSecondary,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
             maxLines = 1,
@@ -952,7 +1007,7 @@ private fun SettingsDialog(
     var selectedTab by remember { mutableIntStateOf(initialTab) }
     val tabs = listOf(
         tr("Кривая", "Curve"),
-        tr("Пилюля/Голос", "Pill/Voice"),
+        tr("Окно/Голос", "Window/Voice"),
         tr("Смартфон", "Phone"),
         tr("Экран/Язык", "Screen/Lang"),
         tr("Pro и ID", "Pro & ID")
@@ -1017,7 +1072,7 @@ private fun TabChip(title: String, selected: Boolean, palette: SmartPalette, mod
         modifier = modifier.clickable { onClick() },
         shape = RoundedCornerShape(12.dp),
         color = if (selected) palette.accent else palette.cardBg,
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) palette.accent else palette.cardBorder)
+        border = BorderStroke(1.dp, if (selected) palette.accent else palette.cardBorder)
     ) {
         Text(
             text = title,
@@ -1034,16 +1089,17 @@ private fun TabChip(title: String, selected: Boolean, palette: SmartPalette, mod
 
 @Composable
 private fun CurveSettingsTab(palette: SmartPalette, context: Context) {
-    val isCustomMode = SettingsStore.activePreset == "Свой"
+    val isCustomMode = SettingsStore.isProActive && SettingsStore.activePreset == "Свой"
+    val presetsList = SettingsStore.availablePresets()
 
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("Тихий", "Город", "Трасса", "Свой").forEach { preset ->
+        presetsList.forEach { preset ->
             val active = SettingsStore.activePreset == preset
             Surface(
                 modifier = Modifier.weight(1f).clickable { SettingsStore.applyPreset(preset, context) },
                 shape = RoundedCornerShape(12.dp),
                 color = if (active) palette.accent else palette.cardBg,
-                border = androidx.compose.foundation.BorderStroke(1.dp, if (active) palette.accent else palette.cardBorder)
+                border = BorderStroke(1.dp, if (active) palette.accent else palette.cardBorder)
             ) {
                 Text(
                     AppStrings.presetTitle(preset),
@@ -1179,7 +1235,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(tr("Плавающая панель (Пилюля)", "Floating Panel (Pill)"), color = palette.textPrimary, fontWeight = FontWeight.Bold)
+        Text(tr("Плавающее окно управления", "Floating Control Window"), color = palette.textPrimary, fontWeight = FontWeight.Bold)
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1215,7 +1271,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
                     },
                     shape = RoundedCornerShape(10.dp),
                     color = if (active) palette.accent else palette.bgPrimary,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, if (active) palette.accent else palette.cardBorder)
+                    border = BorderStroke(1.dp, if (active) palette.accent else palette.cardBorder)
                 ) {
                     Text(
                         text = AppStrings.orientationTitle(orient),
@@ -1230,7 +1286,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
         }
 
         Text(
-            text = tr("Размер пилюли: ${(SettingsStore.overlayScale * 100).roundToInt()}%", "Pill size: ${(SettingsStore.overlayScale * 100).roundToInt()}%"),
+            text = tr("Размер окна управления: ${(SettingsStore.overlayScale * 100).roundToInt()}%", "Control window size: ${(SettingsStore.overlayScale * 100).roundToInt()}%"),
             color = palette.textPrimary,
             fontSize = 13.sp
         )
@@ -1281,7 +1337,7 @@ private fun OverlayVoiceSettingsTab(palette: SmartPalette, context: Context) {
                         },
                         shape = RoundedCornerShape(8.dp),
                         color = if (selected) palette.accent else palette.cardBg,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) palette.accent else palette.cardBorder)
+                        border = BorderStroke(1.dp, if (selected) palette.accent else palette.cardBorder)
                     ) {
                         Text(
                             text = AppStrings.anchorTitle(anchor),
@@ -1598,7 +1654,7 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
                     },
                     shape = RoundedCornerShape(10.dp),
                     color = if (active) palette.accent else palette.bgPrimary,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, if (active) palette.accent else palette.cardBorder)
+                    border = BorderStroke(1.dp, if (active) palette.accent else palette.cardBorder)
                 ) {
                     Text(
                         text = shortTitle,
@@ -1675,7 +1731,7 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
                             },
                             shape = RoundedCornerShape(10.dp),
                             color = if (!SettingsStore.manualNightTheme) palette.accent else palette.bgPrimary,
-                            border = androidx.compose.foundation.BorderStroke(
+                            border = BorderStroke(
                                 1.dp,
                                 if (!SettingsStore.manualNightTheme) palette.accent else palette.cardBorder
                             )
@@ -1697,7 +1753,7 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
                             },
                             shape = RoundedCornerShape(10.dp),
                             color = if (SettingsStore.manualNightTheme) palette.accent else palette.bgPrimary,
-                            border = androidx.compose.foundation.BorderStroke(
+                            border = BorderStroke(
                                 1.dp,
                                 if (SettingsStore.manualNightTheme) palette.accent else palette.cardBorder
                             )
@@ -1738,6 +1794,25 @@ private fun DisplayThemeSettingsTab(palette: SmartPalette, context: Context) {
         )
 
         HorizontalDivider(color = palette.cardBorder)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = tr("Автозапуск при включении", "Auto-start on boot"),
+                color = palette.textPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
+            Switch(
+                checked = SettingsStore.autoStartOnBoot,
+                onCheckedChange = {
+                    SettingsStore.autoStartOnBoot = it
+                    SettingsStore.save(context)
+                }
+            )
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
