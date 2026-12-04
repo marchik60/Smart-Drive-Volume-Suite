@@ -2,10 +2,12 @@ package com.smartvolume.pro.audio
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
+import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AudioControlMethod
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
@@ -14,8 +16,41 @@ object VolumeController {
 
     private var virtualHeadUnitVolume: Int = -1
     private var lastAppliedSystemVolume: Int = -1
+    private var isAutoScanned = false
+
+    fun autoDetectAndInit(context: Context) {
+        if (isAutoScanned) return
+        isAutoScanned = true
+
+        val pm = context.packageManager
+        fun hasPkg(pkg: String): Boolean = try {
+            pm.getPackageInfo(pkg, 0)
+            true
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+
+        val isFytOrDudu = hasPkg("com.syu.ms") || hasPkg("com.dudu.service") || hasPkg("com.dudu.launcher")
+        val isTopway = hasPkg("com.tw.carinfoservice") || hasPkg("com.ts.main")
+        val isMtc = hasPkg("com.microntek.service") || hasPkg("android.microntek.service")
+
+        val detected = when {
+            isFytOrDudu || isTopway || isMtc -> AudioControlMethod.FYT_DUDU_MCU
+            HardwareInfo.isHeadUnit() -> AudioControlMethod.BROADCAST_UNIVERSAL
+            else -> AudioControlMethod.ANDROID_STANDARD
+        }
+
+        SettingsStore.audioControlMethod = detected
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val sysMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(15)
+        SettingsStore.maxVolumeSteps = if (detected == AudioControlMethod.ANDROID_STANDARD) sysMax else 36
+        SettingsStore.save(context)
+
+        AppLog.i("AUDIO", "Автоопределение канала звука: $detected (шкала 0..${SettingsStore.maxVolumeSteps})")
+    }
 
     fun syncFromSystem(context: Context) {
+        if (!isAutoScanned) autoDetectAndInit(context)
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val isHuMethod = isHeadUnitBusActive()
 
@@ -58,6 +93,7 @@ object VolumeController {
     }
 
     fun applyTargetVolume(context: Context, targetVol: Int, showSystemUi: Boolean = false) {
+        if (!isAutoScanned) autoDetectAndInit(context)
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val max = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
         val clamped = targetVol.coerceIn(0, max)
@@ -84,24 +120,9 @@ object VolumeController {
                 lastAppliedSystemVolume = scaledSys
             }
 
-            AudioControlMethod.ACCESSIBILITY_KEY -> {
-                val prev = if (virtualHeadUnitVolume >= 0) virtualHeadUnitVolume else am.getStreamVolume(AudioManager.STREAM_MUSIC)
-                virtualHeadUnitVolume = clamped
-                val diff = clamped - prev
-                if (diff != 0) {
-                    val steps = kotlin.math.abs(diff).coerceAtMost(5)
-                    val keyCode = if (diff > 0) KeyEvent.KEYCODE_VOLUME_UP else KeyEvent.KEYCODE_VOLUME_DOWN
-                    repeat(steps) {
-                        val now = SystemClock.uptimeMillis()
-                        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
-                        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
-                    }
-                    val sysTarget = clamped.coerceIn(0, sysMax)
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, sysTarget, flags)
-                }
-            }
-
-            AudioControlMethod.BROADCAST_UNIVERSAL, AudioControlMethod.AUTO -> {
+            AudioControlMethod.ACCESSIBILITY_KEY,
+            AudioControlMethod.BROADCAST_UNIVERSAL,
+            AudioControlMethod.AUTO -> {
                 val prev = if (virtualHeadUnitVolume >= 0) virtualHeadUnitVolume else clamped
                 virtualHeadUnitVolume = clamped
                 val scaledSys = if (max == sysMax) clamped else ((clamped.toFloat() / max) * sysMax).toInt().coerceIn(0, sysMax)
@@ -151,7 +172,7 @@ object VolumeController {
 
     private fun resolveMethod(): AudioControlMethod {
         return if (SettingsStore.audioControlMethod == AudioControlMethod.AUTO) {
-            if (HardwareInfo.isHeadUnit()) AudioControlMethod.BROADCAST_UNIVERSAL else AudioControlMethod.ANDROID_STANDARD
+            if (HardwareInfo.isHeadUnit()) AudioControlMethod.FYT_DUDU_MCU else AudioControlMethod.ANDROID_STANDARD
         } else {
             SettingsStore.audioControlMethod
         }
