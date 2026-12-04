@@ -453,4 +453,444 @@ class SmartDriveService : Service(), LocationListener {
     @SuppressLint("WakelockTimeout")
     private fun acquireVoiceWakeLock() {
         try {
-            if (voiceWake
+            if (voiceWakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                voiceWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmartDriveSuite::VoiceWakeLock")
+            }
+            if (voiceWakeLock?.isHeld == false) {
+                voiceWakeLock?.acquire()
+            }
+        } catch (_: Exception) { }
+    }
+
+    private fun releaseVoiceWakeLock() {
+        try {
+            if (voiceWakeLock?.isHeld == true) {
+                voiceWakeLock?.release()
+            }
+        } catch (_: Exception) { }
+    }
+
+    private fun handleCallRouting(callState: String?) {
+        if (!SettingsStore.splitAudioRoutingEnabled) return
+        when (callState) {
+            TelephonyManager.EXTRA_STATE_RINGING, TelephonyManager.EXTRA_STATE_OFFHOOK -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val devices = audioManager.availableCommunicationDevices
+                    val headset = devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                    }
+                    if (headset != null) {
+                        audioManager.setCommunicationDevice(headset)
+                        AppLog.i("ROUTE", "Звонок в гарнитуру: ${headset.productName}")
+                    }
+                }
+            }
+            TelephonyManager.EXTRA_STATE_IDLE -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    audioManager.clearCommunicationDevice()
+                }
+                handler.postDelayed({
+                    sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+                }, 800L)
+            }
+        }
+    }
+
+    private fun saveParkingLocation() {
+        val lat = SettingsStore.lastLatitude ?: return
+        val lon = SettingsStore.lastLongitude ?: return
+        SettingsStore.parkedLat = lat
+        SettingsStore.parkedLon = lon
+        SettingsStore.parkedTime = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
+        SettingsStore.save(this)
+        AppLog.i("PARK", "Авто припарковано: $lat, $lon (${SettingsStore.parkedTime})")
+    }
+
+    private fun openAppSettings() {
+        try {
+            val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra("OPEN_SETTINGS", true)
+            }
+            if (launchIntent != null) {
+                startActivity(launchIntent)
+            }
+        } catch (e: Exception) {
+            AppLog.e("OVERLAY", "Не удалось открыть настройки", e)
+        }
+    }
+
+    private fun applyPinnedAnchorParams(params: WindowManager.LayoutParams) {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels
+        val h = dm.heightPixels
+
+        val anchor = SettingsStore.overlaySnapAnchor
+        if (anchor == null) {
+            params.x = SettingsStore.overlayX.coerceIn(0, (w - 120).coerceAtLeast(0))
+            params.y = SettingsStore.overlayY.coerceIn(0, (h - 120).coerceAtLeast(0))
+            return
+        }
+
+        when (anchor) {
+            SnapAnchor.LEFT -> {
+                params.x = 12
+                params.y = params.y.coerceIn(80, (h - 320).coerceAtLeast(80))
+            }
+            SnapAnchor.CENTER_V -> {
+                params.x = (w / 2) - 70
+                params.y = params.y.coerceIn(80, (h - 320).coerceAtLeast(80))
+            }
+            SnapAnchor.RIGHT -> {
+                params.x = (w - 150).coerceAtLeast(12)
+                params.y = params.y.coerceIn(80, (h - 320).coerceAtLeast(80))
+            }
+            SnapAnchor.TOP -> {
+                params.y = 70
+                params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
+            }
+            SnapAnchor.CENTER_H -> {
+                params.y = (h / 2) - 70
+                params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
+            }
+            SnapAnchor.BOTTOM -> {
+                params.y = (h - 180).coerceAtLeast(70)
+                params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
+            }
+        }
+        SettingsStore.overlayX = params.x
+        SettingsStore.overlayY = params.y
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showFloatingOverlay() {
+        if (!Settings.canDrawOverlays(this) || overlayView != null) return
+        try {
+            val sc = SettingsStore.overlayScale
+            val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
+            val isNight = SettingsStore.isNightActive
+
+            lastOverlayScale = sc
+            lastOverlayOrientation = SettingsStore.overlayOrientation
+            lastOverlayAnchor = SettingsStore.overlaySnapAnchor
+            lastOverlayPinned = SettingsStore.overlayPinned
+            lastNightState = isNight
+
+            val bgColorInt = if (isNight) Color.parseColor("#F00B1120") else Color.parseColor("#F7FFFFFF")
+            val borderColorInt = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
+            val textColorInt = if (isNight) Color.WHITE else Color.parseColor("#0F172A")
+            val accentColorInt = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
+
+            val container = LinearLayout(this).apply {
+                orientation = if (isHoriz) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(
+                    (12 * sc).toInt(),
+                    (10 * sc).toInt(),
+                    (12 * sc).toInt(),
+                    (10 * sc).toInt()
+                )
+                alpha = SettingsStore.overlayAlpha
+                background = GradientDrawable().apply {
+                    setColor(bgColorInt)
+                    cornerRadius = 42f * sc
+                    setStroke((2 * sc).toInt().coerceAtLeast(1), borderColorInt)
+                }
+            }
+
+            fun makeBtn(label: String, colorOverride: Int? = null, onClick: () -> Unit): TextView = TextView(this).apply {
+                text = label
+                textSize = 18f * sc
+                setTextColor(colorOverride ?: textColorInt)
+                gravity = Gravity.CENTER
+                setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
+                setOnClickListener { onClick() }
+            }
+
+            val dragHandle = TextView(this).apply {
+                text = if (isHoriz) "⋮⋮" else "⋯⋯"
+                textSize = 15f * sc
+                setTextColor(accentColorInt)
+                gravity = Gravity.CENTER
+                setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
+            }
+
+            val settingsBtn = makeBtn("⚙️", accentColorInt) {
+                openAppSettings()
+            }
+
+            val initialMusicVis = if (audioManager.isMusicActive) View.VISIBLE else View.GONE
+            val prevBtn = makeBtn("⏮") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }.apply {
+                visibility = initialMusicVis
+            }
+            val nextBtn = makeBtn("⏭") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }.apply {
+                visibility = initialMusicVis
+            }
+            btnPrevTrack = prevBtn
+            btnNextTrack = nextBtn
+
+            val btnMinus = makeBtn("−") {
+                VolumeController.stepVolume(this, -1, showUi = true)
+                val v = VolumeController.getDisplayVolume(this)
+                overlayVolText?.text = if (SettingsStore.isMuted || v == 0) "MUTE" else "$v"
+            }
+            val btnPlus = makeBtn("+") {
+                VolumeController.stepVolume(this, 1, showUi = true)
+                val v = VolumeController.getDisplayVolume(this)
+                overlayVolText?.text = if (SettingsStore.isMuted || v == 0) "MUTE" else "$v"
+            }
+
+            val curVol = VolumeController.getDisplayVolume(this)
+            val volLabel = TextView(this).apply {
+                text = if (SettingsStore.isMuted || curVol == 0) "MUTE" else "$curVol"
+                textSize = 16f * sc
+                setTextColor(accentColorInt)
+                gravity = Gravity.CENTER
+                setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
+                setOnClickListener {
+                    openSystemVolumeSliderBar()
+                }
+            }
+            overlayVolText = volLabel
+
+            val btnMute = makeBtn("🔇") {
+                VolumeController.toggleMute(this)
+                val v = VolumeController.getDisplayVolume(this)
+                overlayVolText?.text = if (SettingsStore.isMuted || v == 0) "MUTE" else "$v"
+            }
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+            applyPinnedAnchorParams(params)
+            overlayParams = params
+
+            val pinBtn = makeBtn(if (SettingsStore.overlayPinned) "📌" else "🔓", accentColorInt) {
+                SettingsStore.overlayX = params.x
+                SettingsStore.overlayY = params.y
+                SettingsStore.overlayPinned = !SettingsStore.overlayPinned
+                SettingsStore.save(this)
+            }
+            overlayPinBtn = pinBtn
+
+            container.addView(dragHandle)
+            container.addView(settingsBtn)
+            if (isHoriz) {
+                container.addView(prevBtn)
+                container.addView(btnMinus)
+                container.addView(volLabel)
+                container.addView(btnPlus)
+                container.addView(nextBtn)
+            } else {
+                container.addView(nextBtn)
+                container.addView(btnPlus)
+                container.addView(volLabel)
+                container.addView(btnMinus)
+                container.addView(prevBtn)
+            }
+            container.addView(btnMute)
+            container.addView(pinBtn)
+
+            var initX = 0
+            var initY = 0
+            var downX = 0f
+            var downY = 0f
+            var isDragging = false
+
+            val freeDragListener = View.OnTouchListener { _, event ->
+                if (SettingsStore.overlayPinned) return@OnTouchListener false
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initX = params.x
+                        initY = params.y
+                        downX = event.rawX
+                        downY = event.rawY
+                        isDragging = false
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = event.rawX - downX
+                        val dy = event.rawY - downY
+                        if (abs(dx) > 6f || abs(dy) > 6f) {
+                            isDragging = true
+                            params.x = (initX + dx.toInt()).coerceAtLeast(0)
+                            params.y = (initY + dy.toInt()).coerceAtLeast(0)
+                            try {
+                                windowManager.updateViewLayout(container, params)
+                            } catch (_: Exception) { }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (isDragging) {
+                            SettingsStore.overlayX = params.x
+                            SettingsStore.overlayY = params.y
+                            SettingsStore.overlaySnapAnchor = null
+                            SettingsStore.save(this)
+                            isDragging = false
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            dragHandle.setOnTouchListener(freeDragListener)
+
+            container.setOnTouchListener { _, event ->
+                if (!SettingsStore.overlaySwipesEnabled) return@setOnTouchListener false
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = event.rawX
+                        downY = event.rawY
+                        false
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        val dx = event.rawX - downX
+                        val dy = event.rawY - downY
+                        if (abs(dx) > 70f && abs(dx) > abs(dy) * 1.4f) {
+                            if (dx > 0) sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                            else sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
+                }
+            }
+
+            windowManager.addView(container, params)
+            overlayView = container
+        } catch (e: Exception) {
+            AppLog.e("OVERLAY", "Ошибка создания окна управления", e)
+        }
+    }
+
+    private fun removeFloatingOverlay() {
+        overlayView?.let {
+            try { windowManager.removeView(it) } catch (_: Exception) { }
+            overlayView = null
+            overlayParams = null
+            overlayVolText = null
+            overlayPinBtn = null
+            btnPrevTrack = null
+            btnNextTrack = null
+        }
+    }
+
+    private fun openSystemVolumeSliderBar() {
+        try {
+            audioManager.adjustSuggestedStreamVolume(
+                AudioManager.ADJUST_SAME,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.FLAG_SHOW_UI
+            )
+            audioManager.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                AudioManager.ADJUST_SAME,
+                AudioManager.FLAG_SHOW_UI
+            )
+            sendBroadcast(Intent("com.syu.ms.action.SHOW_VOLUME"))
+            sendBroadcast(Intent("com.dudu.action.SHOW_VOLUME_BAR"))
+        } catch (e: Exception) {
+            AppLog.e("AUDIO", "Не удалось открыть системный слайдер", e)
+        }
+    }
+
+    private fun sendMediaKey(keyCode: Int) {
+        val now = SystemClock.uptimeMillis()
+        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+    }
+
+    private fun buildNotificationText(): String {
+        val speed = round(SettingsStore.currentSpeedKmh).toInt()
+        val vol = VolumeController.getDisplayVolume(this)
+        val parts = mutableListOf(
+            AppStrings.tr("Скорость: $speed км/ч", "Speed: $speed km/h"),
+            AppStrings.tr("Громкость: $vol", "Volume: $vol")
+        )
+        if (SettingsStore.overlayEnabled) {
+            parts.add(AppStrings.tr("Окно управления: ВКЛ", "Control Window: ON"))
+        }
+        if (SettingsStore.voiceAssistantEnabled) {
+            val wName = SettingsStore.wakeWord.replaceFirstChar { it.uppercase() }.ifBlank {
+                AppStrings.tr("Марчик", "Marchik")
+            }
+            parts.add("$wName: ${AppStrings.tr("ВКЛ", "ON")}")
+        }
+        return parts.joinToString("  •  ")
+    }
+
+    private fun buildNotification(text: String = buildNotificationText()): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Smart Drive Suite")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
+            .setContentIntent(pendingIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
+    private fun startForegroundNotification() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Smart Drive Suite", NotificationManager.IMPORTANCE_LOW).apply {
+                    setShowBadge(false)
+                }
+            )
+        }
+        val notification = buildNotification()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } catch (_: Exception) {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(controlLoop)
+        releaseVoiceWakeLock()
+        removeFloatingOverlay()
+        voiceEngine?.stop()
+        try {
+            unregisterReceiver(canSpeedReceiver)
+            unregisterReceiver(driveEventsReceiver)
+            locationManager.removeUpdates(this)
+            locationManager.unregisterGnssStatusCallback(gnssCallback)
+        } catch (_: Exception) { }
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
