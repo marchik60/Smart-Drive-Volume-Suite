@@ -3,12 +3,12 @@ package com.smartvolume.pro.audio
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
+import android.os.SystemClock
 import android.provider.Settings
-import com.smartvolume.pro.data.AppLog
+import android.view.KeyEvent
 import com.smartvolume.pro.data.AudioControlMethod
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
-import com.smartvolume.pro.service.HotspotAccessibilityService
 
 object VolumeController {
 
@@ -89,11 +89,15 @@ object VolumeController {
                 virtualHeadUnitVolume = clamped
                 val diff = clamped - prev
                 if (diff != 0) {
-                    val sent = HotspotAccessibilityService.sendVolumeStep(diff > 0)
-                    if (!sent) {
-                        val sysTarget = clamped.coerceIn(0, sysMax)
-                        am.setStreamVolume(AudioManager.STREAM_MUSIC, sysTarget, flags)
+                    val steps = kotlin.math.abs(diff).coerceAtMost(5)
+                    val keyCode = if (diff > 0) KeyEvent.KEYCODE_VOLUME_UP else KeyEvent.KEYCODE_VOLUME_DOWN
+                    repeat(steps) {
+                        val now = SystemClock.uptimeMillis()
+                        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+                        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
                     }
+                    val sysTarget = clamped.coerceIn(0, sysMax)
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, sysTarget, flags)
                 }
             }
 
@@ -160,15 +164,14 @@ object VolumeController {
     }
 
     private fun sendHeadUnitMcuVolume(context: Context, vol: Int, maxVol: Int, delta: Int) {
-        // 1. Запись в Settings.System (работает на многих FYT / Teyes / Topway)
         try {
             if (Settings.System.canWrite(context)) {
                 Settings.System.putInt(context.contentResolver, "volume_music_speaker", vol)
                 Settings.System.putInt(context.contentResolver, "av_volume", vol)
+                Settings.System.putInt(context.contentResolver, "com.syu.ms.vol", vol)
             }
         } catch (_: Exception) { }
 
-        // 2. FYT / Teyes CC3 / DUDU Launcher broadcasts
         val broadcasts = listOf(
             Intent("com.syu.ms.action.VOLUME").apply {
                 putExtra("volume", vol)
@@ -191,12 +194,21 @@ object VolumeController {
             } catch (_: Exception) { }
         }
 
-        // 3. Пошаговые MCU-коды (Microntek / MTC / KSW / Topway), если есть дельта
         if (delta != 0) {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val steps = kotlin.math.abs(delta).coerceAtMost(5)
-            val keyCode = if (delta > 0) 19 else 20 // MTC Vol+ / Vol-
+            val keyCode = if (delta > 0) 19 else 20
+            val androidKey = if (delta > 0) KeyEvent.KEYCODE_VOLUME_UP else KeyEvent.KEYCODE_VOLUME_DOWN
+            val actFyt = if (delta > 0) "com.syu.ms.action.VOLUME_UP" else "com.syu.ms.action.VOLUME_DOWN"
+            val actDudu = if (delta > 0) "com.dudu.service.VOLUME_UP" else "com.dudu.service.VOLUME_DOWN"
+
             repeat(steps) {
+                val now = SystemClock.uptimeMillis()
+                am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, androidKey, 0))
+                am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, androidKey, 0))
                 try {
+                    context.sendBroadcast(Intent(actFyt))
+                    context.sendBroadcast(Intent(actDudu))
                     context.sendBroadcast(Intent("com.microntek.irkeyDown").apply {
                         putExtra("keyCode", keyCode)
                     })
