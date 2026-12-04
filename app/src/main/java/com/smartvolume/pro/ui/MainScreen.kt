@@ -1164,7 +1164,7 @@ private fun LogsModalDialog(isNight: Boolean, onDismiss: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     AppLog.entries.reversed().forEach { line ->
-                        Text(text = line, color = textSecondary, fontSize = 12.sp)
+                        Text(text = line.toString(), color = textSecondary, fontSize = 12.sp)
                     }
                 }
             }
