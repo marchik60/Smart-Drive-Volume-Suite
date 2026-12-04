@@ -46,8 +46,9 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
-      - name: Upload APK artifact
+          - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SmartDriveSuite-v0.5-beta
+          name: SmartDriveSuite-v0.6-beta
           path: app/build/outputs/apk/debug/app-debug.apk
+
