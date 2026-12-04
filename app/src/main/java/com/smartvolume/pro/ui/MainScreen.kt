@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -29,7 +32,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -201,7 +207,7 @@ fun MainScreen(
                                 border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.35f))
                             ) {
                                 Text(
-                                    text = "PRO BETA 0.9",
+                                    text = "PRO BETA 1.2",
                                     color = accentBlue,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -599,12 +605,10 @@ private fun SpeedBoostCurveChart(
             fun xOf(spd: Float): Float = padLeft + (spd.coerceIn(0f, maxSpeedAxis) / maxSpeedAxis) * chartW
             fun yOf(bst: Float): Float = padTop + chartH - (bst.coerceIn(0f, maxBoostAxis) / maxBoostAxis) * chartH
 
-            // Горизонтальная сетка (шаги усиления +3, +6, +9, +12)
             for (step in listOf(0f, 3f, 6f, 9f, 12f)) {
                 val y = yOf(step)
                 drawLine(gridColor, Offset(padLeft, y), Offset(w - padRight, y), strokeWidth = 1.5f)
             }
-            // Вертикальная сетка (30, 60, 90, 120 км/ч)
             for (spd in listOf(30f, 60f, 90f, 120f)) {
                 val x = xOf(spd)
                 drawLine(gridColor, Offset(x, padTop), Offset(x, h - padBottom), strokeWidth = 1.5f)
@@ -618,7 +622,6 @@ private fun SpeedBoostCurveChart(
                 Offset(xOf(maxSpeedAxis), yOf(b3))
             )
 
-            // Заливка под кривой
             val fillPath = Path().apply {
                 moveTo(pts.first().x, h - padBottom)
                 pts.forEach { lineTo(it.x, it.y) }
@@ -627,20 +630,17 @@ private fun SpeedBoostCurveChart(
             }
             drawPath(fillPath, color = fillAreaColor)
 
-            // Линия кривой
             val linePath = Path().apply {
                 moveTo(pts.first().x, pts.first().y)
                 pts.drop(1).forEach { lineTo(it.x, it.y) }
             }
             drawPath(linePath, color = accentBlue, style = Stroke(width = 4.5f, cap = StrokeCap.Round))
 
-            // Узловые точки
             pts.drop(1).dropLast(1).forEach { pt ->
                 drawCircle(color = Color.White, radius = 8f, center = pt)
                 drawCircle(color = accentBlue, radius = 5.5f, center = pt)
             }
 
-            // Текущая скорость (вертикальный маркер)
             val curX = xOf(curSpd)
             drawLine(
                 color = Color(0xFF10B981),
@@ -655,6 +655,7 @@ private fun SpeedBoostCurveChart(
 @Composable
 private fun SettingsModalDialog(isNight: Boolean, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val cardBg = if (isNight) Color(0xFF0F172A) else Color.White
     val textPrimary = if (isNight) Color(0xFFF8FAFC) else Color(0xFF0F172A)
     val textSecondary = if (isNight) Color(0xFF94A3B8) else Color(0xFF64748B)
@@ -663,6 +664,21 @@ private fun SettingsModalDialog(isNight: Boolean, onDismiss: () -> Unit) {
     val softFill = if (isNight) Color(0xFF1E293B) else Color(0xFFF8FAFC)
 
     var selectedTab by remember { mutableStateOf(0) }
+    var wakeWordInput by remember { mutableStateOf(SettingsStore.wakeWord) }
+
+    fun confirmWakeWord() {
+        val cleaned = wakeWordInput.trim().ifBlank { "марчик" }
+        wakeWordInput = cleaned
+        SettingsStore.wakeWord = cleaned
+        SettingsStore.voiceRequireWakeWord = true
+        SettingsStore.save(context)
+        focusManager.clearFocus()
+        Toast.makeText(
+            context,
+            AppStrings.tr("Имя ассистента сохранено: «$cleaned»", "Assistant name saved: \"$cleaned\""),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -741,14 +757,12 @@ private fun SettingsModalDialog(isNight: Boolean, onDismiss: () -> Unit) {
                 ) {
                     when (selectedTab) {
                         0 -> {
-                            // Интерактивный график регулировки звука от скорости
                             SpeedBoostCurveChart(
                                 isNight = isNight,
                                 accentBlue = accentBlue,
                                 textSecondary = textSecondary
                             )
 
-                            // Компактные карточки 3 контрольных точек на графике
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -967,26 +981,52 @@ private fun SettingsModalDialog(isNight: Boolean, onDismiss: () -> Unit) {
                             )
 
                             OutlinedTextField(
-                                value = SettingsStore.wakeWord,
-                                onValueChange = {
-                                    SettingsStore.wakeWord = it
-                                    SettingsStore.save(context)
+                                value = wakeWordInput,
+                                onValueChange = { wakeWordInput = it },
+                                label = {
+                                    Text(
+                                        text = AppStrings.tr("Имя ассистента (слово-активатор)", "Assistant Name (Wake Word)"),
+                                        color = textSecondary
+                                    )
                                 },
-                                label = { Text(AppStrings.tr("Имя ассистента (слово-активатор)", "Assistant Name (Wake Word)")) },
+                                textStyle = TextStyle(
+                                    color = textPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
                                 singleLine = true,
+                                trailingIcon = {
+                                    IconButton(onClick = { confirmWakeWord() }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = AppStrings.tr("Подтвердить имя", "Confirm name"),
+                                            tint = Color(0xFF10B981)
+                                        )
+                                    }
+                                },
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { confirmWakeWord() }),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = textPrimary,
+                                    unfocusedTextColor = textPrimary,
+                                    cursorColor = accentBlue,
+                                    focusedBorderColor = accentBlue,
+                                    unfocusedBorderColor = borderCol,
+                                    focusedContainerColor = softFill,
+                                    unfocusedContainerColor = softFill
+                                ),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
 
-                            SettingSwitchRow(
-                                title = AppStrings.tr("Требовать имя ассистента", "Require Wake Word"),
-                                subtitle = AppStrings.tr("Защита от ложных срабатываний на радио и музыку", "Prevent false triggers from radio and music"),
-                                checked = SettingsStore.voiceRequireWakeWord,
-                                textPrimary = textPrimary,
-                                textSecondary = textSecondary
-                            ) {
-                                SettingsStore.voiceRequireWakeWord = it
-                                SettingsStore.save(context)
-                            }
+                            Text(
+                                text = AppStrings.tr(
+                                    "Ассистент отзывается только при обращении по имени «${SettingsStore.wakeWord}».",
+                                    "Assistant responds only when called by name \"${SettingsStore.wakeWord}\"."
+                                ),
+                                color = textSecondary,
+                                fontSize = 12.sp
+                            )
 
                             Text(
                                 text = AppStrings.tr("Статус: ${SettingsStore.voiceEngineStatus}", "Status: ${SettingsStore.voiceEngineStatus}"),
@@ -1185,7 +1225,7 @@ private fun SettingsModalDialog(isNight: Boolean, onDismiss: () -> Unit) {
 
                         4 -> {
                             Text(
-                                text = "Smart Drive Suite v0.9 beta",
+                                text = "Smart Drive Suite v1.2 beta",
                                 color = textPrimary,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
