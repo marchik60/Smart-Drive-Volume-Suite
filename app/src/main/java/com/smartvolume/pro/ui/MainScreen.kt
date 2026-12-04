@@ -1,896 +1,1173 @@
-package com.smartvolume.pro.service
+package com.smartvolume.pro.ui
 
-import android.Manifest
-import android.annotation.SuppressLint
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothDevice
-import android.content.BroadcastReceiver
-import android.content.Context
+import android.app.Activity
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.pm.PackageManager
-import android.content.pm.ServiceInfo
-import android.graphics.Color
-import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
-import android.location.GnssStatus
-import android.location.Location
-import android.location.LocationListener
-import android.location.LocationManager
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
-import android.os.Build
-import android.os.Handler
-import android.os.IBinder
-import android.os.Looper
-import android.os.PowerManager
-import android.os.SystemClock
+import android.content.res.Configuration
+import android.net.Uri
 import android.provider.Settings
-import android.telephony.TelephonyManager
-import android.view.Gravity
-import android.view.KeyEvent
-import android.view.MotionEvent
-import android.view.View
-import android.view.WindowManager
-import android.widget.LinearLayout
-import android.widget.TextView
-import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
-import com.smartvolume.pro.MainActivity
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.smartvolume.pro.audio.VolumeController
-import com.smartvolume.pro.data.AppLog
-import com.smartvolume.pro.data.AppStrings
-import com.smartvolume.pro.data.HardwareInfo
-import com.smartvolume.pro.data.OverlayOrientation
-import com.smartvolume.pro.data.SettingsStore
-import com.smartvolume.pro.data.SnapAnchor
-import com.smartvolume.pro.data.SpeedSourceMode
+import com.smartvolume.pro.data.*
+import com.smartvolume.pro.service.SmartDriveService
 import com.smartvolume.pro.voice.OfflineVoiceEngine
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.round
+import com.smartvolume.pro.voice.SpeechEngineCheckResult
+import kotlin.math.roundToInt
 
-class SmartDriveService : Service(), LocationListener {
+@Composable
+fun MainScreen(
+    openSettingsInitially: Boolean = false,
+    onRequestPermissions: () -> Unit
+) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isNight = SettingsStore.isNightActive
 
-    companion object {
-        private const val CHANNEL_ID = "smart_drive_suite_channel"
-        private const val NOTIFICATION_ID = 1001
+    val isLandscape = when (SettingsStore.screenOrientationMode) {
+        ScreenOrientationMode.LANDSCAPE -> true
+        ScreenOrientationMode.PORTRAIT -> false
+        ScreenOrientationMode.AUTO -> configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     }
 
-    private lateinit var audioManager: AudioManager
-    private lateinit var locationManager: LocationManager
-    private lateinit var windowManager: WindowManager
-    private val handler = Handler(Looper.getMainLooper())
+    val bgColor = if (isNight) Color(0xFF070B14) else Color(0xFFF1F5F9)
+    val cardBg = if (isNight) Color(0xFF0F172A) else Color.White
+    val cardBorder = if (isNight) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+    val textPrimary = if (isNight) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+    val textSecondary = if (isNight) Color(0xFF94A3B8) else Color(0xFF64748B)
+    val accentBlue = if (isNight) Color(0xFF38BDF8) else Color(0xFF2563EB)
+    val softFill = if (isNight) Color(0xFF1E293B) else Color(0xFFF8FAFC)
 
-    private var voiceWakeLock: PowerManager.WakeLock? = null
-    private var voiceEngine: OfflineVoiceEngine? = null
-    private var isVoiceEngineStarted = false
+    var showSettings by remember { mutableStateOf(openSettingsInitially) }
+    var showLogs by remember { mutableStateOf(false) }
+    var speechCheckDialog by remember { mutableStateOf<SpeechEngineCheckResult?>(null) }
 
-    private var lastGpsTime = 0L
-    private var lastGpsSpeed = 0f
-    private var lastCanTime = 0L
-    private var lastCanSpeed = 0f
-
-    private var lastAppliedBoost = 0
-    private var speedStableSince = 0L
-    private var pendingTargetBoost = 0
-    private var stoppedSince = 0L
-    private var isTrafficMuted = false
-    private var speedOver20Since = 0L
-    private var lastNotifText = ""
-
-    private var overlayView: View? = null
-    private var overlayParams: WindowManager.LayoutParams? = null
-    private var overlayVolText: TextView? = null
-    private var overlayPinBtn: TextView? = null
-    private var btnPrevTrack: TextView? = null
-    private var btnNextTrack: TextView? = null
-    private var lastOverlayScale = 1.0f
-    private var lastOverlayOrientation = OverlayOrientation.VERTICAL
-    private var lastOverlayAnchor: SnapAnchor? = null
-    private var lastOverlayPinned = false
-    private var lastNightState = true
-
-    private val gnssCallback = object : GnssStatus.Callback() {
-        override fun onSatelliteStatusChanged(status: GnssStatus) {
-            var usedCount = 0
-            for (i in 0 until status.satelliteCount) {
-                if (status.usedInFix(i)) usedCount++
-            }
-            SettingsStore.connectedSatellites = usedCount
-        }
-    }
-
-    private val canSpeedReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            val action = intent?.action ?: return
-            val extras = intent.extras ?: return
-            if (action.contains("VOLUME", ignoreCase = true)) return
-
-            val speedKeys = listOf("speed", "car_speed", "vehicle_speed", "value", "val", "data")
-            for (k in speedKeys) {
-                if (extras.containsKey(k)) {
-                    val v = extras.get(k)
-                    val spd = when (v) {
-                        is Float -> v
-                        is Int -> v.toFloat()
-                        is Double -> v.toFloat()
-                        is String -> v.toFloatOrNull() ?: -1f
-                        else -> -1f
-                    }
-                    if (spd in 0f..320f) {
-                        if (lastCanTime == 0L) AppLog.i("CAN", "Активен CAN-канал: $action")
-                        lastCanSpeed = spd
-                        lastCanTime = System.currentTimeMillis()
-                        return
-                    }
-                }
+    LaunchedEffect(Unit) {
+        VolumeController.autoDetectAndInit(context)
+        OfflineVoiceEngine.checkSpeechCapabilities(context) { result ->
+            if (!result.isRecognizerAvailable || !result.isTtsAndLanguageReady) {
+                speechCheckDialog = result
             }
         }
     }
 
-    private val driveEventsReceiver = object : BroadcastReceiver() {
-        @SuppressLint("MissingPermission")
-        override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                BluetoothDevice.ACTION_ACL_CONNECTED -> {
-                    val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+    LaunchedEffect(openSettingsInitially) {
+        if (openSettingsInitially) showSettings = true
+    }
+
+    val speedKmh = SettingsStore.currentSpeedKmh.roundToInt()
+    val boost = SettingsStore.currentVolumeBoost
+    val baseVol = SettingsStore.baseVolume
+    val totalVol = VolumeController.getDisplayVolume(context)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(Brush.linearGradient(listOf(Color(0xFF2563EB), Color(0xFF06B6D4)))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
                     }
-                    val devName = try { device?.name ?: "" } catch (_: Exception) { "" }
-                    onBluetoothDeviceConnected(devName)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "Smart Drive Suite",
+                        color = textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
-                BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED -> {
-                    val state = intent.getIntExtra(BluetoothAdapter.EXTRA_CONNECTION_STATE, BluetoothAdapter.STATE_DISCONNECTED)
-                    val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        onClick = { showLogs = true },
+                        shape = RoundedCornerShape(12.dp),
+                        color = cardBg,
+                        border = BorderStroke(1.dp, cardBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Terminal, contentDescription = null, tint = textSecondary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(AppStrings.tr("Лог", "Log"), color = textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        }
                     }
-                    val devName = try { device?.name ?: "" } catch (_: Exception) { "" }
-                    if (state == BluetoothAdapter.STATE_CONNECTED) {
-                        onBluetoothDeviceConnected(devName)
-                    } else if (state == BluetoothAdapter.STATE_DISCONNECTED) {
-                        onBluetoothDeviceDisconnected(devName)
+
+                    Surface(
+                        onClick = { showSettings = true },
+                        shape = RoundedCornerShape(12.dp),
+                        color = cardBg,
+                        border = BorderStroke(1.dp, cardBorder)
+                    ) {
+                        Box(modifier = Modifier.padding(8.dp), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Settings, contentDescription = null, tint = textPrimary, modifier = Modifier.size(20.dp))
+                        }
                     }
-                }
-                BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
-                    val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-                    }
-                    val devName = try { device?.name ?: "" } catch (_: Exception) { "" }
-                    onBluetoothDeviceDisconnected(devName)
-                }
-                TelephonyManager.ACTION_PHONE_STATE_CHANGED -> {
-                    handleCallRouting(intent.getStringExtra(TelephonyManager.EXTRA_STATE))
                 }
             }
-        }
-    }
 
-    private fun onBluetoothDeviceConnected(devName: String) {
-        val filter = SettingsStore.carBluetoothName.trim()
-        if (filter.isNotEmpty() && !devName.contains(filter, ignoreCase = true)) return
+            Spacer(Modifier.height(10.dp))
 
-        if (!SettingsStore.isCarConnected) {
-            SettingsStore.isCarConnected = true
-            AppLog.i("BT", "Соединение с авто установлено: ${devName.ifEmpty { "Bluetooth" }}")
-        }
-        if (SettingsStore.autoHotspotOnBt && !HardwareInfo.isHeadUnit()) {
-            AppLog.i("HOTSPOT", "Автозапуск раздачи Wi-Fi по Bluetooth...")
-            HotspotAccessibilityService.triggerHotspotToggle(this, true)
-            handler.postDelayed({
-                if (!SettingsStore.isHotspotActive) {
-                    HotspotAccessibilityService.triggerHotspotToggle(this, true)
+            val speedAndTogglesCard: @Composable (Modifier) -> Unit = { mod ->
+                Surface(
+                    modifier = mod,
+                    shape = RoundedCornerShape(24.dp),
+                    color = cardBg,
+                    border = BorderStroke(1.dp, cardBorder)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when (SettingsStore.activeSpeedSource) {
+                                                "CAN" -> Color(0xFF10B981)
+                                                "GPS" -> Color(0xFF38BDF8)
+                                                else -> Color(0xFFF59E0B)
+                                            }
+                                        )
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = AppStrings.translateSpeedSource(SettingsStore.activeSpeedSource),
+                                    color = when (SettingsStore.activeSpeedSource) {
+                                        "CAN" -> Color(0xFF10B981)
+                                        "GPS" -> accentBlue
+                                        else -> Color(0xFFF59E0B)
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = accentBlue.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.35f))
+                            ) {
+                                Text(
+                                    text = "PRO BETA 0.8",
+                                    color = accentBlue,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "$speedKmh",
+                                color = textPrimary,
+                                fontSize = if (isLandscape) 64.sp else 76.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                lineHeight = if (isLandscape) 66.sp else 78.sp
+                            )
+                            Text(
+                                text = AppStrings.tr("км/ч", "km/h"),
+                                color = textSecondary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    if (!Settings.canDrawOverlays(context)) {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                Uri.parse("package:${context.packageName}")
+                                            )
+                                        )
+                                    } else {
+                                        SettingsStore.overlayEnabled = !SettingsStore.overlayEnabled
+                                        SettingsStore.save(context)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (SettingsStore.overlayEnabled) accentBlue.copy(alpha = 0.15f) else softFill,
+                                border = BorderStroke(1.dp, if (SettingsStore.overlayEnabled) accentBlue else cardBorder)
+                            ) {
+                                Text(
+                                    text = AppStrings.tr(
+                                        if (SettingsStore.overlayEnabled) "Окно управления: ВКЛ" else "Окно управления: ВЫКЛ",
+                                        if (SettingsStore.overlayEnabled) "Control Win: ON" else "Control Win: OFF"
+                                    ),
+                                    color = if (SettingsStore.overlayEnabled) accentBlue else textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                                    maxLines = 1
+                                )
+                            }
+
+                            val wakeDisplay = SettingsStore.wakeWord.replaceFirstChar { it.uppercase() }.ifBlank {
+                                AppStrings.tr("Марчик", "Marchik")
+                            }
+                            Surface(
+                                onClick = {
+                                    val nextState = !SettingsStore.voiceAssistantEnabled
+                                    if (nextState) {
+                                        onRequestPermissions()
+                                        OfflineVoiceEngine.checkSpeechCapabilities(context) { res ->
+                                            if (!res.isRecognizerAvailable || !res.isTtsAndLanguageReady) {
+                                                speechCheckDialog = res
+                                            }
+                                        }
+                                    }
+                                    SettingsStore.voiceAssistantEnabled = nextState
+                                    SettingsStore.save(context)
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (SettingsStore.voiceAssistantEnabled) Color(0xFF10B981).copy(alpha = 0.15f) else softFill,
+                                border = BorderStroke(1.dp, if (SettingsStore.voiceAssistantEnabled) Color(0xFF10B981) else cardBorder)
+                            ) {
+                                Text(
+                                    text = "$wakeDisplay: ${if (SettingsStore.voiceAssistantEnabled) AppStrings.tr("ВКЛ", "ON") else AppStrings.tr("ВЫКЛ", "OFF")}",
+                                    color = if (SettingsStore.voiceAssistantEnabled) Color(0xFF10B981) else textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
-            }, 1800L)
-        }
-    }
-
-    private fun onBluetoothDeviceDisconnected(devName: String) {
-        val filter = SettingsStore.carBluetoothName.trim()
-        if (filter.isNotEmpty() && !devName.contains(filter, ignoreCase = true)) return
-
-        if (SettingsStore.isCarConnected) {
-            SettingsStore.isCarConnected = false
-            saveParkingLocation()
-            if (SettingsStore.autoHotspotOnBt && !HardwareInfo.isHeadUnit()) {
-                HotspotAccessibilityService.triggerHotspotToggle(this, false)
             }
-        }
-    }
 
-    private val controlLoop = object : Runnable {
-        override fun run() {
-            updateMainLoop()
-            val delay = if (HardwareInfo.isLowEndCpu()) 600L else 350L
-            handler.postDelayed(this, delay)
-        }
-    }
+            val controlCard: @Composable (Modifier) -> Unit = { mod ->
+                Surface(
+                    modifier = mod,
+                    shape = RoundedCornerShape(24.dp),
+                    color = cardBg,
+                    border = BorderStroke(1.dp, cardBorder)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = AppStrings.tr("Автогромкость", "Auto Volume"),
+                                color = textPrimary,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Switch(
+                                checked = SettingsStore.isEnabled,
+                                onCheckedChange = {
+                                    SettingsStore.isEnabled = it
+                                    SettingsStore.save(context)
+                                }
+                            )
+                        }
 
-    override fun onCreate() {
-        super.onCreate()
-        SettingsStore.load(this)
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PresetMode.values().forEach { mode ->
+                                val selected = SettingsStore.activePreset == mode
+                                Surface(
+                                    onClick = {
+                                        SettingsStore.applyPreset(mode)
+                                        SettingsStore.save(context)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) accentBlue else softFill,
+                                    border = BorderStroke(1.dp, if (selected) accentBlue else cardBorder)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 9.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = AppStrings.presetName(mode),
+                                            color = if (selected) Color.White else textPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
-        voiceEngine = OfflineVoiceEngine(this)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = if (SettingsStore.isMuted) "MUTE" else "+$boost",
+                                color = if (SettingsStore.isMuted) Color(0xFFEF4444) else textPrimary,
+                                fontSize = if (isLandscape) 34.sp else 40.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = AppStrings.tr("База: $baseVol  |  Итого: $totalVol", "Base: $baseVol  |  Total: $totalVol"),
+                                color = textSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
 
-        startForegroundNotification()
-        registerReceivers()
-        startGpsUpdates()
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    val lat = SettingsStore.parkedLat
+                                    val lon = SettingsStore.parkedLon
+                                    if (lat != null && lon != null) {
+                                        val uri = Uri.parse("geo:$lat,$lon?q=$lat,$lon(Car)")
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                    } else {
+                                        AppLog.i("PARK", AppStrings.tr("Координаты парковки ещё не сохранены", "Parking spot not saved yet"))
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = accentBlue)
+                            ) {
+                                Icon(Icons.Rounded.DirectionsCar, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (SettingsStore.parkedTime.isNotEmpty())
+                                        AppStrings.tr("Найти авто (${SettingsStore.parkedTime})", "Find Car (${SettingsStore.parkedTime})")
+                                    else
+                                        AppStrings.tr("Найти автомобиль", "Find My Car"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                            }
 
-        VolumeController.autoDetectAndInit(this)
-        VolumeController.syncFromSystem(this)
-        if (SettingsStore.safeStartEnabled && SettingsStore.baseVolume > SettingsStore.safeStartVolume) {
-            SettingsStore.baseVolume = SettingsStore.safeStartVolume
-            VolumeController.applyTargetVolume(this, SettingsStore.safeStartVolume, showSystemUi = false)
-            AppLog.i("AUDIO", "Безопасный старт: установлено ${SettingsStore.safeStartVolume}")
-        }
-
-        if (SettingsStore.overlayEnabled) showFloatingOverlay()
-        if (SettingsStore.voiceAssistantEnabled) {
-            acquireVoiceWakeLock()
-            voiceEngine?.start()
-            isVoiceEngineStarted = true
-        }
-
-        AppLog.i("SERVICE", "Smart Drive Suite запущен. ${HardwareInfo.getPlatformSummary(this)}")
-        handler.post(controlLoop)
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        return START_STICKY
-    }
-
-    @SuppressLint("UnspecifiedRegisterReceiverFlag")
-    private fun registerReceivers() {
-        try {
-            val sysFilter = IntentFilter().apply {
-                addAction("com.syu.ms.canbus.speed")
-                addAction("com.syu.ms.action.SPEED")
-                addAction("com.dudu.canbus.SPEED_CHANGED")
-                addAction("com.dudu.action.SPEED")
-                addAction("com.ts.can.SPEED_INFO")
-                addAction("com.tw.canbus.SPEED")
-                addAction("com.tw.carinfoservice.action.SPEED")
-                addAction("com.microntek.speed")
-                addAction("android.intent.action.CAR_SPEED")
+                            OutlinedButton(
+                                onClick = {
+                                    context.stopService(Intent(context, SmartDriveService::class.java))
+                                    (context as? Activity)?.finishAffinity()
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(42.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444))
+                            ) {
+                                Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = AppStrings.tr("Выход", "Exit"),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    }
+                }
             }
-            val driveFilter = IntentFilter().apply {
-                addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
-                addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
-                addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
-                addAction(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(canSpeedReceiver, sysFilter, RECEIVER_EXPORTED)
-                registerReceiver(driveEventsReceiver, driveFilter, RECEIVER_EXPORTED)
+
+            if (isLandscape) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    speedAndTogglesCard(Modifier.weight(1f).fillMaxHeight())
+                    controlCard(Modifier.weight(1.1f).fillMaxHeight())
+                }
             } else {
-                registerReceiver(canSpeedReceiver, sysFilter)
-                registerReceiver(driveEventsReceiver, driveFilter)
-            }
-        } catch (e: Exception) {
-            AppLog.e("INIT", "Ошибка регистрации приёмников", e)
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun startGpsUpdates() {
-        try {
-            val minTime = if (HardwareInfo.isLowEndCpu()) 1000L else 400L
-            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, minTime, 0f, this)
-            locationManager.registerGnssStatusCallback(gnssCallback, handler)
-        } catch (e: Exception) {
-            AppLog.e("GPS", "Нет доступа к GPS", e)
-        }
-    }
-
-    override fun onLocationChanged(location: Location) {
-        SettingsStore.lastLatitude = location.latitude
-        SettingsStore.lastLongitude = location.longitude
-        if (location.hasSpeed() && location.accuracy <= 25f) {
-            lastGpsSpeed = location.speed * 3.6f
-            lastGpsTime = System.currentTimeMillis()
-        }
-    }
-
-    private fun updateMainLoop() {
-        val now = System.currentTimeMillis()
-        val resolvedNight = SettingsStore.resolveIsNight(this)
-        SettingsStore.isNightActive = resolvedNight
-
-        val gpsValid = (now - lastGpsTime) < 2500L
-        val canValid = (now - lastCanTime) < 2500L
-
-        val rawSpeed = when (SettingsStore.speedSourceMode) {
-            SpeedSourceMode.GPS_ONLY -> {
-                SettingsStore.activeSpeedSource = if (gpsValid) "GPS" else "ПОИСК"
-                if (gpsValid) lastGpsSpeed else 0f
-            }
-            SpeedSourceMode.CAN_ONLY -> {
-                SettingsStore.activeSpeedSource = if (canValid) "CAN" else "НЕТ CAN"
-                if (canValid) lastCanSpeed else 0f
-            }
-            SpeedSourceMode.HYBRID -> when {
-                canValid -> {
-                    SettingsStore.activeSpeedSource = "CAN"
-                    lastCanSpeed
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    speedAndTogglesCard(Modifier.weight(0.95f).fillMaxWidth())
+                    controlCard(Modifier.weight(1.05f).fillMaxWidth())
                 }
-                gpsValid -> {
-                    SettingsStore.activeSpeedSource = "GPS"
-                    lastGpsSpeed
-                }
-                else -> {
-                    SettingsStore.activeSpeedSource = "ПОИСК"
-                    0f
-                }
-            }
-        }
-
-        val calibratedSpeed = (rawSpeed * (1f + SettingsStore.speedCalibrationPercent / 100f)).coerceAtLeast(0f)
-        SettingsStore.currentSpeedKmh = calibratedSpeed
-
-        if (!HardwareInfo.isHeadUnit() && SettingsStore.autoHotspotOnSpeed20 && !SettingsStore.isHotspotActive) {
-            if (calibratedSpeed > 20f) {
-                if (speedOver20Since == 0L) speedOver20Since = now
-                if ((now - speedOver20Since) > 4000L) {
-                    HotspotAccessibilityService.triggerHotspotToggle(this, true)
-                }
-            } else {
-                speedOver20Since = 0L
-            }
-        }
-
-        VolumeController.syncFromSystem(this)
-
-        if (SettingsStore.overlayEnabled) {
-            val anchorChanged = lastOverlayAnchor != SettingsStore.overlaySnapAnchor
-            val needRebuild = overlayView == null ||
-                abs(lastOverlayScale - SettingsStore.overlayScale) > 0.02f ||
-                lastOverlayOrientation != SettingsStore.overlayOrientation ||
-                lastOverlayPinned != SettingsStore.overlayPinned ||
-                anchorChanged ||
-                lastNightState != resolvedNight
-
-            if (needRebuild) {
-                removeFloatingOverlay()
-                showFloatingOverlay()
-            }
-
-            val dispVol = VolumeController.getDisplayVolume(this)
-            overlayVolText?.text = if (SettingsStore.isMuted || dispVol == 0) "MUTE" else "$dispVol"
-            overlayPinBtn?.text = if (SettingsStore.overlayPinned) "📌" else "🔓"
-
-            val musicPlaying = audioManager.isMusicActive
-            val vis = if (musicPlaying) View.VISIBLE else View.GONE
-            if (btnPrevTrack?.visibility != vis) btnPrevTrack?.visibility = vis
-            if (btnNextTrack?.visibility != vis) btnNextTrack?.visibility = vis
-        } else if (overlayView != null) {
-            removeFloatingOverlay()
-        }
-
-        if (SettingsStore.voiceAssistantEnabled) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                SettingsStore.voiceEngineStatus = AppStrings.tr("Нет разрешения на микрофон!", "Microphone permission denied!")
-            } else {
-                acquireVoiceWakeLock()
-                if (!isVoiceEngineStarted) {
-                    voiceEngine?.start()
-                    isVoiceEngineStarted = true
-                }
-            }
-        } else {
-            releaseVoiceWakeLock()
-            if (isVoiceEngineStarted) {
-                voiceEngine?.stop()
-                isVoiceEngineStarted = false
-            }
-            SettingsStore.voiceEngineStatus = AppStrings.tr("Выключен", "Disabled")
-        }
-
-        if (!SettingsStore.isEnabled) {
-            SettingsStore.currentVolumeBoost = 0
-            lastAppliedBoost = 0
-        } else {
-            if (SettingsStore.trafficLightMuteEnabled && calibratedSpeed < 2f && SettingsStore.activeSpeedSource != "ПОИСК") {
-                if (stoppedSince == 0L) stoppedSince = now
-                if (!isTrafficMuted && (now - stoppedSince) > 5000L) {
-                    isTrafficMuted = true
-                    VolumeController.stepVolume(this, -2, showUi = false)
-                    AppLog.i("AUDIO", "Умный светофор: приглушение -2")
-                }
-            } else {
-                stoppedSince = 0L
-                if (isTrafficMuted) {
-                    isTrafficMuted = false
-                    VolumeController.stepVolume(this, 2, showUi = false)
-                }
-            }
-
-            val targetBoost = SettingsStore.calculateTargetBoost(calibratedSpeed)
-            if (targetBoost != pendingTargetBoost) {
-                pendingTargetBoost = targetBoost
-                speedStableSince = now
-            }
-
-            val holdMillis = SettingsStore.smoothingSeconds * 1000L
-            if (pendingTargetBoost != lastAppliedBoost && (now - speedStableSince) >= holdMillis) {
-                lastAppliedBoost += if (pendingTargetBoost > lastAppliedBoost) 1 else -1
-                SettingsStore.currentVolumeBoost = lastAppliedBoost
-                if (!isTrafficMuted && !SettingsStore.isMuted) {
-                    val max = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
-                    val targetTotal = (SettingsStore.baseVolume + lastAppliedBoost).coerceIn(0, max)
-                    VolumeController.applyTargetVolume(this, targetTotal, showSystemUi = false)
-                }
-                speedStableSince = now
-            }
-        }
-
-        val newNotifText = buildNotificationText()
-        if (newNotifText != lastNotifText) {
-            lastNotifText = newNotifText
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIFICATION_ID, buildNotification(newNotifText))
-        }
-    }
-
-    @SuppressLint("WakelockTimeout")
-    private fun acquireVoiceWakeLock() {
-        try {
-            if (voiceWakeLock == null) {
-                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-                voiceWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmartDriveSuite::VoiceWakeLock")
-            }
-            if (voiceWakeLock?.isHeld == false) {
-                voiceWakeLock?.acquire()
-            }
-        } catch (_: Exception) { }
-    }
-
-    private fun releaseVoiceWakeLock() {
-        try {
-            if (voiceWakeLock?.isHeld == true) {
-                voiceWakeLock?.release()
-            }
-        } catch (_: Exception) { }
-    }
-
-    private fun handleCallRouting(callState: String?) {
-        if (!SettingsStore.splitAudioRoutingEnabled) return
-        when (callState) {
-            TelephonyManager.EXTRA_STATE_RINGING, TelephonyManager.EXTRA_STATE_OFFHOOK -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val devices = audioManager.availableCommunicationDevices
-                    val headset = devices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-                    }
-                    if (headset != null) {
-                        audioManager.setCommunicationDevice(headset)
-                        AppLog.i("ROUTE", "Звонок в гарнитуру: ${headset.productName}")
-                    }
-                }
-            }
-            TelephonyManager.EXTRA_STATE_IDLE -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    audioManager.clearCommunicationDevice()
-                }
-                handler.postDelayed({
-                    sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-                }, 800L)
             }
         }
     }
 
-    private fun saveParkingLocation() {
-        val lat = SettingsStore.lastLatitude ?: return
-        val lon = SettingsStore.lastLongitude ?: return
-        SettingsStore.parkedLat = lat
-        SettingsStore.parkedLon = lon
-        SettingsStore.parkedTime = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
-        SettingsStore.save(this)
-        AppLog.i("PARK", "Авто припарковано: $lat, $lon (${SettingsStore.parkedTime})")
-    }
-
-    private fun openAppSettings() {
-        try {
-            val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                putExtra("OPEN_SETTINGS", true)
-            }
-            if (launchIntent != null) {
-                startActivity(launchIntent)
-            }
-        } catch (e: Exception) {
-            AppLog.e("OVERLAY", "Не удалось открыть настройки", e)
-        }
-    }
-
-    private fun applyPinnedAnchorParams(params: WindowManager.LayoutParams) {
-        val dm = resources.displayMetrics
-        val w = dm.widthPixels
-        val h = dm.heightPixels
-
-        val anchor = SettingsStore.overlaySnapAnchor
-        if (anchor == null) {
-            params.x = SettingsStore.overlayX.coerceIn(0, (w - 120).coerceAtLeast(0))
-            params.y = SettingsStore.overlayY.coerceIn(0, (h - 120).coerceAtLeast(0))
-            return
-        }
-
-        when (anchor) {
-            SnapAnchor.LEFT -> {
-                params.x = 12
-                params.y = params.y.coerceIn(80, (h - 320).coerceAtLeast(80))
-            }
-            SnapAnchor.CENTER_V -> {
-                params.x = (w / 2) - 70
-                params.y = params.y.coerceIn(80, (h - 320).coerceAtLeast(80))
-            }
-            SnapAnchor.RIGHT -> {
-                params.x = (w - 150).coerceAtLeast(12)
-                params.y = params.y.coerceIn(80, (h - 320).coerceAtLeast(80))
-            }
-            SnapAnchor.TOP -> {
-                params.y = 70
-                params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
-            }
-            SnapAnchor.CENTER_H -> {
-                params.y = (h / 2) - 70
-                params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
-            }
-            SnapAnchor.BOTTOM -> {
-                params.y = (h - 180).coerceAtLeast(70)
-                params.x = params.x.coerceIn(24, (w - 420).coerceAtLeast(24))
-            }
-        }
-        SettingsStore.overlayX = params.x
-        SettingsStore.overlayY = params.y
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun showFloatingOverlay() {
-        if (!Settings.canDrawOverlays(this) || overlayView != null) return
-        try {
-            val sc = SettingsStore.overlayScale
-            val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
-            val isNight = SettingsStore.isNightActive
-
-            lastOverlayScale = sc
-            lastOverlayOrientation = SettingsStore.overlayOrientation
-            lastOverlayAnchor = SettingsStore.overlaySnapAnchor
-            lastOverlayPinned = SettingsStore.overlayPinned
-            lastNightState = isNight
-
-            val bgColorInt = if (isNight) Color.parseColor("#F00B1120") else Color.parseColor("#F7FFFFFF")
-            val borderColorInt = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
-            val textColorInt = if (isNight) Color.WHITE else Color.parseColor("#0F172A")
-            val accentColorInt = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
-
-            val container = LinearLayout(this).apply {
-                orientation = if (isHoriz) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(
-                    (12 * sc).toInt(),
-                    (10 * sc).toInt(),
-                    (12 * sc).toInt(),
-                    (10 * sc).toInt()
+    speechCheckDialog?.let { info ->
+        AlertDialog(
+            onDismissRequest = { speechCheckDialog = null },
+            title = {
+                Text(
+                    text = AppStrings.tr("Требуется голосовой компонент", "Voice Component Required"),
+                    fontWeight = FontWeight.Bold
                 )
-                alpha = SettingsStore.overlayAlpha
-                background = GradientDrawable().apply {
-                    setColor(bgColorInt)
-                    cornerRadius = 42f * sc
-                    setStroke((2 * sc).toInt().coerceAtLeast(1), borderColorInt)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = AppStrings.tr(
+                            "На устройстве не обнаружены компоненты для голосового управления:",
+                            "Required voice control components are missing on this device:"
+                        )
+                    )
+                    Text(
+                        text = info.missingDetails,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFEF4444)
+                    )
+                    if (info.hasInternet) {
+                        Text(
+                            text = AppStrings.tr(
+                                "Интернет-соединение активно. Скачать и установить недостающий языковой/голосовой пакет сейчас?",
+                                "Internet connection is active. Download and install the missing speech/language pack now?"
+                            )
+                        )
+                    } else {
+                        Text(
+                            text = AppStrings.tr(
+                                "Подключение к интернету отсутствует.\n\nПодключите интернет и установите вручную:\nНастройки Android → Система → Язык и ввод → Синтез речи / Распознавание речи Google → Офлайн-распознавание → Русский.",
+                                "No internet connection.\n\nConnect to the internet and install manually:\nAndroid Settings → System → Languages & input → Text-to-speech / Google Speech Recognition → Offline speech recognition → English."
+                            ),
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        speechCheckDialog = null
+                        OfflineVoiceEngine.openInstallVoiceData(context)
+                    }
+                ) {
+                    Text(
+                        if (info.hasInternet)
+                            AppStrings.tr("Скачать сейчас", "Download Now")
+                        else
+                            AppStrings.tr("Открыть настройки речи", "Open Speech Settings")
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { speechCheckDialog = null }) {
+                    Text(AppStrings.tr("Позже", "Later"))
                 }
             }
-
-            fun makeBtn(label: String, colorOverride: Int? = null, onClick: () -> Unit): TextView = TextView(this).apply {
-                text = label
-                textSize = 18f * sc
-                setTextColor(colorOverride ?: textColorInt)
-                gravity = Gravity.CENTER
-                setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
-                setOnClickListener { onClick() }
-            }
-
-            val dragHandle = TextView(this).apply {
-                text = if (isHoriz) "⋮⋮" else "⋯⋯"
-                textSize = 15f * sc
-                setTextColor(accentColorInt)
-                gravity = Gravity.CENTER
-                setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
-            }
-
-            val settingsBtn = makeBtn("⚙️", accentColorInt) {
-                openAppSettings()
-            }
-
-            val initialMusicVis = if (audioManager.isMusicActive) View.VISIBLE else View.GONE
-            val prevBtn = makeBtn("⏮") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }.apply {
-                visibility = initialMusicVis
-            }
-            val nextBtn = makeBtn("⏭") { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }.apply {
-                visibility = initialMusicVis
-            }
-            btnPrevTrack = prevBtn
-            btnNextTrack = nextBtn
-
-            val btnMinus = makeBtn("−") {
-                VolumeController.stepVolume(this, -1, showUi = true)
-                val v = VolumeController.getDisplayVolume(this)
-                overlayVolText?.text = if (SettingsStore.isMuted || v == 0) "MUTE" else "$v"
-            }
-            val btnPlus = makeBtn("+") {
-                VolumeController.stepVolume(this, 1, showUi = true)
-                val v = VolumeController.getDisplayVolume(this)
-                overlayVolText?.text = if (SettingsStore.isMuted || v == 0) "MUTE" else "$v"
-            }
-
-            val curVol = VolumeController.getDisplayVolume(this)
-            val volLabel = TextView(this).apply {
-                text = if (SettingsStore.isMuted || curVol == 0) "MUTE" else "$curVol"
-                textSize = 16f * sc
-                setTextColor(accentColorInt)
-                gravity = Gravity.CENTER
-                setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
-                setOnClickListener {
-                    openSystemVolumeSliderBar()
-                }
-            }
-            overlayVolText = volLabel
-
-            val btnMute = makeBtn("🔇") {
-                VolumeController.toggleMute(this)
-                val v = VolumeController.getDisplayVolume(this)
-                overlayVolText?.text = if (SettingsStore.isMuted || v == 0) "MUTE" else "$v"
-            }
-
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-            }
-            applyPinnedAnchorParams(params)
-            overlayParams = params
-
-            val pinBtn = makeBtn(if (SettingsStore.overlayPinned) "📌" else "🔓", accentColorInt) {
-                SettingsStore.overlayX = params.x
-                SettingsStore.overlayY = params.y
-                SettingsStore.overlayPinned = !SettingsStore.overlayPinned
-                SettingsStore.save(this)
-            }
-            overlayPinBtn = pinBtn
-
-            container.addView(dragHandle)
-            container.addView(settingsBtn)
-            if (isHoriz) {
-                container.addView(prevBtn)
-                container.addView(btnMinus)
-                container.addView(volLabel)
-                container.addView(btnPlus)
-                container.addView(nextBtn)
-            } else {
-                container.addView(nextBtn)
-                container.addView(btnPlus)
-                container.addView(volLabel)
-                container.addView(btnMinus)
-                container.addView(prevBtn)
-            }
-            container.addView(btnMute)
-            container.addView(pinBtn)
-
-            var initX = 0
-            var initY = 0
-            var downX = 0f
-            var downY = 0f
-            var isDragging = false
-
-            val freeDragListener = View.OnTouchListener { _, event ->
-                if (SettingsStore.overlayPinned) return@OnTouchListener false
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        initX = params.x
-                        initY = params.y
-                        downX = event.rawX
-                        downY = event.rawY
-                        isDragging = false
-                        true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dx = event.rawX - downX
-                        val dy = event.rawY - downY
-                        if (abs(dx) > 6f || abs(dy) > 6f) {
-                            isDragging = true
-                            params.x = (initX + dx.toInt()).coerceAtLeast(0)
-                            params.y = (initY + dy.toInt()).coerceAtLeast(0)
-                            try {
-                                windowManager.updateViewLayout(container, params)
-                            } catch (_: Exception) { }
-                        }
-                        true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (isDragging) {
-                            SettingsStore.overlayX = params.x
-                            SettingsStore.overlayY = params.y
-                            SettingsStore.overlaySnapAnchor = null
-                            SettingsStore.save(this)
-                            isDragging = false
-                        }
-                        true
-                    }
-                    else -> false
-                }
-            }
-
-            dragHandle.setOnTouchListener(freeDragListener)
-
-            container.setOnTouchListener { _, event ->
-                if (!SettingsStore.overlaySwipesEnabled) return@setOnTouchListener false
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        downX = event.rawX
-                        downY = event.rawY
-                        false
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        val dx = event.rawX - downX
-                        val dy = event.rawY - downY
-                        if (abs(dx) > 70f && abs(dx) > abs(dy) * 1.4f) {
-                            if (dx > 0) sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-                            else sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    else -> false
-                }
-            }
-
-            windowManager.addView(container, params)
-            overlayView = container
-        } catch (e: Exception) {
-            AppLog.e("OVERLAY", "Ошибка создания окна управления", e)
-        }
-    }
-
-    private fun removeFloatingOverlay() {
-        overlayView?.let {
-            try { windowManager.removeView(it) } catch (_: Exception) { }
-            overlayView = null
-            overlayParams = null
-            overlayVolText = null
-            overlayPinBtn = null
-            btnPrevTrack = null
-            btnNextTrack = null
-        }
-    }
-
-    private fun openSystemVolumeSliderBar() {
-        try {
-            audioManager.adjustSuggestedStreamVolume(
-                AudioManager.ADJUST_SAME,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.FLAG_SHOW_UI
-            )
-            audioManager.adjustStreamVolume(
-                AudioManager.STREAM_MUSIC,
-                AudioManager.ADJUST_SAME,
-                AudioManager.FLAG_SHOW_UI
-            )
-            sendBroadcast(Intent("com.syu.ms.action.SHOW_VOLUME"))
-            sendBroadcast(Intent("com.dudu.action.SHOW_VOLUME_BAR"))
-        } catch (e: Exception) {
-            AppLog.e("AUDIO", "Не удалось открыть системный слайдер", e)
-        }
-    }
-
-    private fun sendMediaKey(keyCode: Int) {
-        val now = SystemClock.uptimeMillis()
-        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
-        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
-    }
-
-    private fun buildNotificationText(): String {
-        val speed = round(SettingsStore.currentSpeedKmh).toInt()
-        val vol = VolumeController.getDisplayVolume(this)
-        val parts = mutableListOf(
-            AppStrings.tr("Скорость: $speed км/ч", "Speed: $speed km/h"),
-            AppStrings.tr("Громкость: $vol", "Volume: $vol")
         )
-        if (SettingsStore.overlayEnabled) {
-            parts.add(AppStrings.tr("Окно управления: ВКЛ", "Control Window: ON"))
-        }
-        if (SettingsStore.voiceAssistantEnabled) {
-            val wName = SettingsStore.wakeWord.replaceFirstChar { it.uppercase() }.ifBlank {
-                AppStrings.tr("Марчик", "Marchik")
-            }
-            parts.add("$wName: ${AppStrings.tr("ВКЛ", "ON")}")
-        }
-        return parts.joinToString("  •  ")
     }
 
-    private fun buildNotification(text: String = buildNotificationText()): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    if (showSettings) {
+        SettingsModalDialog(
+            isNight = isNight,
+            onDismiss = { showSettings = false }
         )
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Smart Drive Suite")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
-            .setContentIntent(pendingIntent)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
     }
 
-    private fun startForegroundNotification() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Smart Drive Suite", NotificationManager.IMPORTANCE_LOW).apply {
-                    setShowBadge(false)
-                }
-            )
-        }
-        val notification = buildNotification()
+    if (showLogs) {
+        LogsModalDialog(
+            isNight = isNight,
+            onDismiss = { showLogs = false }
+        )
+    }
+}
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+@Composable
+private fun SettingsModalDialog(isNight: Boolean, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val cardBg = if (isNight) Color(0xFF0F172A) else Color.White
+    val textPrimary = if (isNight) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+    val textSecondary = if (isNight) Color(0xFF94A3B8) else Color(0xFF64748B)
+    val accentBlue = if (isNight) Color(0xFF38BDF8) else Color(0xFF2563EB)
+    val borderCol = if (isNight) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+
+    var selectedTab by remember { mutableStateOf(0) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .fillMaxHeight(0.88f),
+            shape = RoundedCornerShape(24.dp),
+            color = cardBg,
+            border = BorderStroke(1.dp, borderCol)
+        ) {
+            Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = AppStrings.tr("Настройки", "Settings"),
+                        color = textPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = null, tint = textPrimary)
+                    }
+                }
+
+                val tabs = listOf(
+                    AppStrings.tr("Кривая", "Curve"),
+                    AppStrings.tr("Окно/Голос", "Window/Voice"),
+                    AppStrings.tr("Смартфон", "Phone"),
+                    AppStrings.tr("Экран/Язык", "Screen/Lang"),
+                    AppStrings.tr("Pro и ID", "Pro & ID")
                 )
-            } catch (_: Exception) {
-                startForeground(NOTIFICATION_ID, notification)
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        tabs.take(3).forEachIndexed { idx, title ->
+                            TabChip(
+                                title = title,
+                                selected = selectedTab == idx,
+                                accentBlue = accentBlue,
+                                textPrimary = textPrimary,
+                                borderCol = borderCol,
+                                modifier = Modifier.weight(1f),
+                                onClick = { selectedTab = idx }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        tabs.drop(3).forEachIndexed { idx, title ->
+                            val realIdx = idx + 3
+                            TabChip(
+                                title = title,
+                                selected = selectedTab == realIdx,
+                                accentBlue = accentBlue,
+                                textPrimary = textPrimary,
+                                borderCol = borderCol,
+                                modifier = Modifier.weight(1f),
+                                onClick = { selectedTab = realIdx }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    when (selectedTab) {
+                        0 -> {
+                            Text(
+                                text = AppStrings.tr("Точки скорости и усиления", "Speed & Boost Points"),
+                                color = textPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val labels = listOf(
+                                AppStrings.tr("Старт скорости (км/ч)", "Start Speed (km/h)") to SettingsStore.speedStep1,
+                                AppStrings.tr("Усиление 1 (+шагов)", "Boost 1 (+steps)") to SettingsStore.boostStep1,
+                                AppStrings.tr("Средняя скорость (км/ч)", "Mid Speed (km/h)") to SettingsStore.speedStep2,
+                                AppStrings.tr("Усиление 2 (+шагов)", "Boost 2 (+steps)") to SettingsStore.boostStep2,
+                                AppStrings.tr("Высокая скорость (км/ч)", "High Speed (km/h)") to SettingsStore.speedStep3,
+                                AppStrings.tr("Усиление 3 (+шагов)", "Boost 3 (+steps)") to SettingsStore.boostStep3,
+                                AppStrings.tr("Плавность реакции (сек)", "Smoothing (sec)") to SettingsStore.smoothingSeconds
+                            )
+                            labels.forEachIndexed { idx, (label, value) ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(label, color = textPrimary, fontSize = 14.sp)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = {
+                                            when (idx) {
+                                                0 -> SettingsStore.speedStep1 = (SettingsStore.speedStep1 - 5).coerceAtLeast(10)
+                                                1 -> SettingsStore.boostStep1 = (SettingsStore.boostStep1 - 1).coerceAtLeast(0)
+                                                2 -> SettingsStore.speedStep2 = (SettingsStore.speedStep2 - 5).coerceAtLeast(30)
+                                                3 -> SettingsStore.boostStep2 = (SettingsStore.boostStep2 - 1).coerceAtLeast(1)
+                                                4 -> SettingsStore.speedStep3 = (SettingsStore.speedStep3 - 5).coerceAtLeast(60)
+                                                5 -> SettingsStore.boostStep3 = (SettingsStore.boostStep3 - 1).coerceAtLeast(2)
+                                                6 -> SettingsStore.smoothingSeconds = (SettingsStore.smoothingSeconds - 1).coerceAtLeast(1)
+                                            }
+                                            SettingsStore.activePreset = PresetMode.CUSTOM
+                                            SettingsStore.save(context)
+                                        }) {
+                                            Text("−", color = accentBlue, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Text("$value", color = textPrimary, fontWeight = FontWeight.Bold)
+                                        IconButton(onClick = {
+                                            when (idx) {
+                                                0 -> SettingsStore.speedStep1 = (SettingsStore.speedStep1 + 5).coerceAtMost(80)
+                                                1 -> SettingsStore.boostStep1 = (SettingsStore.boostStep1 + 1).coerceAtMost(10)
+                                                2 -> SettingsStore.speedStep2 = (SettingsStore.speedStep2 + 5).coerceAtMost(120)
+                                                3 -> SettingsStore.boostStep2 = (SettingsStore.boostStep2 + 1).coerceAtMost(15)
+                                                4 -> SettingsStore.speedStep3 = (SettingsStore.speedStep3 + 5).coerceAtMost(180)
+                                                5 -> SettingsStore.boostStep3 = (SettingsStore.boostStep3 + 1).coerceAtMost(20)
+                                                6 -> SettingsStore.smoothingSeconds = (SettingsStore.smoothingSeconds + 1).coerceAtMost(8)
+                                            }
+                                            SettingsStore.activePreset = PresetMode.CUSTOM
+                                            SettingsStore.save(context)
+                                        }) {
+                                            Text("+", color = accentBlue, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+
+                            SettingSwitchRow(
+                                title = AppStrings.tr("Безопасный старт", "Safe Start"),
+                                subtitle = AppStrings.tr("Ограничить громкость при запуске (${SettingsStore.safeStartVolume})", "Limit startup volume (${SettingsStore.safeStartVolume})"),
+                                checked = SettingsStore.safeStartEnabled,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary
+                            ) {
+                                SettingsStore.safeStartEnabled = it
+                                SettingsStore.save(context)
+                            }
+
+                            SettingSwitchRow(
+                                title = AppStrings.tr("Умный светофор", "Smart Traffic Light"),
+                                subtitle = AppStrings.tr("Приглушать на -2 при полной остановке", "Dim by -2 when stopped"),
+                                checked = SettingsStore.trafficLightMuteEnabled,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary
+                            ) {
+                                SettingsStore.trafficLightMuteEnabled = it
+                                SettingsStore.save(context)
+                            }
+                        }
+
+                        1 -> {
+                            Text(
+                                text = AppStrings.tr("Окно управления", "Control Window"),
+                                color = textPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OverlayOrientation.values().forEach { ori ->
+                                    val sel = SettingsStore.overlayOrientation == ori
+                                    TabChip(
+                                        title = if (ori == OverlayOrientation.VERTICAL)
+                                            AppStrings.tr("Вертикальное", "Vertical")
+                                        else
+                                            AppStrings.tr("Горизонтальное", "Horizontal"),
+                                        selected = sel,
+                                        accentBlue = accentBlue,
+                                        textPrimary = textPrimary,
+                                        borderCol = borderCol,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            SettingsStore.overlayOrientation = ori
+                                            SettingsStore.overlaySnapAnchor = null
+                                            SettingsStore.save(context)
+                                        }
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = AppStrings.tr("Масштаб окна: ${(SettingsStore.overlayScale * 100).roundToInt()}%", "Window Scale: ${(SettingsStore.overlayScale * 100).roundToInt()}%"),
+                                color = textPrimary,
+                                fontSize = 14.sp
+                            )
+                            Slider(
+                                value = SettingsStore.overlayScale,
+                                onValueChange = {
+                                    SettingsStore.overlayScale = it
+                                    SettingsStore.save(context)
+                                },
+                                valueRange = 0.7f..1.6f
+                            )
+
+                            Text(
+                                text = AppStrings.tr("Прозрачность: ${(SettingsStore.overlayAlpha * 100).roundToInt()}%", "Opacity: ${(SettingsStore.overlayAlpha * 100).roundToInt()}%"),
+                                color = textPrimary,
+                                fontSize = 14.sp
+                            )
+                            Slider(
+                                value = SettingsStore.overlayAlpha,
+                                onValueChange = {
+                                    SettingsStore.overlayAlpha = it
+                                    SettingsStore.save(context)
+                                },
+                                valueRange = 0.35f..1.0f
+                            )
+
+                            SettingSwitchRow(
+                                title = AppStrings.tr("Свайпы по окну управления", "Control Window Swipes"),
+                                subtitle = AppStrings.tr("Переключение треков свайпом влево/вправо", "Swipe left/right to switch tracks"),
+                                checked = SettingsStore.overlaySwipesEnabled,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary
+                            ) {
+                                SettingsStore.overlaySwipesEnabled = it
+                                SettingsStore.save(context)
+                            }
+
+                            Text(
+                                text = AppStrings.tr("Закрепить у края экрана", "Pin to Screen Edge"),
+                                color = textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val anchors = if (SettingsStore.overlayOrientation == OverlayOrientation.VERTICAL) {
+                                listOf(
+                                    SnapAnchor.LEFT to AppStrings.tr("Слева", "Left"),
+                                    SnapAnchor.CENTER_V to AppStrings.tr("По центру", "Center"),
+                                    SnapAnchor.RIGHT to AppStrings.tr("Справа", "Right")
+                                )
+                            } else {
+                                listOf(
+                                    SnapAnchor.TOP to AppStrings.tr("Сверху", "Top"),
+                                    SnapAnchor.CENTER_H to AppStrings.tr("По центру", "Center"),
+                                    SnapAnchor.BOTTOM to AppStrings.tr("Снизу", "Bottom")
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                anchors.forEach { (anc, label) ->
+                                    TabChip(
+                                        title = label,
+                                        selected = SettingsStore.overlaySnapAnchor == anc,
+                                        accentBlue = accentBlue,
+                                        textPrimary = textPrimary,
+                                        borderCol = borderCol,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            SettingsStore.overlaySnapAnchor = anc
+                                            SettingsStore.overlayPinned = true
+                                            SettingsStore.save(context)
+                                        }
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = borderCol)
+
+                            Text(
+                                text = AppStrings.tr("Голосовой помощник", "Voice Assistant"),
+                                color = textPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            OutlinedTextField(
+                                value = SettingsStore.wakeWord,
+                                onValueChange = {
+                                    SettingsStore.wakeWord = it
+                                    SettingsStore.save(context)
+                                },
+                                label = { Text(AppStrings.tr("Имя ассистента (слово-активатор)", "Assistant Name (Wake Word)")) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            SettingSwitchRow(
+                                title = AppStrings.tr("Требовать имя ассистента", "Require Wake Word"),
+                                subtitle = AppStrings.tr("Защита от ложных срабатываний на радио и музыку", "Prevent false triggers from radio and music"),
+                                checked = SettingsStore.voiceRequireWakeWord,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary
+                            ) {
+                                SettingsStore.voiceRequireWakeWord = it
+                                SettingsStore.save(context)
+                            }
+
+                            Text(
+                                text = AppStrings.tr("Статус: ${SettingsStore.voiceEngineStatus}", "Status: ${SettingsStore.voiceEngineStatus}"),
+                                color = accentBlue,
+                                fontSize = 13.sp
+                            )
+                            if (SettingsStore.lastVoiceHeard.isNotEmpty()) {
+                                Text(
+                                    text = AppStrings.tr("Последняя фраза: «${SettingsStore.lastVoiceHeard}»", "Last heard: \"${SettingsStore.lastVoiceHeard}\""),
+                                    color = textSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        2 -> {
+                            Text(
+                                text = AppStrings.tr("Автоматизация смартфона", "Smartphone Automation"),
+                                color = textPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            SettingSwitchRow(
+                                title = AppStrings.tr("Точка доступа при подключении Bluetooth", "Hotspot on Bluetooth Connect"),
+                                subtitle = AppStrings.tr("Автоматически раздавать Wi-Fi для магнитолы", "Auto-enable Wi-Fi hotspot for head unit"),
+                                checked = SettingsStore.autoHotspotOnBt,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary
+                            ) {
+                                SettingsStore.autoHotspotOnBt = it
+                                SettingsStore.save(context)
+                            }
+                            SettingSwitchRow(
+                                title = AppStrings.tr("Точка доступа при скорости > 20 км/ч", "Hotspot at Speed > 20 km/h"),
+                                subtitle = AppStrings.tr("Запуск раздачи Wi-Fi при начале движения", "Start hotspot when driving starts"),
+                                checked = SettingsStore.autoHotspotOnSpeed20,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary
+                            ) {
+                                SettingsStore.autoHotspotOnSpeed20 = it
+                                SettingsStore.save(context)
+                            }
+                            SettingSwitchRow(
+                                title = AppStrings.tr("Разделение звука при звонке", "Split Call Audio Routing"),
+                                subtitle = AppStrings.tr("Переводить вызов на Bluetooth-гарнитуру", "Route calls to Bluetooth headset"),
+                                checked = SettingsStore.splitAudioRoutingEnabled,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary
+                            ) {
+                                SettingsStore.splitAudioRoutingEnabled = it
+                                SettingsStore.save(context)
+                            }
+                        }
+
+                        3 -> {
+                            Text(
+                                text = AppStrings.tr("Язык интерфейса / Language", "Interface Language / Язык"),
+                                color = textPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                AppLanguage.values().forEach { lang ->
+                                    val label = when (lang) {
+                                        AppLanguage.AUTO -> AppStrings.tr("Авто", "Auto")
+                                        AppLanguage.RU -> "Русский"
+                                        AppLanguage.EN -> "English"
+                                    }
+                                    TabChip(
+                                        title = label,
+                                        selected = SettingsStore.appLanguage == lang,
+                                        accentBlue = accentBlue,
+                                        textPrimary = textPrimary,
+                                        borderCol = borderCol,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            SettingsStore.appLanguage = lang
+                                            SettingsStore.save(context)
+                                        }
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = borderCol)
+
+                            Text(
+                                text = AppStrings.tr("Источник скорости", "Speed Source"),
+                                color = textPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            SpeedSourceMode.values().forEach { mode ->
+                                val label = when (mode) {
+                                    SpeedSourceMode.HYBRID -> AppStrings.tr("Гибрид (GPS + CAN)", "Hybrid (GPS + CAN)")
+                                    SpeedSourceMode.GPS_ONLY -> AppStrings.tr("Только GPS", "GPS Only")
+                                    SpeedSourceMode.CAN_ONLY -> AppStrings.tr("Только CAN (FYT/DUDU)", "CAN Only (FYT/DUDU)")
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            SettingsStore.speedSourceMode = mode
+                                            SettingsStore.save(context)
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = SettingsStore.speedSourceMode == mode,
+                                        onClick = {
+                                            SettingsStore.speedSourceMode = mode
+                                            SettingsStore.save(context)
+                                        }
+                                    )
+                                    Text(label, color = textPrimary, fontSize = 14.sp)
+                                }
+                            }
+
+                            HorizontalDivider(color = borderCol)
+
+                            Text(
+                                text = AppStrings.tr("Тема оформления (День / Ночь)", "Theme (Day / Night)"),
+                                color = textPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            ThemeScheduleMode.values().forEach { tMode ->
+                                val label = when (tMode) {
+                                    ThemeScheduleMode.MANUAL -> AppStrings.tr("Вручную", "Manual")
+                                    ThemeScheduleMode.BY_TIME -> AppStrings.tr("По времени (07:00 / 20:00)", "By Schedule (07:00 / 20:00)")
+                                    ThemeScheduleMode.BY_SUN -> AppStrings.tr("По восходу и закату (GPS)", "By Sunrise & Sunset (GPS)")
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            SettingsStore.themeScheduleMode = tMode
+                                            SettingsStore.save(context)
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = SettingsStore.themeScheduleMode == tMode,
+                                        onClick = {
+                                            SettingsStore.themeScheduleMode = tMode
+                                            SettingsStore.save(context)
+                                        }
+                                    )
+                                    Text(label, color = textPrimary, fontSize = 14.sp)
+                                }
+                            }
+                            if (SettingsStore.themeScheduleMode == ThemeScheduleMode.MANUAL) {
+                                SettingSwitchRow(
+                                    title = AppStrings.tr("Тёмная тема", "Dark Theme"),
+                                    subtitle = "",
+                                    checked = SettingsStore.manualDarkTheme,
+                                    textPrimary = textPrimary,
+                                    textSecondary = textSecondary
+                                ) {
+                                    SettingsStore.manualDarkTheme = it
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            HorizontalDivider(color = borderCol)
+
+                            Text(
+                                text = AppStrings.tr("Ориентация экрана", "Screen Orientation"),
+                                color = textPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            ScreenOrientationMode.values().forEach { oMode ->
+                                val label = when (oMode) {
+                                    ScreenOrientationMode.AUTO -> AppStrings.tr("Авто (по системе)", "Auto (System)")
+                                    ScreenOrientationMode.LANDSCAPE -> AppStrings.tr("Альбомная (Магнитола)", "Landscape (Head Unit)")
+                                    ScreenOrientationMode.PORTRAIT -> AppStrings.tr("Портретная (Смартфон)", "Portrait (Smartphone)")
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            SettingsStore.screenOrientationMode = oMode
+                                            SettingsStore.save(context)
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = SettingsStore.screenOrientationMode == oMode,
+                                        onClick = {
+                                            SettingsStore.screenOrientationMode = oMode
+                                            SettingsStore.save(context)
+                                        }
+                                    )
+                                    Text(label, color = textPrimary, fontSize = 14.sp)
+                                }
+                            }
+                        }
+
+                        4 -> {
+                            Text(
+                                text = "Smart Drive Suite v0.8 beta",
+                                color = textPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = HardwareInfo.getPlatformSummary(context),
+                                color = textSecondary,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = AppStrings.tr(
+                                    "Активный канал звука: ${SettingsStore.audioControlMethod.name} (определён автоматически)",
+                                    "Active audio bus: ${SettingsStore.audioControlMethod.name} (auto-detected)"
+                                ),
+                                color = accentBlue,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = AppStrings.tr(
+                                    "Спутников GPS в фиксации: ${SettingsStore.connectedSatellites}",
+                                    "GPS satellites fixed: ${SettingsStore.connectedSatellites}"
+                                ),
+                                color = textSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
             }
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
         }
     }
+}
 
-    override fun onDestroy() {
-        handler.removeCallbacks(controlLoop)
-        releaseVoiceWakeLock()
-        removeFloatingOverlay()
-        voiceEngine?.stop()
-        try {
-            unregisterReceiver(canSpeedReceiver)
-            unregisterReceiver(driveEventsReceiver)
-            locationManager.removeUpdates(this)
-            locationManager.unregisterGnssStatusCallback(gnssCallback)
-        } catch (_: Exception) { }
-        super.onDestroy()
+@Composable
+private fun TabChip(
+    title: String,
+    selected: Boolean,
+    accentBlue: Color,
+    textPrimary: Color,
+    borderCol: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) accentBlue else Color.Transparent,
+        border = BorderStroke(1.dp, if (selected) accentBlue else borderCol)
+    ) {
+        Box(
+            modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = title,
+                color = if (selected) Color.White else textPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
     }
+}
 
-    override fun onBind(intent: Intent?): IBinder? = null
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    textPrimary: Color,
+    textSecondary: Color,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            if (subtitle.isNotEmpty()) {
+                Text(subtitle, color = textSecondary, fontSize = 12.sp)
+            }
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun LogsModalDialog(isNight: Boolean, onDismiss: () -> Unit) {
+    val cardBg = if (isNight) Color(0xFF0F172A) else Color.White
+    val textPrimary = if (isNight) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+    val textSecondary = if (isNight) Color(0xFF94A3B8) else Color(0xFF64748B)
+    val borderCol = if (isNight) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .fillMaxHeight(0.8f),
+            shape = RoundedCornerShape(24.dp),
+            color = cardBg,
+            border = BorderStroke(1.dp, borderCol)
+        ) {
+            Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = AppStrings.tr("Журнал событий", "Event Log"),
+                        color = textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = null, tint = textPrimary)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AppLog.entries.reversed().forEach { line ->
+                        Text(text = line, color = textSecondary, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
 }
