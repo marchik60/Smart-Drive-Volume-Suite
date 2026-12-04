@@ -1,6 +1,8 @@
 package com.smartvolume.pro.voice
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -8,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
@@ -28,6 +31,9 @@ class OnlineAssistantHelper(private val context: Context) {
     private var isTtsReady = false
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var focusRequest: AudioFocusRequest? = null
+
+    // Защита от повторения одинаковых системных предупреждений (например, про GPS или интернет)
+    private var lastSpokenAlertKey: String = ""
 
     init {
         initTts()
@@ -64,7 +70,18 @@ class OnlineAssistantHelper(private val context: Context) {
         isTtsReady = false
     }
 
-    fun speak(text: String) {
+    fun speak(text: String, alertKey: String? = null) {
+        if (alertKey != null) {
+            if (lastSpokenAlertKey == alertKey) {
+                // Не повторяем одно и то же предупреждение повторно
+                SettingsStore.lastVoiceHeard = text
+                return
+            }
+            lastSpokenAlertKey = alertKey
+        } else {
+            lastSpokenAlertKey = ""
+        }
+
         SettingsStore.lastVoiceHeard = text
         AppLog.i("Assistant", "Ответ: $text")
         if (!isTtsReady || tts == null) {
@@ -122,17 +139,17 @@ class OnlineAssistantHelper(private val context: Context) {
             try {
                 // 1. Погода по текущему GPS
                 if (query.contains("погод") || query.contains("температур") || query.contains("weather")) {
-                    val weatherReply = fetchWeatherByGps()
-                    speak(weatherReply)
+                    fetchWeatherByGps()
                     return@thread
                 }
 
                 if (!OfflineVoiceEngine.isInternetAvailable(context)) {
                     speak(
                         AppStrings.tr(
-                            "Нет подключения к интернету для поиска ответа",
-                            "No internet connection to search for an answer"
-                        )
+                            "Нет подключения к интернету для поиска ответа.",
+                            "No internet connection to search for an answer."
+                        ),
+                        alertKey = "NO_INTERNET"
                     )
                     return@thread
                 }
@@ -144,12 +161,12 @@ class OnlineAssistantHelper(private val context: Context) {
                     "как починить", "в чем смысл", "в чём смысл", "что лучше", "сравни",
                     "why", "explain", "how to"
                 )
-                if (words.size > 9 || complexMarkers.any { query.contains(it) }) {
+                if (words.size > 10 || complexMarkers.any { query.contains(it) }) {
                     speak(complexAnswerFallback())
                     return@thread
                 }
 
-                // 3. Точные факты из Wikidata (население, площадь, высота, столица)
+                // 3. Точные факты из Wikidata + Wikipedia fallback (население, площадь, высота)
                 val factReply = tryAnswerStructuredFact(query)
                 if (factReply != null) {
                     speak(factReply)
@@ -179,25 +196,52 @@ class OnlineAssistantHelper(private val context: Context) {
         )
     }
 
-    private fun fetchWeatherByGps(): String {
+    private fun fetchWeatherByGps() {
+        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) {
+            speak(
+                AppStrings.tr(
+                    "Нет разрешения на геолокацию, откройте настройки приложения.",
+                    "Location permission is not granted."
+                ),
+                alertKey = "NO_GPS_PERM"
+            )
+            return
+        }
+
         val lat = SettingsStore.lastLatitude
         val lon = SettingsStore.lastLongitude
         if (lat == null || lon == null) {
-            return AppStrings.tr(
-                "Жду сигнал GPS, чтобы определить ваше местоположение и погоду.",
-                "Waiting for GPS signal to determine your location and weather."
+            speak(
+                AppStrings.tr(
+                    "Жду сигнал GPS, чтобы определить ваше местоположение.",
+                    "Waiting for GPS signal to determine your location."
+                ),
+                alertKey = "WAIT_GPS_FIX"
             )
+            return
         }
+
         if (!OfflineVoiceEngine.isInternetAvailable(context)) {
-            return AppStrings.tr(
-                "Нет подключения к интернету, не могу загрузить погоду.",
-                "No internet connection, unable to load weather."
+            speak(
+                AppStrings.tr(
+                    "Нет подключения к интернету, не могу загрузить погоду.",
+                    "No internet connection, unable to load weather."
+                ),
+                alertKey = "NO_INTERNET"
             )
+            return
         }
 
         val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
             "&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&wind_speed_unit=ms"
-        val jsonStr = httpGet(url) ?: return complexAnswerFallback()
+        val jsonStr = httpGet(url)
+        if (jsonStr == null) {
+            speak(complexAnswerFallback())
+            return
+        }
+
         val root = JSONObject(jsonStr)
         val current = root.getJSONObject("current")
         val temp = current.getDouble("temperature_2m").roundToInt()
@@ -209,9 +253,11 @@ class OnlineAssistantHelper(private val context: Context) {
         val tempStr = formatSignedTemp(temp)
         val feelsStr = formatSignedTemp(feels)
 
-        return AppStrings.tr(
-            "Сейчас за бортом $tempStr, ощущается как $feelsStr, $desc, ветер $wind метров в секунду.",
-            "Current temperature is $temp degrees, feels like $feels, $desc, wind $wind meters per second."
+        speak(
+            AppStrings.tr(
+                "Сейчас за бортом $tempStr, ощущается как $feelsStr, $desc, ветер $wind метров в секунду.",
+                "Current temperature is $temp degrees, feels like $feels, $desc, wind $wind meters per second."
+            )
         )
     }
 
@@ -252,63 +298,73 @@ class OnlineAssistantHelper(private val context: Context) {
     }
 
     private fun tryAnswerStructuredFact(query: String): String? {
-        // Определяем тип запрашиваемого факта
-        val isPopulation = query.contains("населен") || query.contains("жител") || query.contains("сколько людей") || query.contains("population")
+        val isPopulation = query.contains("населен") || query.contains("жител") ||
+            query.contains("сколько людей") || query.contains("сколько человек") || query.contains("population")
         val isArea = query.contains("площад") || query.contains("area")
         val isElevation = query.contains("высот") || query.contains("elevation")
 
         if (!isPopulation && !isArea && !isElevation) return null
 
-        // Извлекаем название города / страны из фразы
         val rawTarget = extractEntityFromFactQuery(query)
         if (rawTarget.length < 2) return null
 
-        // Поиск сущности в Wikidata (сначала как есть, затем с отсечением падежного окончания)
         val candidateNames = buildRussianNominativeCandidates(rawTarget)
-        var entityId: String? = null
-        var displayLabel: String = rawTarget.replaceFirstChar { it.uppercase() }
-
-        for (candidate in candidateNames) {
-            val found = searchWikidataEntity(candidate)
-            if (found != null) {
-                entityId = found.first
-                displayLabel = found.second
-                break
-            }
-        }
-        if (entityId == null) return null
-
         val propId = when {
             isPopulation -> "P1082"
             isArea -> "P2046"
             else -> "P2044"
         }
 
-        val numericValue = fetchWikidataNumericClaim(entityId, propId) ?: return null
-        val formattedNumber = formatNumberWithSpaces(numericValue)
-        val locativePlace = toRussianPrepositionalCase(displayLabel)
-
-        return when {
-            isPopulation -> AppStrings.tr(
-                "В $locativePlace население $formattedNumber человек.",
-                "The population of $displayLabel is $formattedNumber."
-            )
-            isArea -> AppStrings.tr(
-                "Площадь $displayLabel составляет $formattedNumber квадратных километров.",
-                "The area of $displayLabel is $formattedNumber square kilometers."
-            )
-            else -> AppStrings.tr(
-                "Высота $displayLabel составляет $formattedNumber метров над уровнем моря.",
-                "The elevation of $displayLabel is $formattedNumber meters."
-            )
+        for (candidate in candidateNames) {
+            val entities = searchWikidataEntities(candidate)
+            for ((entityId, displayLabel) in entities) {
+                val numericValue = fetchWikidataNumericClaim(entityId, propId)
+                if (numericValue != null && numericValue > 0L) {
+                    val formattedNumber = formatNumberWithSpaces(numericValue)
+                    val locativePlace = toRussianPrepositionalCase(displayLabel)
+                    return when {
+                        isPopulation -> AppStrings.tr(
+                            "В $locativePlace население $formattedNumber человек.",
+                            "The population of $displayLabel is $formattedNumber."
+                        )
+                        isArea -> AppStrings.tr(
+                            "Площадь $displayLabel составляет $formattedNumber квадратных километров.",
+                            "The area of $displayLabel is $formattedNumber square kilometers."
+                        )
+                        else -> AppStrings.tr(
+                            "Высота $displayLabel составляет $formattedNumber метров над уровнем моря.",
+                            "The elevation of $displayLabel is $formattedNumber meters."
+                        )
+                    }
+                }
+            }
         }
+
+        // Резервный поиск населения по статье Wikipedia, если Wikidata не ответила
+        if (isPopulation) {
+            for (candidate in candidateNames) {
+                val wikiPop = fetchPopulationFromWikipediaText(candidate)
+                if (wikiPop != null) {
+                    val (cleanCity, popNum) = wikiPop
+                    val formattedNumber = formatNumberWithSpaces(popNum)
+                    val locativePlace = toRussianPrepositionalCase(cleanCity)
+                    return AppStrings.tr(
+                        "В $locativePlace население $formattedNumber человек.",
+                        "The population of $cleanCity is $formattedNumber."
+                    )
+                }
+            }
+        }
+
+        return null
     }
 
     private fun extractEntityFromFactQuery(query: String): String {
         val stopWords = setOf(
-            "какое", "какая", "какой", "сколько", "население", "населения", "жителей",
-            "человек", "людей", "площадь", "высота", "в", "во", "на", "у", "городе",
-            "города", "стране", "страны", "сейчас", "what", "is", "the", "population", "of", "in"
+            "какое", "какая", "какой", "сколько", "население", "населения", "населению",
+            "жителей", "человек", "людей", "площадь", "высота", "в", "во", "на", "у",
+            "городе", "города", "город", "стране", "страны", "сейчас", "проживает", "живет",
+            "what", "is", "the", "population", "of", "in"
         )
         val cleaned = query
             .replace(Regex("[^\\p{L}\\p{Nd}\\s-]"), " ")
@@ -323,9 +379,13 @@ class OnlineAssistantHelper(private val context: Context) {
         if (w.length >= 4) {
             when {
                 w.endsWith("ске") || w.endsWith("цке") -> list.add(w.dropLast(1)) // Минске -> Минск
+                w.endsWith("ска") || w.endsWith("цка") -> list.add(w.dropLast(1)) // Минска -> Минск
                 w.endsWith("е") -> {
                     list.add(w.dropLast(1) + "а") // Москве -> Москва
                     list.add(w.dropLast(1))       // Питере -> Питер
+                }
+                w.endsWith("ы") -> {
+                    list.add(w.dropLast(1) + "а") // Москвы -> Москва
                 }
                 w.endsWith("и") -> {
                     list.add(w.dropLast(1) + "ь") // Твери -> Тверь, Казани -> Казань
@@ -342,7 +402,8 @@ class OnlineAssistantHelper(private val context: Context) {
         return when {
             l.endsWith("к", ignoreCase = true) || l.endsWith("г", ignoreCase = true) ||
                 l.endsWith("д", ignoreCase = true) || l.endsWith("н", ignoreCase = true) ||
-                l.endsWith("р", ignoreCase = true) || l.endsWith("л", ignoreCase = true) -> "${l}е"
+                l.endsWith("р", ignoreCase = true) || l.endsWith("л", ignoreCase = true) ||
+                l.endsWith("в", ignoreCase = true) || l.endsWith("м", ignoreCase = true) -> "${l}е"
             l.endsWith("а", ignoreCase = true) -> l.dropLast(1) + "е"
             l.endsWith("я", ignoreCase = true) -> l.dropLast(1) + "и"
             l.endsWith("ь", ignoreCase = true) -> l.dropLast(1) + "и"
@@ -350,18 +411,21 @@ class OnlineAssistantHelper(private val context: Context) {
         }
     }
 
-    private fun searchWikidataEntity(term: String): Pair<String, String>? {
+    private fun searchWikidataEntities(term: String): List<Pair<String, String>> {
         val lang = if (AppStrings.isEnglish()) "en" else "ru"
         val encoded = URLEncoder.encode(term, "UTF-8")
-        val url = "https://www.wikidata.org/w/api.php?action=wbsearchentities&search=$encoded&language=$lang&limit=1&format=json"
-        val jsonStr = httpGet(url) ?: return null
+        val url = "https://www.wikidata.org/w/api.php?action=wbsearchentities&search=$encoded&language=$lang&limit=5&format=json"
+        val jsonStr = httpGet(url) ?: return emptyList()
         val root = JSONObject(jsonStr)
-        val arr = root.optJSONArray("search") ?: return null
-        if (arr.length() == 0) return null
-        val item = arr.getJSONObject(0)
-        val id = item.optString("id")
-        val label = item.optString("label", term)
-        return if (id.isNotBlank()) id to label else null
+        val arr = root.optJSONArray("search") ?: return emptyList()
+        val result = mutableListOf<Pair<String, String>>()
+        for (i in 0 until arr.length()) {
+            val item = arr.getJSONObject(i)
+            val id = item.optString("id")
+            val label = item.optString("label", term)
+            if (id.isNotBlank()) result.add(id to label)
+        }
+        return result
     }
 
     private fun fetchWikidataNumericClaim(entityId: String, propertyId: String): Long? {
@@ -374,13 +438,38 @@ class OnlineAssistantHelper(private val context: Context) {
         val propArray = claims.optJSONArray(propertyId) ?: return null
         if (propArray.length() == 0) return null
 
-        // Берём последнее (самое актуальное) значение из списка утверждений
-        val lastClaim = propArray.getJSONObject(propArray.length() - 1)
-        val mainsnak = lastClaim.optJSONObject("mainsnak") ?: return null
+        // Ищем утверждение с preferred рангом, иначе берём последнее в списке
+        var chosenClaim = propArray.getJSONObject(propArray.length() - 1)
+        for (i in 0 until propArray.length()) {
+            val c = propArray.getJSONObject(i)
+            if (c.optString("rank") == "preferred") {
+                chosenClaim = c
+                break
+            }
+        }
+
+        val mainsnak = chosenClaim.optJSONObject("mainsnak") ?: return null
         val datavalue = mainsnak.optJSONObject("datavalue") ?: return null
         val valueObj = datavalue.optJSONObject("value") ?: return null
         val amountStr = valueObj.optString("amount").removePrefix("+")
         return amountStr.toDoubleOrNull()?.toLong()
+    }
+
+    private fun fetchPopulationFromWikipediaText(cityCandidate: String): Pair<String, Long>? {
+        val title = cityCandidate.replaceFirstChar { it.uppercase() }
+        val encoded = URLEncoder.encode(title, "UTF-8")
+        val url = "https://ru.wikipedia.org/api/rest_v1/page/summary/$encoded"
+        val jsonStr = httpGet(url) ?: return null
+        val root = JSONObject(jsonStr)
+        val pageTitle = root.optString("title", title)
+        val extract = root.optString("extract")
+        if (extract.isBlank()) return null
+
+        val regex = Regex("населени[ея]\\s*[—–-]?\\s*([0-9\\s\\u00A0]{4,15})\\s*(чел|жител)", RegexOption.IGNORE_CASE)
+        val match = regex.find(extract) ?: return null
+        val digits = match.groupValues[1].replace(Regex("[^0-9]"), "")
+        val num = digits.toLongOrNull() ?: return null
+        return if (num > 100L) pageTitle to num else null
     }
 
     private fun formatNumberWithSpaces(num: Long): String {
@@ -420,9 +509,9 @@ class OnlineAssistantHelper(private val context: Context) {
         return try {
             conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 4500
-                readTimeout = 4500
-                setRequestProperty("User-Agent", "SmartDriveSuite/0.8 (Android)")
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("User-Agent", "SmartDriveSuite/0.9 (Android)")
             }
             if (conn.responseCode == 200) {
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
