@@ -1,7 +1,6 @@
 package com.smartvolume.pro.data
 
 import android.content.Context
-import android.location.Location
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -68,6 +67,7 @@ object SettingsStore {
 
     // Основные настройки автогромкости
     var isEnabled by mutableStateOf(true)
+    var autoStartOnBoot by mutableStateOf(true)
     var activePreset by mutableStateOf(PresetMode.CITY)
     var speedStep1 by mutableIntStateOf(30)
     var boostStep1 by mutableIntStateOf(1)
@@ -207,6 +207,7 @@ object SettingsStore {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().apply {
             putBoolean("isEnabled", isEnabled)
+            putBoolean("autoStartOnBoot", autoStartOnBoot)
             putString("activePreset", activePreset.name)
             putInt("speedStep1", speedStep1)
             putInt("boostStep1", boostStep1)
@@ -255,6 +256,7 @@ object SettingsStore {
     fun load(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         isEnabled = prefs.getBoolean("isEnabled", true)
+        autoStartOnBoot = prefs.getBoolean("autoStartOnBoot", true)
         activePreset = runCatching { PresetMode.valueOf(prefs.getString("activePreset", PresetMode.CITY.name)!!) }.getOrDefault(PresetMode.CITY)
         speedStep1 = prefs.getInt("speedStep1", 30)
         boostStep1 = prefs.getInt("boostStep1", 1)
