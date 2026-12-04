@@ -25,7 +25,6 @@ import android.location.LocationManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -73,6 +72,7 @@ class SmartDriveService : Service(), LocationListener {
     private var voiceWakeLock: PowerManager.WakeLock? = null
     private var voiceEngine: OfflineVoiceEngine? = null
     private var isVoiceEngineStarted = false
+    private var isGpsListening = false
 
     private var lastGpsTime = 0L
     private var lastGpsSpeed = 0f
@@ -105,7 +105,7 @@ class SmartDriveService : Service(), LocationListener {
             for (i in 0 until status.satelliteCount) {
                 if (status.usedInFix(i)) usedCount++
             }
-            SettingsStore.connectedSatellites = usedCount
+            SettingsStore.connectedSatellites = if (usedCount > 0) usedCount else status.satelliteCount
         }
     }
 
@@ -236,6 +236,7 @@ class SmartDriveService : Service(), LocationListener {
         registerReceivers()
         startGpsUpdates()
 
+        VolumeController.autoDetectAndInit(this)
         VolumeController.syncFromSystem(this)
         if (SettingsStore.safeStartEnabled && SettingsStore.baseVolume > SettingsStore.safeStartVolume) {
             SettingsStore.baseVolume = SettingsStore.safeStartVolume
@@ -255,6 +256,10 @@ class SmartDriveService : Service(), LocationListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Повторная попытка запуска GPS после того, как пользователь выдал разрешения в MainActivity
+        if (!isGpsListening) {
+            startGpsUpdates()
+        }
         return START_STICKY
     }
 
@@ -292,35 +297,66 @@ class SmartDriveService : Service(), LocationListener {
 
     @SuppressLint("MissingPermission")
     private fun startGpsUpdates() {
+        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) {
+            isGpsListening = false
+            return
+        }
+
         try {
             val minTime = if (HardwareInfo.isLowEndCpu()) 1000L else 400L
-            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, minTime, 0f, this)
-            locationManager.registerGnssStatusCallback(gnssCallback, handler)
+            if (locationManager.allProviders.contains(LocationManager.GPS_PROVIDER)) {
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, minTime, 0f, this)
+                locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { loc ->
+                    SettingsStore.lastLatitude = loc.latitude
+                    SettingsStore.lastLongitude = loc.longitude
+                }
+            }
+            if (locationManager.allProviders.contains(LocationManager.NETWORK_PROVIDER)) {
+                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000L, 10f, this)
+                if (SettingsStore.lastLatitude == null) {
+                    locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)?.let { loc ->
+                        SettingsStore.lastLatitude = loc.latitude
+                        SettingsStore.lastLongitude = loc.longitude
+                    }
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                locationManager.registerGnssStatusCallback(gnssCallback, handler)
+            }
+            isGpsListening = true
+            AppLog.i("GPS", "Приёмник GPS/GNSS активирован")
         } catch (e: Exception) {
-            AppLog.e("GPS", "Нет доступа к GPS", e)
+            isGpsListening = false
+            AppLog.e("GPS", "Ошибка запуска GPS", e)
         }
     }
 
     override fun onLocationChanged(location: Location) {
         SettingsStore.lastLatitude = location.latitude
         SettingsStore.lastLongitude = location.longitude
-        if (location.hasSpeed() && location.accuracy <= 25f) {
+        if (location.hasSpeed() && location.accuracy <= 35f) {
             lastGpsSpeed = location.speed * 3.6f
             lastGpsTime = System.currentTimeMillis()
         }
     }
 
     private fun updateMainLoop() {
+        if (!isGpsListening) {
+            startGpsUpdates()
+        }
+
         val now = System.currentTimeMillis()
         val resolvedNight = SettingsStore.resolveIsNight(this)
         SettingsStore.isNightActive = resolvedNight
 
-        val gpsValid = (now - lastGpsTime) < 2500L
+        val gpsValid = (now - lastGpsTime) < 3000L
         val canValid = (now - lastCanTime) < 2500L
 
         val rawSpeed = when (SettingsStore.speedSourceMode) {
             SpeedSourceMode.GPS_ONLY -> {
-                SettingsStore.activeSpeedSource = if (gpsValid) "GPS" else "ПОИСК"
+                SettingsStore.activeSpeedSource = if (gpsValid || SettingsStore.lastLatitude != null) "GPS" else "ПОИСК"
                 if (gpsValid) lastGpsSpeed else 0f
             }
             SpeedSourceMode.CAN_ONLY -> {
@@ -332,9 +368,9 @@ class SmartDriveService : Service(), LocationListener {
                     SettingsStore.activeSpeedSource = "CAN"
                     lastCanSpeed
                 }
-                gpsValid -> {
+                gpsValid || SettingsStore.lastLatitude != null -> {
                     SettingsStore.activeSpeedSource = "GPS"
-                    lastGpsSpeed
+                    if (gpsValid) lastGpsSpeed else 0f
                 }
                 else -> {
                     SettingsStore.activeSpeedSource = "ПОИСК"
