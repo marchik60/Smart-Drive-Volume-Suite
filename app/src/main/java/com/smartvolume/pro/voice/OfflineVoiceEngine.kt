@@ -22,7 +22,6 @@ import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
-import org.json.JSONArray
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -40,7 +39,6 @@ class OfflineVoiceEngine(private val context: Context) {
 
     companion object {
         private const val SAMPLE_RATE = 16000
-        // Малый размер чанка (32 мс) для мгновенной реакции на имя без буферной задержки
         private const val READ_CHUNK_SHORTS = 512
 
         fun isInternetAvailable(context: Context): Boolean {
@@ -164,12 +162,6 @@ class OfflineVoiceEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Единый непрерывный аудиопоток без переоткрытия микрофона и без Google SpeechRecognizer:
-     * 1) В режиме ожидания работает узкая грамматика ["марчик", "[unk]"] -> срабатывает за ~100 мс.
-     * 2) В момент обнаружения имени музыка мгновенно ставится на паузу, а тот же поток
-     *    без паузы 0 мс переключается на полнословарный Recognizer для приёма команды.
-     */
     @SuppressLint("MissingPermission")
     private fun startUnifiedFastVoiceLoop() {
         if (!isEngineRunning || isLoopActive) return
@@ -181,7 +173,6 @@ class OfflineVoiceEngine(private val context: Context) {
         thread(name = "FastUnifiedVoiceLoop", priority = Thread.MAX_PRIORITY) {
             var wakeRecognizer: Recognizer? = null
             var commandRecognizer: Recognizer? = null
-            var lastWakeGrammarJson = ""
 
             try {
                 val minBuf = AudioRecord.getMinBufferSize(
@@ -205,7 +196,8 @@ class OfflineVoiceEngine(private val context: Context) {
                 }
 
                 audioRecord = recorder
-                // Предварительно прогреваем полнословарный распознаватель команд, чтобы при активации не было задержки
+                // Полнословарный распознаватель без жёсткой грамматики — распознаёт любые имена («текно», «марчик», «джарвис» и др.)
+                wakeRecognizer = Recognizer(model, SAMPLE_RATE.toFloat())
                 commandRecognizer = Recognizer(model, SAMPLE_RATE.toFloat())
                 recorder.startRecording()
 
@@ -219,35 +211,30 @@ class OfflineVoiceEngine(private val context: Context) {
                     val read = recorder.read(buffer, 0, buffer.size)
                     if (read <= 0) continue
 
-                    // Пока ассистент озвучивает ответ голосом — не слушаем собственный динамик
                     if (isRespondingNow || assistantHelper.isSpeakingNow) {
                         continue
                     }
 
                     if (!isCommandMode) {
-                        // Пересоздаём узкую грамматику только если пользователь поменял имя в настройках
-                        val currentGrammar = buildWakeGrammarJson()
-                        if (wakeRecognizer == null || currentGrammar != lastWakeGrammarJson) {
-                            try { wakeRecognizer?.close() } catch (_: Exception) { }
-                            wakeRecognizer = Recognizer(model, SAMPLE_RATE.toFloat(), currentGrammar)
-                            lastWakeGrammarJson = currentGrammar
-                        }
-
                         val isFinal = wakeRecognizer.acceptWaveForm(buffer, read)
                         val jsonText = if (isFinal) wakeRecognizer.result else wakeRecognizer.partialResult
                         val heard = extractVoskText(jsonText, isFinal)
 
                         if (heard.isNotBlank() && containsWakeWord(heard)) {
-                            // МГНОВЕННАЯ АКТИВАЦИЯ (0 мс переключения)
+                            AppLog.i("Voice", "Услышано имя в потоке: '$heard'")
                             wakeRecognizer.reset()
                             commandRecognizer.reset()
                             isCommandMode = true
                             lastPartialCommand = ""
                             val now = SystemClock.elapsedRealtime()
-                            commandDeadlineMs = now + 4500L
+                            commandDeadlineMs = now + 4800L
                             lastSpeechActivityMs = now
 
-                            // Подаём этот же буфер в commandRecognizer на случай слитной фразы «Марчик громче»
+                            // Передаём текущий буфер и хвост фразы (если команду сказали слитно с именем)
+                            val trailing = stripLeadingWakeWord(heard)
+                            if (trailing.isNotBlank()) {
+                                lastPartialCommand = trailing
+                            }
                             commandRecognizer.acceptWaveForm(buffer, read)
 
                             mainHandler.post {
@@ -255,7 +242,6 @@ class OfflineVoiceEngine(private val context: Context) {
                             }
                         }
                     } else {
-                        // Режим приёма команды/вопроса в том же потоке
                         val now = SystemClock.elapsedRealtime()
                         val isFinal = commandRecognizer.acceptWaveForm(buffer, read)
 
@@ -281,8 +267,6 @@ class OfflineVoiceEngine(private val context: Context) {
                                 lastPartialCommand = partial
                                 lastSpeechActivityMs = now
 
-                                // Быстрый триггер для коротких команд управления (громче/тише/пауза/дальше/назад)
-                                // Срабатывает сразу по partial, не дожидаясь конца фразы!
                                 val instantCmd = stripLeadingWakeWord(partial)
                                 if (isInstantActionCommand(instantCmd)) {
                                     isCommandMode = false
@@ -295,10 +279,9 @@ class OfflineVoiceEngine(private val context: Context) {
                                 }
                             }
 
-                            // Короткий таймаут тишины после окончания речи (650 мс вместо 2–3 сек)
                             val spokeSomething = lastPartialCommand.isNotBlank()
                             val silenceElapsed = now - lastSpeechActivityMs
-                            if ((spokeSomething && silenceElapsed > 650L) || now > commandDeadlineMs) {
+                            if ((spokeSomething && silenceElapsed > 700L) || now > commandDeadlineMs) {
                                 val finalForced = extractVoskText(commandRecognizer.finalResult, true)
                                     .ifBlank { lastPartialCommand }
                                 isCommandMode = false
@@ -319,7 +302,7 @@ class OfflineVoiceEngine(private val context: Context) {
                     }
                 }
             } catch (e: Exception) {
-                AppLog.e("Voice", "Ошибка быстрого голосового цикла: ${e.message}")
+                AppLog.e("Voice", "Ошибка голосового цикла: ${e.message}")
             } finally {
                 isLoopActive = false
                 try { wakeRecognizer?.close() } catch (_: Exception) { }
@@ -327,23 +310,6 @@ class OfflineVoiceEngine(private val context: Context) {
                 stopAudioRecordSafely()
             }
         }
-    }
-
-    /**
-     * Формирует JSON-грамматику для Vosk только из вариантов имени помощника и токена [unk].
-     * Благодаря этому распознавание имени работает за ~100 мс без перебора всего словаря.
-     */
-    private fun buildWakeGrammarJson(): String {
-        val variants = AppStrings.getWakeWordVariants(SettingsStore.wakeWord)
-            .map { it.trim().lowercase(Locale.getDefault()) }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .toMutableList()
-        if (variants.isEmpty()) {
-            variants.add("марчик")
-        }
-        variants.add("[unk]")
-        return JSONArray(variants).toString()
     }
 
     private fun stopAudioRecordSafely() {
@@ -357,7 +323,6 @@ class OfflineVoiceEngine(private val context: Context) {
             val obj = JSONObject(jsonStr)
             val key = if (isFinal) "text" else "partial"
             obj.optString(key, "")
-                .replace("[unk]", "")
                 .trim()
                 .replace(Regex("\\s+"), " ")
                 .lowercase(Locale.getDefault())
@@ -366,27 +331,60 @@ class OfflineVoiceEngine(private val context: Context) {
         }
     }
 
-    private fun containsWakeWord(phrase: String): Boolean {
-        val wakeVariants = AppStrings.getWakeWordVariants(SettingsStore.wakeWord)
-        val words = phrase.split(" ")
-        return words.any { token ->
-            token.isNotBlank() && wakeVariants.any { variant -> isWordCloseMatch(token, variant) }
+    private fun getAllWakeCandidates(): List<String> {
+        val raw = SettingsStore.wakeWord.trim().lowercase(Locale.getDefault())
+        val base = AppStrings.getWakeWordVariants(raw).toMutableSet()
+        if (raw.isNotBlank()) {
+            base.add(raw)
+            // Фонетические замены для заимствованных имён («текно» <-> «техно» / «тэкно»)
+            base.add(raw.replace('к', 'х'))
+            base.add(raw.replace('е', 'э'))
+            base.add(raw.replace('о', 'а'))
         }
+        return base.filter { it.isNotBlank() }
+    }
+
+    private fun containsWakeWord(phrase: String): Boolean {
+        val candidates = getAllWakeCandidates()
+        val words = phrase.split(" ").filter { it.isNotBlank() }
+        if (words.isEmpty()) return false
+
+        // 1. Проверка отдельных слов
+        if (words.any { token -> candidates.any { variant -> isWordCloseMatch(token, variant) } }) {
+            return true
+        }
+        // 2. Проверка склейки двух соседних слов (если «текно» распозналось как «тэк но» или «тех но»)
+        for (i in 0 until words.size - 1) {
+            val glued = words[i] + words[i + 1]
+            if (candidates.any { variant -> isWordCloseMatch(glued, variant) }) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun stripLeadingWakeWord(phrase: String): String {
-        val wakeVariants = AppStrings.getWakeWordVariants(SettingsStore.wakeWord)
+        val candidates = getAllWakeCandidates()
         val words = phrase.split(" ").filter { it.isNotBlank() }
-        if (words.isNotEmpty() && wakeVariants.any { isWordCloseMatch(words.first(), it) }) {
-            return words.drop(1).joinToString(" ")
+        if (words.isEmpty()) return ""
+
+        // Если склейка первых двух слов даёт имя ассистента — отрезаем оба слова
+        if (words.size >= 2) {
+            val gluedFirstTwo = words[0] + words[1]
+            if (candidates.any { isWordCloseMatch(gluedFirstTwo, it) }) {
+                return words.drop(2).joinToString(" ")
+            }
+        }
+        // Иначе ищем имя среди первых 2 слов и берём всё, что сказано после него
+        val wakeIdx = words.take(2).indexOfFirst { token ->
+            candidates.any { isWordCloseMatch(token, it) }
+        }
+        if (wakeIdx != -1) {
+            return words.drop(wakeIdx + 1).joinToString(" ")
         }
         return phrase
     }
 
-    /**
-     * Проверяет, является ли фраза короткой командой управления, которую можно выполнить
-     * мгновенно в момент произнесения без ожидания паузы.
-     */
     private fun isInstantActionCommand(cmd: String): Boolean {
         if (cmd.isBlank()) return false
         val tokens = cmd.split(" ")
@@ -466,9 +464,6 @@ class OfflineVoiceEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Ультракороткий мягкий тик (60 мс) вместо длинного бипа — не мешает говорить сразу после имени
-     */
     private fun playShortConfirmationTick() {
         try {
             val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 75)
@@ -570,10 +565,26 @@ class OfflineVoiceEngine(private val context: Context) {
         }
     }
 
+    private fun normalizePhonetic(s: String): String {
+        return s
+            .replace('ё', 'е')
+            .replace('э', 'е')
+            .replace('х', 'к')
+            .replace('о', 'а')
+            .replace('д', 'т')
+            .replace('б', 'п')
+            .replace('г', 'к')
+            .replace('з', 'с')
+    }
+
     private fun isWordCloseMatch(token: String, target: String): Boolean {
         if (token == target) return true
-        if (target.length < 4 || kotlin.math.abs(token.length - target.length) > 1) return false
-        return levenshtein(token, target) <= 1
+        val normToken = normalizePhonetic(token)
+        val normTarget = normalizePhonetic(target)
+        if (normToken == normTarget) return true
+        if (normTarget.length < 3 || kotlin.math.abs(normToken.length - normTarget.length) > 1) return false
+        val maxDist = if (normTarget.length >= 5) 2 else 1
+        return levenshtein(normToken, normTarget) <= maxDist
     }
 
     private fun levenshtein(a: String, b: String): Int {
