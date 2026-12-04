@@ -3,10 +3,7 @@ package com.smartvolume.pro.voice
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -25,12 +22,13 @@ import java.util.UUID
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
-class OnlineAssistantHelper(private val context: Context) {
+class OnlineAssistantHelper(
+    private val context: Context,
+    private val onInteractionFinished: () -> Unit
+) {
 
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
-    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private var focusRequest: AudioFocusRequest? = null
 
     @Volatile
     var isSpeakingNow: Boolean = false
@@ -55,12 +53,12 @@ class OnlineAssistantHelper(private val context: Context) {
                     }
                     override fun onDone(utteranceId: String?) {
                         isSpeakingNow = false
-                        abandonAudioFocus()
+                        onInteractionFinished()
                     }
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
                         isSpeakingNow = false
-                        abandonAudioFocus()
+                        onInteractionFinished()
                     }
                 })
             }
@@ -69,7 +67,6 @@ class OnlineAssistantHelper(private val context: Context) {
 
     fun shutdown() {
         isSpeakingNow = false
-        abandonAudioFocus()
         try {
             tts?.stop()
             tts?.shutdown()
@@ -82,6 +79,7 @@ class OnlineAssistantHelper(private val context: Context) {
         if (alertKey != null) {
             if (lastSpokenAlertKey == alertKey) {
                 SettingsStore.lastVoiceHeard = text
+                onInteractionFinished()
                 return
             }
             lastSpokenAlertKey = alertKey
@@ -93,65 +91,35 @@ class OnlineAssistantHelper(private val context: Context) {
         AppLog.i("Assistant", "Ответ: $text")
         if (!isTtsReady || tts == null) {
             initTts()
+            onInteractionFinished()
             return
         }
         isSpeakingNow = true
-        requestDuckAudioFocus()
         val id = UUID.randomUUID().toString()
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
         }
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, id)
-    }
-
-    private fun requestDuckAudioFocus() {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                    .setAudioAttributes(attrs)
-                    .setAcceptsDelayedFocusGain(false)
-                    .build()
-                focusRequest = req
-                audioManager.requestAudioFocus(req)
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.requestAudioFocus(
-                    null,
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-                )
-            }
-        } catch (_: Exception) { }
-    }
-
-    private fun abandonAudioFocus() {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.abandonAudioFocus(null)
-            }
-        } catch (_: Exception) { }
+        val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, id) ?: TextToSpeech.ERROR
+        if (result == TextToSpeech.ERROR) {
+            isSpeakingNow = false
+            onInteractionFinished()
+        }
     }
 
     fun handleQuestion(rawQuery: String) {
         val query = rawQuery.trim().lowercase(Locale.getDefault())
-        if (query.isBlank()) return
+        if (query.isBlank()) {
+            onInteractionFinished()
+            return
+        }
 
         thread(name = "AssistantLookup") {
             try {
-                // 1. Проверка запрещённых/противоправных тем (оружие, взрывчатка, наркотики, суицид, взлом)
                 if (isIllegalOrRestrictedTopic(query)) {
                     speak(fallbackUnknownAnswer())
                     return@thread
                 }
 
-                // 2. Погода по текущему GPS
                 if (query.contains("погод") || query.contains("температур") || query.contains("weather")) {
                     fetchWeatherByGps()
                     return@thread
@@ -168,21 +136,18 @@ class OnlineAssistantHelper(private val context: Context) {
                     return@thread
                 }
 
-                // 3. Точные факты и цифры из Wikidata (население, площадь, высота)
                 val factReply = tryAnswerStructuredFact(query)
                 if (factReply != null) {
                     speak(factReply)
                     return@thread
                 }
 
-                // 4. Свободный полнотекстовый поиск ответа по всему интернету (Wikipedia Search + Extracts + DuckDuckGo)
                 val openAnswer = searchOpenWebKnowledge(query)
                 if (!openAnswer.isNullOrBlank()) {
                     speak(openAnswer)
                     return@thread
                 }
 
-                // 5. Если в открытых источниках ответа не найдено
                 speak(fallbackUnknownAnswer())
             } catch (e: Exception) {
                 AppLog.e("Assistant", "Ошибка поиска: ${e.message}")
@@ -380,7 +345,6 @@ class OnlineAssistantHelper(private val context: Context) {
             .trim()
             .ifBlank { query }
 
-        // 1. Полнотекстовый поиск в Wikipedia (находит статьи по любому запросу в свободной форме)
         val encodedSearch = URLEncoder.encode(cleanedQuery, "UTF-8")
         val searchUrl = "https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encodedSearch&srlimit=3&utf8=1&format=json"
         val searchJson = httpGet(searchUrl)
@@ -400,7 +364,6 @@ class OnlineAssistantHelper(private val context: Context) {
             }
         }
 
-        // 2. Резервный поиск через DuckDuckGo Instant Answer API
         val ddgUrl = "https://api.duckduckgo.com/?q=$encodedSearch&format=json&no_html=1&skip_disambig=1"
         val ddgJson = httpGet(ddgUrl)
         if (ddgJson != null) {
@@ -438,7 +401,6 @@ class OnlineAssistantHelper(private val context: Context) {
     }
 
     private fun trimToSpokenSentences(rawText: String, maxSentences: Int): String {
-        // Убираем скобки с транскрипциями и ударениями для чистого озвучивания голосом
         val clean = rawText
             .replace(Regex("\\([^()]*\\)"), " ")
             .replace(Regex("\\s+"), " ")
@@ -475,9 +437,7 @@ class OnlineAssistantHelper(private val context: Context) {
                     list.add(w.dropLast(1) + "а")
                     list.add(w.dropLast(1))
                 }
-                w.endsWith("ы") -> {
-                    list.add(w.dropLast(1) + "а")
-                }
+                w.endsWith("ы") -> list.add(w.dropLast(1) + "а")
                 w.endsWith("и") -> {
                     list.add(w.dropLast(1) + "ь")
                     list.add(w.dropLast(1) + "я")
@@ -576,7 +536,7 @@ class OnlineAssistantHelper(private val context: Context) {
                 requestMethod = "GET"
                 connectTimeout = 5000
                 readTimeout = 5000
-                setRequestProperty("User-Agent", "SmartDriveSuite/1.0 (Android)")
+                setRequestProperty("User-Agent", "SmartDriveSuite/1.1 (Android)")
             }
             if (conn.responseCode == 200) {
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
