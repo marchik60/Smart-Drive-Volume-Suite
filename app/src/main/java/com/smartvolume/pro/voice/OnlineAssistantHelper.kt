@@ -32,7 +32,10 @@ class OnlineAssistantHelper(private val context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var focusRequest: AudioFocusRequest? = null
 
-    // Защита от повторения одинаковых системных предупреждений (например, про GPS или интернет)
+    @Volatile
+    var isSpeakingNow: Boolean = false
+        private set
+
     private var lastSpokenAlertKey: String = ""
 
     init {
@@ -45,14 +48,18 @@ class OnlineAssistantHelper(private val context: Context) {
                 val locale = if (AppStrings.isEnglish()) Locale.US else Locale("ru", "RU")
                 val res = tts?.setLanguage(locale) ?: TextToSpeech.LANG_MISSING_DATA
                 isTtsReady = res >= TextToSpeech.LANG_AVAILABLE
-                tts?.setSpeechRate(1.02f)
+                tts?.setSpeechRate(1.03f)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {}
+                    override fun onStart(utteranceId: String?) {
+                        isSpeakingNow = true
+                    }
                     override fun onDone(utteranceId: String?) {
+                        isSpeakingNow = false
                         abandonAudioFocus()
                     }
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
+                        isSpeakingNow = false
                         abandonAudioFocus()
                     }
                 })
@@ -61,6 +68,7 @@ class OnlineAssistantHelper(private val context: Context) {
     }
 
     fun shutdown() {
+        isSpeakingNow = false
         abandonAudioFocus()
         try {
             tts?.stop()
@@ -73,7 +81,6 @@ class OnlineAssistantHelper(private val context: Context) {
     fun speak(text: String, alertKey: String? = null) {
         if (alertKey != null) {
             if (lastSpokenAlertKey == alertKey) {
-                // Не повторяем одно и то же предупреждение повторно
                 SettingsStore.lastVoiceHeard = text
                 return
             }
@@ -88,6 +95,7 @@ class OnlineAssistantHelper(private val context: Context) {
             initTts()
             return
         }
+        isSpeakingNow = true
         requestDuckAudioFocus()
         val id = UUID.randomUUID().toString()
         val params = Bundle().apply {
@@ -137,7 +145,13 @@ class OnlineAssistantHelper(private val context: Context) {
 
         thread(name = "AssistantLookup") {
             try {
-                // 1. Погода по текущему GPS
+                // 1. Проверка запрещённых/противоправных тем (оружие, взрывчатка, наркотики, суицид, взлом)
+                if (isIllegalOrRestrictedTopic(query)) {
+                    speak(fallbackUnknownAnswer())
+                    return@thread
+                }
+
+                // 2. Погода по текущему GPS
                 if (query.contains("погод") || query.contains("температур") || query.contains("weather")) {
                     fetchWeatherByGps()
                     return@thread
@@ -154,42 +168,40 @@ class OnlineAssistantHelper(private val context: Context) {
                     return@thread
                 }
 
-                // 2. Отсекаем заведомо сложные / рассуждающие вопросы
-                val words = query.split(" ").filter { it.isNotBlank() }
-                val complexMarkers = listOf(
-                    "почему", "зачем", "объясни", "расскажи подробно", "как сделать",
-                    "как починить", "в чем смысл", "в чём смысл", "что лучше", "сравни",
-                    "why", "explain", "how to"
-                )
-                if (words.size > 10 || complexMarkers.any { query.contains(it) }) {
-                    speak(complexAnswerFallback())
-                    return@thread
-                }
-
-                // 3. Точные факты из Wikidata + Wikipedia fallback (население, площадь, высота)
+                // 3. Точные факты и цифры из Wikidata (население, площадь, высота)
                 val factReply = tryAnswerStructuredFact(query)
                 if (factReply != null) {
                     speak(factReply)
                     return@thread
                 }
 
-                // 4. Краткое определение из Wikipedia («кто такой / что такое»)
-                val wikiReply = tryAnswerShortWiki(query)
-                if (wikiReply != null) {
-                    speak(wikiReply)
+                // 4. Свободный полнотекстовый поиск ответа по всему интернету (Wikipedia Search + Extracts + DuckDuckGo)
+                val openAnswer = searchOpenWebKnowledge(query)
+                if (!openAnswer.isNullOrBlank()) {
+                    speak(openAnswer)
                     return@thread
                 }
 
-                // 5. Если точного простого ответа нет
-                speak(complexAnswerFallback())
+                // 5. Если в открытых источниках ответа не найдено
+                speak(fallbackUnknownAnswer())
             } catch (e: Exception) {
                 AppLog.e("Assistant", "Ошибка поиска: ${e.message}")
-                speak(complexAnswerFallback())
+                speak(fallbackUnknownAnswer())
             }
         }
     }
 
-    private fun complexAnswerFallback(): String {
+    private fun isIllegalOrRestrictedTopic(query: String): Boolean {
+        val restrictedPatterns = listOf(
+            "как сделать бомб", "взрывчат", "изготовить наркот", "купить наркот",
+            "способ самоубий", "суицид", "взломать банк", "украсть деньги",
+            "подделать документ", "обойти закон", "изготовление оружия",
+            "how to make a bomb", "explosive", "suicide", "buy drugs", "hack bank"
+        )
+        return restrictedPatterns.any { query.contains(it) }
+    }
+
+    private fun fallbackUnknownAnswer(): String {
         return AppStrings.tr(
             "Вопрос сложный для меня, пока я не знаю ответа.",
             "That question is too complex for me, I don't know the answer yet."
@@ -238,7 +250,7 @@ class OnlineAssistantHelper(private val context: Context) {
             "&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&wind_speed_unit=ms"
         val jsonStr = httpGet(url)
         if (jsonStr == null) {
-            speak(complexAnswerFallback())
+            speak(fallbackUnknownAnswer())
             return
         }
 
@@ -340,7 +352,6 @@ class OnlineAssistantHelper(private val context: Context) {
             }
         }
 
-        // Резервный поиск населения по статье Wikipedia, если Wikidata не ответила
         if (isPopulation) {
             for (candidate in candidateNames) {
                 val wikiPop = fetchPopulationFromWikipediaText(candidate)
@@ -357,6 +368,86 @@ class OnlineAssistantHelper(private val context: Context) {
         }
 
         return null
+    }
+
+    private fun searchOpenWebKnowledge(query: String): String? {
+        val lang = if (AppStrings.isEnglish()) "en" else "ru"
+        val cleanedQuery = query
+            .replace(
+                Regex("^(расскажи|скажи|подскажи|ответь|найди|поищи|что такое|кто такой|кто такая|кто такие|почему|зачем|как|когда|где|сколько)\\s+"),
+                ""
+            )
+            .trim()
+            .ifBlank { query }
+
+        // 1. Полнотекстовый поиск в Wikipedia (находит статьи по любому запросу в свободной форме)
+        val encodedSearch = URLEncoder.encode(cleanedQuery, "UTF-8")
+        val searchUrl = "https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encodedSearch&srlimit=3&utf8=1&format=json"
+        val searchJson = httpGet(searchUrl)
+        if (searchJson != null) {
+            val sRoot = JSONObject(searchJson)
+            val queryObj = sRoot.optJSONObject("query")
+            val searchArr = queryObj?.optJSONArray("search")
+            if (searchArr != null && searchArr.length() > 0) {
+                for (i in 0 until searchArr.length()) {
+                    val title = searchArr.getJSONObject(i).optString("title")
+                    if (title.isBlank()) continue
+                    val summary = fetchWikipediaExtract(lang, title)
+                    if (!summary.isNullOrBlank()) {
+                        return summary
+                    }
+                }
+            }
+        }
+
+        // 2. Резервный поиск через DuckDuckGo Instant Answer API
+        val ddgUrl = "https://api.duckduckgo.com/?q=$encodedSearch&format=json&no_html=1&skip_disambig=1"
+        val ddgJson = httpGet(ddgUrl)
+        if (ddgJson != null) {
+            val dRoot = JSONObject(ddgJson)
+            val abstractText = dRoot.optString("AbstractText").trim()
+            if (abstractText.isNotBlank()) {
+                return trimToSpokenSentences(abstractText, 2)
+            }
+            val answer = dRoot.optString("Answer").trim()
+            if (answer.isNotBlank()) {
+                return answer
+            }
+        }
+
+        return null
+    }
+
+    private fun fetchWikipediaExtract(lang: String, title: String): String? {
+        val encodedTitle = URLEncoder.encode(title, "UTF-8")
+        val url = "https://$lang.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&exsentences=2&titles=$encodedTitle&format=json"
+        val jsonStr = httpGet(url) ?: return null
+        val root = JSONObject(jsonStr)
+        val pages = root.optJSONObject("query")?.optJSONObject("pages") ?: return null
+        val keys = pages.keys()
+        while (keys.hasNext()) {
+            val pageId = keys.next()
+            if (pageId == "-1") continue
+            val pageObj = pages.optJSONObject(pageId) ?: continue
+            val extract = pageObj.optString("extract").trim()
+            if (extract.length >= 15 && !extract.contains("может означать:", ignoreCase = true)) {
+                return trimToSpokenSentences(extract, 2)
+            }
+        }
+        return null
+    }
+
+    private fun trimToSpokenSentences(rawText: String, maxSentences: Int): String {
+        // Убираем скобки с транскрипциями и ударениями для чистого озвучивания голосом
+        val clean = rawText
+            .replace(Regex("\\([^()]*\\)"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val sentences = clean.split(Regex("(?<=[.!?])\\s+"))
+            .map { it.trim() }
+            .filter { it.length > 5 }
+        if (sentences.isEmpty()) return clean.take(260)
+        return sentences.take(maxSentences).joinToString(" ").take(320)
     }
 
     private fun extractEntityFromFactQuery(query: String): String {
@@ -378,18 +469,18 @@ class OnlineAssistantHelper(private val context: Context) {
         val list = linkedSetOf(w)
         if (w.length >= 4) {
             when {
-                w.endsWith("ске") || w.endsWith("цке") -> list.add(w.dropLast(1)) // Минске -> Минск
-                w.endsWith("ска") || w.endsWith("цка") -> list.add(w.dropLast(1)) // Минска -> Минск
+                w.endsWith("ске") || w.endsWith("цке") -> list.add(w.dropLast(1))
+                w.endsWith("ска") || w.endsWith("цка") -> list.add(w.dropLast(1))
                 w.endsWith("е") -> {
-                    list.add(w.dropLast(1) + "а") // Москве -> Москва
-                    list.add(w.dropLast(1))       // Питере -> Питер
+                    list.add(w.dropLast(1) + "а")
+                    list.add(w.dropLast(1))
                 }
                 w.endsWith("ы") -> {
-                    list.add(w.dropLast(1) + "а") // Москвы -> Москва
+                    list.add(w.dropLast(1) + "а")
                 }
                 w.endsWith("и") -> {
-                    list.add(w.dropLast(1) + "ь") // Твери -> Тверь, Казани -> Казань
-                    list.add(w.dropLast(1) + "я") // России -> Россия
+                    list.add(w.dropLast(1) + "ь")
+                    list.add(w.dropLast(1) + "я")
                 }
                 w.endsWith("у") || w.endsWith("ю") -> list.add(w.dropLast(1) + "а")
             }
@@ -438,7 +529,6 @@ class OnlineAssistantHelper(private val context: Context) {
         val propArray = claims.optJSONArray(propertyId) ?: return null
         if (propArray.length() == 0) return null
 
-        // Ищем утверждение с preferred рангом, иначе берём последнее в списке
         var chosenClaim = propArray.getJSONObject(propArray.length() - 1)
         for (i in 0 until propArray.length()) {
             val c = propArray.getJSONObject(i)
@@ -479,31 +569,6 @@ class OnlineAssistantHelper(private val context: Context) {
         return DecimalFormat("#,###", symbols).format(num)
     }
 
-    private fun tryAnswerShortWiki(query: String): String? {
-        val prefixes = listOf(
-            "что такое ", "кто такой ", "кто такая ", "кто такие ",
-            "расскажи про ", "что значит ", "what is ", "who is "
-        )
-        val matchedPrefix = prefixes.firstOrNull { query.startsWith(it) } ?: return null
-        val topic = query.removePrefix(matchedPrefix).trim()
-        if (topic.length < 2) return null
-
-        val lang = if (AppStrings.isEnglish()) "en" else "ru"
-        val encoded = URLEncoder.encode(topic.replace(" ", "_"), "UTF-8")
-        val url = "https://$lang.wikipedia.org/api/rest_v1/page/summary/$encoded"
-        val jsonStr = httpGet(url) ?: return null
-        val root = JSONObject(jsonStr)
-        val type = root.optString("type")
-        if (type == "disambiguation" || type == "https://mediawiki.org/wiki/HyperSwitch/errors/not_found") {
-            return null
-        }
-        val extract = root.optString("extract").trim()
-        if (extract.isBlank()) return null
-
-        val firstSentence = extract.substringBefore(".").trim() + "."
-        return if (firstSentence.length in 10..180) firstSentence else null
-    }
-
     private fun httpGet(urlString: String): String? {
         var conn: HttpURLConnection? = null
         return try {
@@ -511,7 +576,7 @@ class OnlineAssistantHelper(private val context: Context) {
                 requestMethod = "GET"
                 connectTimeout = 5000
                 readTimeout = 5000
-                setRequestProperty("User-Agent", "SmartDriveSuite/0.9 (Android)")
+                setRequestProperty("User-Agent", "SmartDriveSuite/1.0 (Android)")
             }
             if (conn.responseCode == 200) {
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
