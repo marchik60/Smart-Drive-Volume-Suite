@@ -133,6 +133,7 @@ class OfflineVoiceEngine(private val context: Context) {
     }
 
     fun stop() {
+        mainHandler.removeCallbacksAndMessages(null)
         mainHandler.post {
             isListening = false
             try {
@@ -151,6 +152,11 @@ class OfflineVoiceEngine(private val context: Context) {
             stop()
             return
         }
+        // Не запускаем микрофон, пока помощник сам говорит вслух
+        if (assistantHelper.isSpeakingNow) {
+            scheduleRestart(1200L)
+            return
+        }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
@@ -165,11 +171,11 @@ class OfflineVoiceEngine(private val context: Context) {
             SettingsStore.voiceEngineStatus = AppStrings.tr("Слушаю", "Listening")
         } catch (_: Exception) {
             isListening = false
-            scheduleRestart(1200L)
+            scheduleRestart(2200L)
         }
     }
 
-    private fun scheduleRestart(delayMs: Long = 450L) {
+    private fun scheduleRestart(delayMs: Long = 1800L) {
         mainHandler.removeCallbacksAndMessages(null)
         mainHandler.postDelayed({
             if (SettingsStore.voiceAssistantEnabled) {
@@ -192,10 +198,11 @@ class OfflineVoiceEngine(private val context: Context) {
 
         override fun onError(error: Int) {
             isListening = false
+            // Увеличенная пауза предотвращает дёрганье аудиофокуса (пауза/плей музыки на ГУ)
             val backoff = when (error) {
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1000L
-                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 350L
-                else -> 800L
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 2500L
+                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 2000L
+                else -> 2200L
             }
             scheduleRestart(backoff)
         }
@@ -207,7 +214,7 @@ class OfflineVoiceEngine(private val context: Context) {
                 SettingsStore.lastVoiceHeard = matches.first()
                 processRecognizedPhrases(matches)
             }
-            scheduleRestart(350L)
+            scheduleRestart(1800L)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {}
@@ -216,7 +223,7 @@ class OfflineVoiceEngine(private val context: Context) {
 
     private fun processRecognizedPhrases(phrases: List<String>) {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastCommandTimestamp < 1800L) return
+        if (now - lastCommandTimestamp < 1500L) return
 
         val wakeVariants = AppStrings.getWakeWordVariants(SettingsStore.wakeWord)
 
@@ -234,7 +241,7 @@ class OfflineVoiceEngine(private val context: Context) {
                 val wakeIdx = words.indexOfFirst { token ->
                     wakeVariants.any { variant -> isWordCloseMatch(token, variant) }
                 }
-                if (wakeIdx in 0..1 && wakeIdx + 1 < words.size) {
+                if (wakeIdx in 0..2 && wakeIdx + 1 < words.size) {
                     words.drop(wakeIdx + 1).joinToString(" ")
                 } else {
                     null
@@ -244,29 +251,19 @@ class OfflineVoiceEngine(private val context: Context) {
             }
 
             if (!commandText.isNullOrBlank()) {
-                // 1. Сначала пробуем локальные команды управления авто/музыкой
-                if (executeExactCommand(commandText)) {
+                // 1. Сначала проверяем команды управления авто, громкостью и плеером
+                if (executeVoiceCommand(commandText)) {
                     lastCommandTimestamp = now
-                    AppLog.i("Voice", "Команда: '$commandText'")
+                    AppLog.i("Voice", "Выполнена команда: '$commandText'")
                     break
                 }
-                // 2. Если произнесено имя ассистента + вопрос — передаём в онлайн-помощник
-                if (SettingsStore.voiceRequireWakeWord || looksLikeQuestion(commandText)) {
-                    lastCommandTimestamp = now
-                    AppLog.i("Voice", "Вопрос помощнику: '$commandText'")
-                    assistantHelper.handleQuestion(commandText)
-                    break
-                }
+                // 2. Любой другой запрос после имени ассистента — отправляем в свободный поиск по интернету
+                lastCommandTimestamp = now
+                AppLog.i("Voice", "Запрос в интернет: '$commandText'")
+                assistantHelper.handleQuestion(commandText)
+                break
             }
         }
-    }
-
-    private fun looksLikeQuestion(text: String): Boolean {
-        val qStarters = listOf(
-            "какая", "какое", "какой", "сколько", "погода", "что такое", "кто такой",
-            "кто такая", "почему", "зачем", "где", "когда", "как", "what", "who", "weather"
-        )
-        return qStarters.any { text.startsWith(it) || text.contains("погод") || text.contains("населен") }
     }
 
     private fun isWordCloseMatch(token: String, target: String): Boolean {
@@ -289,36 +286,65 @@ class OfflineVoiceEngine(private val context: Context) {
         return dp[b.length]
     }
 
-    private fun executeExactCommand(cmd: String): Boolean {
+    private fun executeVoiceCommand(cmd: String): Boolean {
         val tokens = cmd.split(" ")
-        if (tokens.size > 4) return false
+        if (tokens.size > 5) return false
+
+        // Установка точной громкости: «громкость 15», «звук на 10»
+        val numberToken = tokens.firstOrNull { it.toIntOrNull() != null }?.toIntOrNull()
+        if (numberToken != null && (cmd.contains("громк") || cmd.contains("звук") || cmd.contains("volume"))) {
+            val max = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
+            val target = numberToken.coerceIn(0, max)
+            mainHandler.postDelayed({
+                SettingsStore.baseVolume = target
+                SettingsStore.isMuted = (target == 0)
+                VolumeController.applyTargetVolume(context, target, showSystemUi = true)
+            }, 250L)
+            return true
+        }
+
         return when {
-            tokens.any { it in setOf("громче", "прибавь", "louder", "up") } -> {
-                VolumeController.stepVolume(context, 2, showUi = true)
+            tokens.any { it in setOf("громче", "погромче", "прибавь", "добавь", "увеличь", "louder", "up") } -> {
+                mainHandler.postDelayed({
+                    VolumeController.stepVolume(context, 3, showUi = true)
+                }, 250L)
                 true
             }
-            tokens.any { it in setOf("тише", "убавь", "quieter", "down") } -> {
-                VolumeController.stepVolume(context, -2, showUi = true)
+            tokens.any { it in setOf("тише", "потише", "убавь", "уменьши", "quieter", "down") } -> {
+                mainHandler.postDelayed({
+                    VolumeController.stepVolume(context, -3, showUi = true)
+                }, 250L)
                 true
             }
-            tokens.any { it in setOf("мут", "беззвучный", "тишина", "mute", "unmute") } -> {
-                VolumeController.toggleMute(context)
+            tokens.any { it in setOf("мут", "беззвучный", "тишина", "заглуши", "mute", "unmute") } -> {
+                mainHandler.postDelayed({
+                    VolumeController.toggleMute(context)
+                }, 250L)
                 true
             }
-            tokens.any { it in setOf("дальше", "следующий", "трек", "next", "skip") } -> {
-                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+            tokens.any { it in setOf("дальше", "следующий", "трек", "песню", "next", "skip") } -> {
+                mainHandler.postDelayed({
+                    dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                }, 250L)
                 true
             }
-            tokens.any { it in setOf("назад", "предыдущий", "back", "previous") } -> {
-                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            tokens.any { it in setOf("назад", "предыдущий", "верни", "back", "previous") } -> {
+                mainHandler.postDelayed({
+                    dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                }, 250L)
                 true
             }
-            tokens.any { it in setOf("пауза", "стоп", "останови", "pause", "stop") } -> {
-                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            tokens.any { it in setOf("пауза", "стоп", "останови", "выключи", "pause", "stop") } &&
+                !cmd.contains("погод") -> {
+                mainHandler.postDelayed({
+                    dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+                }, 250L)
                 true
             }
-            tokens.any { it in setOf("играй", "включи", "продолжи", "play", "resume") } -> {
-                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+            tokens.any { it in setOf("играй", "включи", "продолжи", "музыку", "плей", "play", "resume") } -> {
+                mainHandler.postDelayed({
+                    dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+                }, 250L)
                 true
             }
             else -> false
