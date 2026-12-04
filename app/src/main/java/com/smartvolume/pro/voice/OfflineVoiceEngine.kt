@@ -2,7 +2,10 @@ package com.smartvolume.pro.voice
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -10,6 +13,7 @@ import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
 import android.view.KeyEvent
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
@@ -17,7 +21,87 @@ import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
 import java.util.Locale
 
+data class SpeechEngineCheckResult(
+    val isRecognizerAvailable: Boolean,
+    val isTtsAndLanguageReady: Boolean,
+    val hasInternet: Boolean,
+    val missingDetails: String
+)
+
 class OfflineVoiceEngine(private val context: Context) {
+
+    companion object {
+        fun isInternetAvailable(context: Context): Boolean {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
+
+        fun checkSpeechCapabilities(context: Context, onResult: (SpeechEngineCheckResult) -> Unit) {
+            val hasInternet = isInternetAvailable(context)
+            val recAvailable = SpeechRecognizer.isRecognitionAvailable(context)
+            val pm = context.packageManager
+            val recServices = pm.queryIntentServices(Intent("android.speech.RecognitionService"), 0)
+            val hasSpeechApp = recAvailable || recServices.isNotEmpty()
+
+            val targetLocale = if (AppStrings.isEnglish()) Locale.US else Locale("ru", "RU")
+            var ttsRef: TextToSpeech? = null
+            ttsRef = TextToSpeech(context.applicationContext) { status ->
+                val langStatus = if (status == TextToSpeech.SUCCESS) {
+                    ttsRef?.isLanguageAvailable(targetLocale) ?: TextToSpeech.LANG_MISSING_DATA
+                } else {
+                    TextToSpeech.LANG_NOT_SUPPORTED
+                }
+                val langReady = langStatus >= TextToSpeech.LANG_AVAILABLE
+                try { ttsRef?.shutdown() } catch (_: Exception) { }
+
+                val missingList = mutableListOf<String>()
+                if (!hasSpeechApp) {
+                    missingList.add(
+                        AppStrings.tr(
+                            "Служба распознавания речи (Google Speech Services)",
+                            "Speech Recognition Service (Google Speech Services)"
+                        )
+                    )
+                }
+                if (!langReady) {
+                    missingList.add(
+                        AppStrings.tr(
+                            "Синтезатор речи / языковой пакет (${if (AppStrings.isEnglish()) "English" else "Русский"})",
+                            "Speech Synthesis / Language pack (${if (AppStrings.isEnglish()) "English" else "Russian"})"
+                        )
+                    )
+                }
+
+                onResult(
+                    SpeechEngineCheckResult(
+                        isRecognizerAvailable = hasSpeechApp,
+                        isTtsAndLanguageReady = langReady,
+                        hasInternet = hasInternet,
+                        missingDetails = missingList.joinToString("\n• ", prefix = if (missingList.isNotEmpty()) "• " else "")
+                    )
+                )
+            }
+        }
+
+        fun openInstallVoiceData(context: Context) {
+            val intents = listOf(
+                Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                Intent("com.android.settings.TTS_SETTINGS").apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                Intent(android.provider.Settings.ACTION_LOCALE_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            )
+            for (intent in intents) {
+                try {
+                    if (intent.resolveActivity(context.packageManager) != null) {
+                        context.startActivity(intent)
+                        return
+                    }
+                } catch (_: Exception) { }
+            }
+        }
+    }
 
     private var speechRecognizer: SpeechRecognizer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -32,7 +116,7 @@ class OfflineVoiceEngine(private val context: Context) {
         mainHandler.post {
             if (isListening) return@post
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-                SettingsStore.voiceEngineStatus = AppStrings.tr("Недоступен на устройстве", "Not available on device")
+                SettingsStore.voiceEngineStatus = AppStrings.tr("Не установлен движок речи", "Speech engine missing")
                 return@post
             }
             try {
@@ -69,7 +153,7 @@ class OfflineVoiceEngine(private val context: Context) {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false) // отключаем промежуточный мусор из песен!
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             val langTag = if (AppStrings.isEnglish()) "en-US" else "ru-RU"
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
@@ -125,16 +209,12 @@ class OfflineVoiceEngine(private val context: Context) {
             scheduleRestart(350L)
         }
 
-        override fun onPartialResults(partialResults: Bundle?) {
-            // Игнорируем partial-результаты, чтобы музыка из динамиков не вызывала случайных команд
-        }
-
+        override fun onPartialResults(partialResults: Bundle?) {}
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
     private fun processRecognizedPhrases(phrases: List<String>) {
         val now = SystemClock.elapsedRealtime()
-        // Защита от дребезга: не чаще 1 команды в 1.8 секунды
         if (now - lastCommandTimestamp < 1800L) return
 
         val wakeVariants = AppStrings.getWakeWordVariants(SettingsStore.wakeWord)
@@ -150,7 +230,6 @@ class OfflineVoiceEngine(private val context: Context) {
             val words = cleaned.split(" ")
 
             val commandText: String? = if (SettingsStore.voiceRequireWakeWord) {
-                // Имя ассистента ОБЯЗАТЕЛЬНО должно быть первым (или вторым после "эй/привет") отдельным словом!
                 val wakeIdx = words.indexOfFirst { token ->
                     wakeVariants.any { variant -> isWordCloseMatch(token, variant) }
                 }
@@ -160,7 +239,6 @@ class OfflineVoiceEngine(private val context: Context) {
                     null
                 }
             } else {
-                // Даже без имени ассистента игнорируем длинные фразы из песен/радио (> 3 слов)
                 if (words.size <= 3) cleaned else null
             }
 
