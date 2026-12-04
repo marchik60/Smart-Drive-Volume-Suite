@@ -10,12 +10,22 @@ android {
     defaultConfig {
         applicationId = "com.smartvolume.pro"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 6
-        versionName = "0.6 beta"
+        targetSdk = 33
+        versionCode = 7
+        versionName = "0.7 beta"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
