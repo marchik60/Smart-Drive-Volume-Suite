@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -20,8 +21,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -196,7 +201,7 @@ fun MainScreen(
                                 border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.35f))
                             ) {
                                 Text(
-                                    text = "PRO BETA 0.8",
+                                    text = "PRO BETA 0.9",
                                     color = accentBlue,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -532,6 +537,122 @@ fun MainScreen(
 }
 
 @Composable
+private fun SpeedBoostCurveChart(
+    isNight: Boolean,
+    accentBlue: Color,
+    textSecondary: Color
+) {
+    val gridColor = if (isNight) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+    val fillAreaColor = accentBlue.copy(alpha = 0.18f)
+    val maxSpeedAxis = 150f
+    val maxBoostAxis = 12f
+
+    val s1 = SettingsStore.speedStep1.toFloat()
+    val b1 = SettingsStore.boostStep1.toFloat()
+    val s2 = SettingsStore.speedStep2.toFloat()
+    val b2 = SettingsStore.boostStep2.toFloat()
+    val s3 = SettingsStore.speedStep3.toFloat()
+    val b3 = SettingsStore.boostStep3.toFloat()
+    val curSpd = SettingsStore.currentSpeedKmh.coerceIn(0f, maxSpeedAxis)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (isNight) Color(0xFF070B14) else Color(0xFFF8FAFC))
+            .padding(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = AppStrings.tr("График усиления от скорости", "Speed-to-Volume Curve"),
+                color = textSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "0 → ${SettingsStore.speedStep1} → ${SettingsStore.speedStep2} → ${SettingsStore.speedStep3} км/ч",
+                color = accentBlue,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(145.dp)
+        ) {
+            val w = size.width
+            val h = size.height
+            val padLeft = 12f
+            val padRight = 12f
+            val padTop = 14f
+            val padBottom = 18f
+            val chartW = w - padLeft - padRight
+            val chartH = h - padTop - padBottom
+
+            fun xOf(spd: Float): Float = padLeft + (spd.coerceIn(0f, maxSpeedAxis) / maxSpeedAxis) * chartW
+            fun yOf(bst: Float): Float = padTop + chartH - (bst.coerceIn(0f, maxBoostAxis) / maxBoostAxis) * chartH
+
+            // Горизонтальная сетка (шаги усиления +3, +6, +9, +12)
+            for (step in listOf(0f, 3f, 6f, 9f, 12f)) {
+                val y = yOf(step)
+                drawLine(gridColor, Offset(padLeft, y), Offset(w - padRight, y), strokeWidth = 1.5f)
+            }
+            // Вертикальная сетка (30, 60, 90, 120 км/ч)
+            for (spd in listOf(30f, 60f, 90f, 120f)) {
+                val x = xOf(spd)
+                drawLine(gridColor, Offset(x, padTop), Offset(x, h - padBottom), strokeWidth = 1.5f)
+            }
+
+            val pts = listOf(
+                Offset(xOf(0f), yOf(0f)),
+                Offset(xOf(s1), yOf(b1)),
+                Offset(xOf(s2), yOf(b2)),
+                Offset(xOf(s3), yOf(b3)),
+                Offset(xOf(maxSpeedAxis), yOf(b3))
+            )
+
+            // Заливка под кривой
+            val fillPath = Path().apply {
+                moveTo(pts.first().x, h - padBottom)
+                pts.forEach { lineTo(it.x, it.y) }
+                lineTo(pts.last().x, h - padBottom)
+                close()
+            }
+            drawPath(fillPath, color = fillAreaColor)
+
+            // Линия кривой
+            val linePath = Path().apply {
+                moveTo(pts.first().x, pts.first().y)
+                pts.drop(1).forEach { lineTo(it.x, it.y) }
+            }
+            drawPath(linePath, color = accentBlue, style = Stroke(width = 4.5f, cap = StrokeCap.Round))
+
+            // Узловые точки
+            pts.drop(1).dropLast(1).forEach { pt ->
+                drawCircle(color = Color.White, radius = 8f, center = pt)
+                drawCircle(color = accentBlue, radius = 5.5f, center = pt)
+            }
+
+            // Текущая скорость (вертикальный маркер)
+            val curX = xOf(curSpd)
+            drawLine(
+                color = Color(0xFF10B981),
+                start = Offset(curX, padTop),
+                end = Offset(curX, h - padBottom),
+                strokeWidth = 2.5f
+            )
+        }
+    }
+}
+
+@Composable
 private fun SettingsModalDialog(isNight: Boolean, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val cardBg = if (isNight) Color(0xFF0F172A) else Color.White
@@ -539,6 +660,7 @@ private fun SettingsModalDialog(isNight: Boolean, onDismiss: () -> Unit) {
     val textSecondary = if (isNight) Color(0xFF94A3B8) else Color(0xFF64748B)
     val accentBlue = if (isNight) Color(0xFF38BDF8) else Color(0xFF2563EB)
     val borderCol = if (isNight) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+    val softFill = if (isNight) Color(0xFF1E293B) else Color(0xFFF8FAFC)
 
     var selectedTab by remember { mutableStateOf(0) }
 
@@ -619,62 +741,94 @@ private fun SettingsModalDialog(isNight: Boolean, onDismiss: () -> Unit) {
                 ) {
                     when (selectedTab) {
                         0 -> {
-                            Text(
-                                text = AppStrings.tr("Точки скорости и усиления", "Speed & Boost Points"),
-                                color = textPrimary,
-                                fontWeight = FontWeight.Bold
+                            // Интерактивный график регулировки звука от скорости
+                            SpeedBoostCurveChart(
+                                isNight = isNight,
+                                accentBlue = accentBlue,
+                                textSecondary = textSecondary
                             )
-                            val labels = listOf(
-                                AppStrings.tr("Старт скорости (км/ч)", "Start Speed (km/h)") to SettingsStore.speedStep1,
-                                AppStrings.tr("Усиление 1 (+шагов)", "Boost 1 (+steps)") to SettingsStore.boostStep1,
-                                AppStrings.tr("Средняя скорость (км/ч)", "Mid Speed (km/h)") to SettingsStore.speedStep2,
-                                AppStrings.tr("Усиление 2 (+шагов)", "Boost 2 (+steps)") to SettingsStore.boostStep2,
-                                AppStrings.tr("Высокая скорость (км/ч)", "High Speed (km/h)") to SettingsStore.speedStep3,
-                                AppStrings.tr("Усиление 3 (+шагов)", "Boost 3 (+steps)") to SettingsStore.boostStep3,
-                                AppStrings.tr("Плавность реакции (сек)", "Smoothing (sec)") to SettingsStore.smoothingSeconds
-                            )
-                            labels.forEachIndexed { idx, (label, value) ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(label, color = textPrimary, fontSize = 14.sp)
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(onClick = {
-                                            when (idx) {
-                                                0 -> SettingsStore.speedStep1 = (SettingsStore.speedStep1 - 5).coerceAtLeast(10)
-                                                1 -> SettingsStore.boostStep1 = (SettingsStore.boostStep1 - 1).coerceAtLeast(0)
-                                                2 -> SettingsStore.speedStep2 = (SettingsStore.speedStep2 - 5).coerceAtLeast(30)
-                                                3 -> SettingsStore.boostStep2 = (SettingsStore.boostStep2 - 1).coerceAtLeast(1)
-                                                4 -> SettingsStore.speedStep3 = (SettingsStore.speedStep3 - 5).coerceAtLeast(60)
-                                                5 -> SettingsStore.boostStep3 = (SettingsStore.boostStep3 - 1).coerceAtLeast(2)
-                                                6 -> SettingsStore.smoothingSeconds = (SettingsStore.smoothingSeconds - 1).coerceAtLeast(1)
-                                            }
-                                            SettingsStore.activePreset = PresetMode.CUSTOM
-                                            SettingsStore.save(context)
-                                        }) {
-                                            Text("−", color = accentBlue, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        Text("$value", color = textPrimary, fontWeight = FontWeight.Bold)
-                                        IconButton(onClick = {
-                                            when (idx) {
-                                                0 -> SettingsStore.speedStep1 = (SettingsStore.speedStep1 + 5).coerceAtMost(80)
-                                                1 -> SettingsStore.boostStep1 = (SettingsStore.boostStep1 + 1).coerceAtMost(10)
-                                                2 -> SettingsStore.speedStep2 = (SettingsStore.speedStep2 + 5).coerceAtMost(120)
-                                                3 -> SettingsStore.boostStep2 = (SettingsStore.boostStep2 + 1).coerceAtMost(15)
-                                                4 -> SettingsStore.speedStep3 = (SettingsStore.speedStep3 + 5).coerceAtMost(180)
-                                                5 -> SettingsStore.boostStep3 = (SettingsStore.boostStep3 + 1).coerceAtMost(20)
-                                                6 -> SettingsStore.smoothingSeconds = (SettingsStore.smoothingSeconds + 1).coerceAtMost(8)
-                                            }
-                                            SettingsStore.activePreset = PresetMode.CUSTOM
-                                            SettingsStore.save(context)
-                                        }) {
-                                            Text("+", color = accentBlue, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                                        }
+
+                            // Компактные карточки 3 контрольных точек на графике
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CurvePointCard(
+                                    title = AppStrings.tr("Точка 1", "Point 1"),
+                                    speed = SettingsStore.speedStep1,
+                                    boost = SettingsStore.boostStep1,
+                                    accentBlue = accentBlue,
+                                    textPrimary = textPrimary,
+                                    softFill = softFill,
+                                    borderCol = borderCol,
+                                    modifier = Modifier.weight(1f),
+                                    onSpeedDelta = { d ->
+                                        SettingsStore.speedStep1 = (SettingsStore.speedStep1 + d).coerceIn(15, SettingsStore.speedStep2 - 10)
+                                        SettingsStore.activePreset = PresetMode.CUSTOM
+                                        SettingsStore.save(context)
+                                    },
+                                    onBoostDelta = { d ->
+                                        SettingsStore.boostStep1 = (SettingsStore.boostStep1 + d).coerceIn(0, 8)
+                                        SettingsStore.activePreset = PresetMode.CUSTOM
+                                        SettingsStore.save(context)
                                     }
-                                }
+                                )
+                                CurvePointCard(
+                                    title = AppStrings.tr("Точка 2", "Point 2"),
+                                    speed = SettingsStore.speedStep2,
+                                    boost = SettingsStore.boostStep2,
+                                    accentBlue = accentBlue,
+                                    textPrimary = textPrimary,
+                                    softFill = softFill,
+                                    borderCol = borderCol,
+                                    modifier = Modifier.weight(1f),
+                                    onSpeedDelta = { d ->
+                                        SettingsStore.speedStep2 = (SettingsStore.speedStep2 + d).coerceIn(SettingsStore.speedStep1 + 10, SettingsStore.speedStep3 - 10)
+                                        SettingsStore.activePreset = PresetMode.CUSTOM
+                                        SettingsStore.save(context)
+                                    },
+                                    onBoostDelta = { d ->
+                                        SettingsStore.boostStep2 = (SettingsStore.boostStep2 + d).coerceIn(1, 10)
+                                        SettingsStore.activePreset = PresetMode.CUSTOM
+                                        SettingsStore.save(context)
+                                    }
+                                )
+                                CurvePointCard(
+                                    title = AppStrings.tr("Точка 3", "Point 3"),
+                                    speed = SettingsStore.speedStep3,
+                                    boost = SettingsStore.boostStep3,
+                                    accentBlue = accentBlue,
+                                    textPrimary = textPrimary,
+                                    softFill = softFill,
+                                    borderCol = borderCol,
+                                    modifier = Modifier.weight(1f),
+                                    onSpeedDelta = { d ->
+                                        SettingsStore.speedStep3 = (SettingsStore.speedStep3 + d).coerceIn(SettingsStore.speedStep2 + 10, 150)
+                                        SettingsStore.activePreset = PresetMode.CUSTOM
+                                        SettingsStore.save(context)
+                                    },
+                                    onBoostDelta = { d ->
+                                        SettingsStore.boostStep3 = (SettingsStore.boostStep3 + d).coerceIn(2, 12)
+                                        SettingsStore.activePreset = PresetMode.CUSTOM
+                                        SettingsStore.save(context)
+                                    }
+                                )
                             }
+
+                            Text(
+                                text = AppStrings.tr("Плавность реакции: ${SettingsStore.smoothingSeconds} сек", "Smoothing: ${SettingsStore.smoothingSeconds} sec"),
+                                color = textPrimary,
+                                fontSize = 14.sp
+                            )
+                            Slider(
+                                value = SettingsStore.smoothingSeconds.toFloat(),
+                                onValueChange = {
+                                    SettingsStore.smoothingSeconds = it.roundToInt().coerceIn(1, 8)
+                                    SettingsStore.save(context)
+                                },
+                                valueRange = 1f..8f,
+                                steps = 6
+                            )
 
                             SettingSwitchRow(
                                 title = AppStrings.tr("Безопасный старт", "Safe Start"),
@@ -1031,7 +1185,7 @@ private fun SettingsModalDialog(isNight: Boolean, onDismiss: () -> Unit) {
 
                         4 -> {
                             Text(
-                                text = "Smart Drive Suite v0.8 beta",
+                                text = "Smart Drive Suite v0.9 beta",
                                 color = textPrimary,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
@@ -1060,6 +1214,69 @@ private fun SettingsModalDialog(isNight: Boolean, onDismiss: () -> Unit) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CurvePointCard(
+    title: String,
+    speed: Int,
+    boost: Int,
+    accentBlue: Color,
+    textPrimary: Color,
+    softFill: Color,
+    borderCol: Color,
+    modifier: Modifier = Modifier,
+    onSpeedDelta: (Int) -> Unit,
+    onBoostDelta: (Int) -> Unit
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = softFill,
+        border = BorderStroke(1.dp, borderCol)
+    ) {
+        Column(
+            modifier = Modifier.padding(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(title, color = accentBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "−",
+                    color = accentBlue,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onSpeedDelta(-5) }.padding(horizontal = 6.dp)
+                )
+                Text("${speed}км", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "+",
+                    color = accentBlue,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onSpeedDelta(5) }.padding(horizontal = 6.dp)
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "−",
+                    color = accentBlue,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onBoostDelta(-1) }.padding(horizontal = 6.dp)
+                )
+                Text("+$boost", color = textPrimary, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    text = "+",
+                    color = accentBlue,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onBoostDelta(1) }.padding(horizontal = 6.dp)
+                )
             }
         }
     }
