@@ -2,7 +2,6 @@ package com.smartvolume.pro.voice
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -104,6 +103,7 @@ class OfflineVoiceEngine(private val context: Context) {
     }
 
     private var speechRecognizer: SpeechRecognizer? = null
+    private val assistantHelper = OnlineAssistantHelper(context)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var isListening = false
     private var lastCommandTimestamp = 0L
@@ -141,6 +141,7 @@ class OfflineVoiceEngine(private val context: Context) {
                 speechRecognizer?.destroy()
             } catch (_: Exception) { }
             speechRecognizer = null
+            assistantHelper.shutdown()
             SettingsStore.voiceEngineStatus = AppStrings.tr("Выключен", "Disabled")
         }
     }
@@ -161,8 +162,8 @@ class OfflineVoiceEngine(private val context: Context) {
         try {
             speechRecognizer?.startListening(intent)
             isListening = true
-            SettingsStore.voiceEngineStatus = AppStrings.tr("Слушаю (офлайн)", "Listening (offline)")
-        } catch (e: Exception) {
+            SettingsStore.voiceEngineStatus = AppStrings.tr("Слушаю", "Listening")
+        } catch (_: Exception) {
             isListening = false
             scheduleRestart(1200L)
         }
@@ -239,15 +240,33 @@ class OfflineVoiceEngine(private val context: Context) {
                     null
                 }
             } else {
-                if (words.size <= 3) cleaned else null
+                cleaned
             }
 
-            if (!commandText.isNullOrBlank() && executeExactCommand(commandText)) {
-                lastCommandTimestamp = now
-                AppLog.i("Voice", "Executed: '$commandText' from '$rawPhrase'")
-                break
+            if (!commandText.isNullOrBlank()) {
+                // 1. Сначала пробуем локальные команды управления авто/музыкой
+                if (executeExactCommand(commandText)) {
+                    lastCommandTimestamp = now
+                    AppLog.i("Voice", "Команда: '$commandText'")
+                    break
+                }
+                // 2. Если произнесено имя ассистента + вопрос — передаём в онлайн-помощник
+                if (SettingsStore.voiceRequireWakeWord || looksLikeQuestion(commandText)) {
+                    lastCommandTimestamp = now
+                    AppLog.i("Voice", "Вопрос помощнику: '$commandText'")
+                    assistantHelper.handleQuestion(commandText)
+                    break
+                }
             }
         }
+    }
+
+    private fun looksLikeQuestion(text: String): Boolean {
+        val qStarters = listOf(
+            "какая", "какое", "какой", "сколько", "погода", "что такое", "кто такой",
+            "кто такая", "почему", "зачем", "где", "когда", "как", "what", "who", "weather"
+        )
+        return qStarters.any { text.startsWith(it) || text.contains("погод") || text.contains("населен") }
     }
 
     private fun isWordCloseMatch(token: String, target: String): Boolean {
@@ -272,6 +291,7 @@ class OfflineVoiceEngine(private val context: Context) {
 
     private fun executeExactCommand(cmd: String): Boolean {
         val tokens = cmd.split(" ")
+        if (tokens.size > 4) return false
         return when {
             tokens.any { it in setOf("громче", "прибавь", "louder", "up") } -> {
                 VolumeController.stepVolume(context, 2, showUi = true)
