@@ -303,18 +303,23 @@ class VoiceAudioArbiter(
                         }
                     }
 
+                    var onlineDispatched = false
                     if (!handledOffline && bestRaw.isNotEmpty() && isInternetAvailable(appCtx)) {
                         val normBest = normalize(bestRaw)
                         val allowed = !continuousFallback || extractTailAfterWakeWord(normBest) != null
                         if (allowed) {
                             val query = stripWakeWordIfPresent(bestRaw)
-                            if (query.isNotBlank()) {
-                                onOnlineQuery?.invoke(query)
+                            if (query.isNotBlank() && onOnlineQuery != null) {
+                                onlineDispatched = true
+                                resumeMusicAfterCommand = false
+                                onOnlineQuery.invoke(query)
                             }
                         }
                     }
 
-                    finishCommandSession(resumeMusic = !continuousFallback && !keepPaused)
+                    finishCommandSession(
+                        resumeMusic = !continuousFallback && !keepPaused && !onlineDispatched
+                    )
                 }
 
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -326,7 +331,6 @@ class VoiceAudioArbiter(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
-            putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, true)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appCtx.packageName)
