@@ -178,7 +178,9 @@ fun SplashScreen(onFinished: () -> Unit) {
             )
 
             // 4. Силуэты людей на набережной / обочине у авто
-            fun drawPersonSilhouette(px: Float, footY: Float, scale: Float) {
+            val personBaseScale = (h / 900f).coerceIn(0.75f, 1.35f)
+            fun drawPersonSilhouette(px: Float, footY: Float, scaleMult: Float) {
+                val scale = personBaseScale * scaleMult
                 val headR = 7f * scale
                 val bodyH = 26f * scale
                 val legH = 24f * scale
@@ -225,10 +227,10 @@ fun SplashScreen(onFinished: () -> Unit) {
             drawPersonSilhouette(w * 0.21f, horizonY + h * 0.145f, 0.88f)
             drawPersonSilhouette(w * 0.84f, horizonY + h * 0.16f, 1.05f)
 
-            // 5. Силуэт автомобиля по центру трассы
+            // 5. Силуэт автомобиля по центру трассы (адаптивный масштаб для смартфонов и 2K-магнитол)
             val carCenterX = w * 0.52f
             val carBottomY = horizonY + h * 0.21f
-            val carW = (w * 0.46f).coerceAtMost(420f)
+            val carW = (w * 0.46f).coerceAtMost(h * 0.78f)
             val carH = carW * 0.30f
             val carLeft = carCenterX - carW / 2f
             val carTop = carBottomY - carH
