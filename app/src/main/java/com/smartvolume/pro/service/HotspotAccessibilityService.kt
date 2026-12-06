@@ -139,7 +139,9 @@ class HotspotAccessibilityService : AccessibilityService() {
 
         val node = findHotspotNode(root)
         if (node != null) {
-            val switchControl = findSwitchInAncestorRow(node) ?: node
+            // Сначала проверяем сам узел (плитка Quick Settings сама является checkable/clickable),
+            // и только для текстового label внутри строки настроек ищем Switch у родителя
+            val switchControl = resolveTargetSwitchControl(node)
             val alreadyOn = isNodeChecked(switchControl)
             val shouldClick = (targetEnable && !alreadyOn) || (!targetEnable && alreadyOn)
 
@@ -168,6 +170,23 @@ class HotspotAccessibilityService : AccessibilityService() {
             swipeQuickSettingsNextPage()
             handler.postDelayed(debouncedScanRunnable, 500L)
         }
+    }
+
+    private fun resolveTargetSwitchControl(node: AccessibilityNodeInfo): AccessibilityNodeInfo {
+        if (node.isCheckable) return node
+        // Если это плитка Quick Settings (кликабельна сама по себе), не поднимаемся к сетке плиток
+        if (node.isClickable && !settingsWindowOpened) return node
+
+        var container: AccessibilityNodeInfo? = node.parent
+        repeat(2) {
+            val current = container ?: return node
+            // Не поднимаемся выше кликабельной строки списка, чтобы не захватить соседние элементы
+            val found = findCheckableChild(current)
+            if (found != null) return found
+            if (current.isClickable) return current
+            container = current.parent
+        }
+        return node
     }
 
     private fun finishAutomation() {
@@ -203,17 +222,6 @@ class HotspotAccessibilityService : AccessibilityService() {
         for (i in 0 until node.childCount) {
             val found = findHotspotNode(node.getChild(i))
             if (found != null) return found
-        }
-        return null
-    }
-
-    private fun findSwitchInAncestorRow(labelNode: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        var container: AccessibilityNodeInfo? = labelNode.parent
-        repeat(3) {
-            val current = container ?: return null
-            val found = findCheckableChild(current)
-            if (found != null) return found
-            container = current.parent
         }
         return null
     }
