@@ -1,238 +1,298 @@
 package com.smartvolume.pro.audio
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.content.IntentFilter
 import android.media.AudioManager
+import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AudioControlMethod
-import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
+import kotlin.math.roundToInt
 
 object VolumeController {
 
-    private var virtualHeadUnitVolume: Int = -1
-    private var lastAppliedSystemVolume: Int = -1
-    private var isAutoScanned = false
+    private var isInitialized = false
+    private var lastAppliedActualVolume = -1
+    private var lastInternalWriteTimeMs = 0L
+    private var volumeReceiverRegistered = false
 
-    fun autoDetectAndInit(context: Context) {
-        if (isAutoScanned) return
-        isAutoScanned = true
-
-        val pm = context.packageManager
-        fun hasPkg(pkg: String): Boolean = try {
-            pm.getPackageInfo(pkg, 0)
-            true
-        } catch (_: PackageManager.NameNotFoundException) {
-            false
+    private val externalVolumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == "android.media.VOLUME_CHANGED_ACTION") {
+                val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+                if (streamType == AudioManager.STREAM_MUSIC) {
+                    syncExternalVolumeChange(context)
+                }
+            }
         }
-
-        val isFytOrDudu = hasPkg("com.syu.ms") || hasPkg("com.dudu.service") || hasPkg("com.dudu.launcher")
-        val isTopway = hasPkg("com.tw.carinfoservice") || hasPkg("com.ts.main")
-        val isMtc = hasPkg("com.microntek.service") || hasPkg("android.microntek.service")
-
-        val detected = when {
-            isFytOrDudu || isTopway || isMtc -> AudioControlMethod.FYT_DUDU_MCU
-            HardwareInfo.isHeadUnit() -> AudioControlMethod.BROADCAST_UNIVERSAL
-            else -> AudioControlMethod.ANDROID_STANDARD
-        }
-
-        SettingsStore.audioControlMethod = detected
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val sysMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(15)
-        SettingsStore.maxVolumeSteps = if (detected == AudioControlMethod.ANDROID_STANDARD) sysMax else 36
-        SettingsStore.save(context)
-
-        AppLog.i("AUDIO", "Автоопределение канала звука: $detected (шкала 0..${SettingsStore.maxVolumeSteps})")
     }
 
-    fun syncFromSystem(context: Context) {
-        if (!isAutoScanned) autoDetectAndInit(context)
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val isHuMethod = isHeadUnitBusActive()
+    /**
+     * Автоматически определяет платформу (Teyes CC3 / FYT / DUDU / MTC / Смартфон),
+     * выставляет правильный максимум шкалы (36 для Teyes/FYT, 15/25 для телефонов)
+     * и подписывается на внешние изменения громкости (кнопки руля / качелька телефона).
+     */
+    fun autoDetectAndInit(context: Context) {
+        val appCtx = context.applicationContext
+        val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val androidStreamMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(15)
 
-        if (isHuMethod) {
-            val maxSteps = SettingsStore.maxVolumeSteps.coerceAtLeast(36)
-            if (SettingsStore.maxVolumeSteps < 36) {
+        val isFytOrDudu = isFytOrDuduHeadUnit(appCtx)
+        val isMtcOrGenericHu = isGenericCarHeadUnit(appCtx)
+
+        when {
+            isFytOrDudu -> {
+                SettingsStore.audioControlMethod = AudioControlMethod.FYT_MCU
                 SettingsStore.maxVolumeSteps = 36
             }
-            if (virtualHeadUnitVolume !in 0..maxSteps) {
-                val sysCur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-                val sysMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                virtualHeadUnitVolume = ((sysCur.toFloat() / sysMax) * maxSteps).toInt().coerceIn(0, maxSteps)
+            isMtcOrGenericHu -> {
+                SettingsStore.audioControlMethod = AudioControlMethod.HEAD_UNIT_HYBRID
+                SettingsStore.maxVolumeSteps = maxOf(30, androidStreamMax)
             }
-            if (!SettingsStore.isMuted) {
-                val boost = if (SettingsStore.isEnabled) SettingsStore.currentVolumeBoost else 0
-                SettingsStore.baseVolume = (virtualHeadUnitVolume - boost).coerceIn(0, maxSteps)
+            else -> {
+                SettingsStore.audioControlMethod = AudioControlMethod.ANDROID_STREAM
+                SettingsStore.maxVolumeSteps = androidStreamMax
             }
-            return
         }
 
-        val current = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        SettingsStore.maxVolumeSteps = max
-
-        if (lastAppliedSystemVolume != -1 && current != lastAppliedSystemVolume && !SettingsStore.isMuted) {
-            val boost = if (SettingsStore.isEnabled) SettingsStore.currentVolumeBoost else 0
-            SettingsStore.baseVolume = (current - boost).coerceIn(0, max)
-        } else if (lastAppliedSystemVolume == -1 && !SettingsStore.isMuted) {
-            val boost = if (SettingsStore.isEnabled) SettingsStore.currentVolumeBoost else 0
-            SettingsStore.baseVolume = (current - boost).coerceIn(0, max)
+        if (!isInitialized) {
+            val currentVol = readHardwareOrStreamVolume(appCtx, am)
+            SettingsStore.baseVolume = currentVol.coerceIn(0, SettingsStore.maxVolumeSteps)
+            lastAppliedActualVolume = SettingsStore.baseVolume
+            isInitialized = true
+            AppLog.i(
+                "AUDIO",
+                "Канал звука: ${SettingsStore.audioControlMethod.name}, шкала: 0..${SettingsStore.maxVolumeSteps}, база: ${SettingsStore.baseVolume}"
+            )
         }
-        lastAppliedSystemVolume = current
+
+        if (!volumeReceiverRegistered) {
+            try {
+                val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    appCtx.registerReceiver(externalVolumeReceiver, filter, Context.RECEIVER_EXPORTED)
+                } else {
+                    appCtx.registerReceiver(externalVolumeReceiver, filter)
+                }
+                volumeReceiverRegistered = true
+            } catch (_: Exception) { }
+        }
+    }
+
+    private fun isFytOrDuduHeadUnit(context: Context): Boolean {
+        val board = Build.BOARD.lowercase()
+        val hardware = Build.HARDWARE.lowercase()
+        val manufacturer = Build.MANUFACTURER.lowercase()
+        val model = Build.MODEL.lowercase()
+        val hasFytProps = board.contains("uis7862") || board.contains("ums512") ||
+            board.contains("sp9853") || hardware.contains("uis7862") ||
+            manufacturer.contains("fyt") || manufacturer.contains("teyes") ||
+            model.contains("cc3") || model.contains("dudu")
+
+        if (hasFytProps) return true
+
+        val fytPackages = listOf("com.syu.ms", "com.syu.canbus", "com.dudu.launcher", "com.teyes.launcher")
+        return fytPackages.any { pkg ->
+            try {
+                context.packageManager.getPackageInfo(pkg, 0)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    private fun isGenericCarHeadUnit(context: Context): Boolean {
+        val huPackages = listOf("com.microntek.service", "com.tw.service", "com.ts.main")
+        return huPackages.any { pkg ->
+            try {
+                context.packageManager.getPackageInfo(pkg, 0)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    /**
+     * Читает реальный уровень громкости с учётом MCU магнитолы или системного потока телефона.
+     */
+    private fun readHardwareOrStreamVolume(context: Context, am: AudioManager): Int {
+        if (SettingsStore.audioControlMethod == AudioControlMethod.FYT_MCU) {
+            val sysKeys = listOf("fyt_volume", "syu_volume", "av_volume", "com.syu.ms.volume")
+            for (key in sysKeys) {
+                val v = Settings.System.getInt(context.contentResolver, key, -1)
+                if (v in 0..36) return v
+            }
+            val paramRaw = am.getParameters("av_volume") ?: am.getParameters("fyt_volume") ?: ""
+            val parsed = paramRaw.substringAfter("=", "").trim().toIntOrNull()
+            if (parsed != null && parsed in 0..36) return parsed
+
+            if (lastAppliedActualVolume in 0..36) return lastAppliedActualVolume
+        }
+
+        val streamMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val streamCur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, streamMax)
+        val uiMax = SettingsStore.maxVolumeSteps.coerceAtLeast(1)
+        return ((streamCur.toFloat() / streamMax.toFloat()) * uiMax).roundToInt().coerceIn(0, uiMax)
+    }
+
+    /**
+     * Если пользователь покрутил громкость кнопками на руле или качелькой телефона,
+     * обновляем baseVolume так, чтобы автогромкость не перебивала ручной выбор водителя.
+     */
+    private fun syncExternalVolumeChange(context: Context) {
+        if (SystemClock.elapsedRealtime() - lastInternalWriteTimeMs < 450L) return
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val actual = readHardwareOrStreamVolume(context, am)
+        if (actual == lastAppliedActualVolume) return
+
+        lastAppliedActualVolume = actual
+        val boost = if (SettingsStore.isEnabled) SettingsStore.currentVolumeBoost else 0
+        SettingsStore.baseVolume = (actual - boost).coerceIn(0, SettingsStore.maxVolumeSteps)
+        SettingsStore.isMuted = (actual == 0)
     }
 
     fun getDisplayVolume(context: Context): Int {
+        val max = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
         if (SettingsStore.isMuted) return 0
         val boost = if (SettingsStore.isEnabled) SettingsStore.currentVolumeBoost else 0
-        val max = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
         return (SettingsStore.baseVolume + boost).coerceIn(0, max)
     }
 
-    fun applyTargetVolume(context: Context, targetVol: Int, showSystemUi: Boolean = false) {
-        if (!isAutoScanned) autoDetectAndInit(context)
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val max = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
-        val clamped = targetVol.coerceIn(0, max)
-        val flags = if (showSystemUi) AudioManager.FLAG_SHOW_UI else 0
-
-        val method = resolveMethod()
-        val sysMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-
-        when (method) {
-            AudioControlMethod.ANDROID_STANDARD -> {
-                val sysTarget = clamped.coerceIn(0, sysMax)
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, sysTarget, flags)
-                lastAppliedSystemVolume = sysTarget
-            }
-
-            AudioControlMethod.FYT_DUDU_MCU -> {
-                val prev = if (virtualHeadUnitVolume >= 0) virtualHeadUnitVolume else clamped
-                virtualHeadUnitVolume = clamped
-                sendHeadUnitMcuVolume(context, clamped, max, clamped - prev)
-                val scaledSys = ((clamped.toFloat() / max) * sysMax).toInt().coerceIn(0, sysMax)
-                try {
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, scaledSys, 0)
-                } catch (_: Exception) { }
-                lastAppliedSystemVolume = scaledSys
-            }
-
-            AudioControlMethod.ACCESSIBILITY_KEY,
-            AudioControlMethod.BROADCAST_UNIVERSAL,
-            AudioControlMethod.AUTO -> {
-                val prev = if (virtualHeadUnitVolume >= 0) virtualHeadUnitVolume else clamped
-                virtualHeadUnitVolume = clamped
-                val scaledSys = if (max == sysMax) clamped else ((clamped.toFloat() / max) * sysMax).toInt().coerceIn(0, sysMax)
-                try {
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, scaledSys, flags)
-                } catch (_: Exception) { }
-                lastAppliedSystemVolume = scaledSys
-                sendHeadUnitMcuVolume(context, clamped, max, clamped - prev)
-            }
-        }
-    }
-
+    /**
+     * Ручное изменение громкости кнопками "+" и "-" (из главного окна и окна управления).
+     * Работает мгновенно независимо от того, включена ли авторегулировка от скорости.
+     */
     fun stepVolume(context: Context, delta: Int, showUi: Boolean = true) {
+        autoDetectAndInit(context)
         val max = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
+
         if (SettingsStore.isMuted && delta > 0) {
             SettingsStore.isMuted = false
-            SettingsStore.baseVolume = (SettingsStore.volumeBeforeMute + delta).coerceIn(0, max)
-        } else {
-            SettingsStore.isMuted = false
-            SettingsStore.baseVolume = (SettingsStore.baseVolume + delta).coerceIn(0, max)
         }
+
+        SettingsStore.baseVolume = (SettingsStore.baseVolume + delta).coerceIn(0, max)
+        if (SettingsStore.baseVolume == 0 && delta < 0) {
+            SettingsStore.isMuted = true
+        }
+
+        val targetTotal = getDisplayVolume(context)
+        applyTargetVolume(context, targetTotal, showSystemUi = showUi)
         SettingsStore.save(context)
-        val boost = if (SettingsStore.isEnabled) SettingsStore.currentVolumeBoost else 0
-        applyTargetVolume(context, (SettingsStore.baseVolume + boost).coerceIn(0, max), showSystemUi = showUi)
     }
 
     fun toggleMute(context: Context) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (!SettingsStore.isMuted) {
-            SettingsStore.volumeBeforeMute = SettingsStore.baseVolume
-            SettingsStore.isMuted = true
-            applyTargetVolume(context, 0, showSystemUi = true)
-            try {
-                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-            } catch (_: Exception) { }
+        autoDetectAndInit(context)
+        SettingsStore.isMuted = !SettingsStore.isMuted
+        val target = if (SettingsStore.isMuted) {
+            0
         } else {
-            SettingsStore.isMuted = false
-            SettingsStore.baseVolume = SettingsStore.volumeBeforeMute.coerceAtLeast(2)
-            try {
-                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
-            } catch (_: Exception) { }
-            val boost = if (SettingsStore.isEnabled) SettingsStore.currentVolumeBoost else 0
-            applyTargetVolume(context, SettingsStore.baseVolume + boost, showSystemUi = true)
+            if (SettingsStore.baseVolume == 0) SettingsStore.baseVolume = 6
+            getDisplayVolume(context)
         }
+        applyTargetVolume(context, target, showSystemUi = true)
         SettingsStore.save(context)
     }
 
-    private fun resolveMethod(): AudioControlMethod {
-        return if (SettingsStore.audioControlMethod == AudioControlMethod.AUTO) {
-            if (HardwareInfo.isHeadUnit()) AudioControlMethod.FYT_DUDU_MCU else AudioControlMethod.ANDROID_STANDARD
+    /**
+     * Универсальное применение громкости (0..maxVolumeSteps) для всех платформ:
+     * 1) FYT / Teyes CC3 / DUDU Launcher (MCU параметры, broadcast-шины, step-импульсы)
+     * 2) Стандартный Android STREAM_MUSIC с корректным масштабированием
+     */
+    fun applyTargetVolume(context: Context, targetUiVolume: Int, showSystemUi: Boolean = false) {
+        val appCtx = context.applicationContext
+        val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val uiMax = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
+        val clampedUiVol = targetUiVolume.coerceIn(0, uiMax)
+
+        val prevVol = if (lastAppliedActualVolume >= 0) lastAppliedActualVolume else clampedUiVol
+        val stepDelta = clampedUiVol - prevVol
+
+        lastInternalWriteTimeMs = SystemClock.elapsedRealtime()
+        lastAppliedActualVolume = clampedUiVol
+
+        // 1. Ветка для автомагнитол Teyes CC3 / FYT UIS7862 / DUDU Launcher (0..36)
+        if (SettingsStore.audioControlMethod == AudioControlMethod.FYT_MCU ||
+            SettingsStore.audioControlMethod == AudioControlMethod.HEAD_UNIT_HYBRID
+        ) {
+            applyToCarHeadUnitMcu(appCtx, am, clampedUiVol, stepDelta)
+        }
+
+        // 2. Синхронизация системного потока Android STREAM_MUSIC (работает на всех телефонах и как fallback на ГУ)
+        val streamMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val scaledStreamVol = if (uiMax == streamMax) {
+            clampedUiVol
         } else {
-            SettingsStore.audioControlMethod
+            ((clampedUiVol.toFloat() / uiMax.toFloat()) * streamMax).roundToInt().coerceIn(0, streamMax)
+        }
+
+        val flags = if (showSystemUi) AudioManager.FLAG_SHOW_UI else 0
+        try {
+            if (clampedUiVol == 0) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, flags)
+            } else {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, scaledStreamVol, flags)
+            }
+        } catch (e: Exception) {
+            AppLog.e("AUDIO", "Ошибка setStreamVolume: ${e.message}")
         }
     }
 
-    private fun isHeadUnitBusActive(): Boolean {
-        val m = resolveMethod()
-        return m == AudioControlMethod.FYT_DUDU_MCU ||
-            (m == AudioControlMethod.BROADCAST_UNIVERSAL && HardwareInfo.isHeadUnit())
-    }
+    private fun applyToCarHeadUnitMcu(
+        context: Context,
+        am: AudioManager,
+        targetVol36: Int,
+        delta: Int
+    ) {
+        try {
+            // Прямые параметры DSP / FYT Audio HAL
+            am.setParameters("av_volume=$targetVol36")
+            am.setParameters("fyt_volume=$targetVol36")
+            am.setParameters("syu_volume=$targetVol36")
+        } catch (_: Exception) { }
 
-    private fun sendHeadUnitMcuVolume(context: Context, vol: Int, maxVol: Int, delta: Int) {
+        // Запись в системные настройки при наличии WRITE_SETTINGS
         try {
             if (Settings.System.canWrite(context)) {
-                Settings.System.putInt(context.contentResolver, "volume_music_speaker", vol)
-                Settings.System.putInt(context.contentResolver, "av_volume", vol)
-                Settings.System.putInt(context.contentResolver, "com.syu.ms.vol", vol)
+                Settings.System.putInt(context.contentResolver, "fyt_volume", targetVol36)
+                Settings.System.putInt(context.contentResolver, "syu_volume", targetVol36)
+                Settings.System.putInt(context.contentResolver, "av_volume", targetVol36)
             }
         } catch (_: Exception) { }
 
+        // Широковещательные команды для FYT (com.syu.ms), DUDU Launcher и MTC
         val broadcasts = listOf(
-            Intent("com.syu.ms.action.VOLUME").apply {
-                putExtra("volume", vol)
-                putExtra("max", maxVol)
+            Intent("com.syu.ms.action.SET_VOLUME").apply {
+                putExtra("volume", targetVol36)
+                putExtra("val", targetVol36)
             },
             Intent("com.dudu.action.SET_VOLUME").apply {
-                putExtra("volume", vol)
+                putExtra("volume", targetVol36)
+                putExtra("value", targetVol36)
             },
-            Intent("com.android.ecar.recv").apply {
-                putExtra("ecarSendKey", "SetVolume")
-                putExtra("volume", vol)
-            },
-            Intent("com.tw.carinfoservice.action.VOLUME").apply {
-                putExtra("volume", vol)
+            Intent("com.microntek.VOLUME_SET").apply {
+                putExtra("volume", targetVol36)
             }
         )
-        for (intent in broadcasts) {
+        broadcasts.forEach { intent ->
             try {
                 context.sendBroadcast(intent)
             } catch (_: Exception) { }
         }
 
-        if (delta != 0) {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val steps = kotlin.math.abs(delta).coerceAtMost(5)
-            val keyCode = if (delta > 0) 19 else 20
-            val androidKey = if (delta > 0) KeyEvent.KEYCODE_VOLUME_UP else KeyEvent.KEYCODE_VOLUME_DOWN
-            val actFyt = if (delta > 0) "com.syu.ms.action.VOLUME_UP" else "com.syu.ms.action.VOLUME_DOWN"
-            val actDudu = if (delta > 0) "com.dudu.service.VOLUME_UP" else "com.dudu.service.VOLUME_DOWN"
-
+        // Пошаговая импульсная корректировка через adjustStreamVolume (перехватывается PhoneWindowManager в FYT MCU)
+        if (delta != 0 && kotlin.math.abs(delta) <= 10) {
+            val direction = if (delta > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+            val steps = kotlin.math.abs(delta)
             repeat(steps) {
-                val now = SystemClock.uptimeMillis()
-                am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, androidKey, 0))
-                am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, androidKey, 0))
                 try {
-                    context.sendBroadcast(Intent(actFyt))
-                    context.sendBroadcast(Intent(actDudu))
-                    context.sendBroadcast(Intent("com.microntek.irkeyDown").apply {
-                        putExtra("keyCode", keyCode)
-                    })
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
                 } catch (_: Exception) { }
             }
         }
