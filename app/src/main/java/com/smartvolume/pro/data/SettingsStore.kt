@@ -11,12 +11,11 @@ import kotlin.math.acos
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.math.tan
 
 enum class PresetMode {
     CITY,
     HIGHWAY,
-    COMFORT,
+    QUIET,
     CUSTOM
 }
 
@@ -72,6 +71,7 @@ object SettingsStore {
 
     // Основные параметры громкости
     var isEnabled by mutableStateOf(true)
+    var autoStartOnBoot by mutableStateOf(true)
     var baseVolume by mutableIntStateOf(8)
     var currentVolumeBoost by mutableIntStateOf(0)
     var maxVolumeSteps by mutableIntStateOf(36)
@@ -87,6 +87,7 @@ object SettingsStore {
     var speedStep3 by mutableIntStateOf(120)
     var boostStep3 by mutableIntStateOf(8)
     var smoothingSeconds by mutableIntStateOf(2)
+    var speedCalibrationPercent by mutableIntStateOf(100)
     var safeStartEnabled by mutableStateOf(true)
     var safeStartVolume by mutableIntStateOf(10)
     var trafficLightMuteEnabled by mutableStateOf(false)
@@ -126,6 +127,10 @@ object SettingsStore {
     var splitAudioRoutingEnabled by mutableStateOf(false)
     var hotspotStatusText by mutableStateOf("Ожидание Bluetooth")
     var targetCarBtAddress by mutableStateOf("")
+    var carBluetoothName by mutableStateOf("")
+    var isCarConnected by mutableStateOf(false)
+    var isHotspotActive by mutableStateOf(false)
+    var triggerHotspotToggle by mutableStateOf(false)
 
     // Интерфейс, язык, тема и ориентация
     var appLanguage by mutableStateOf(AppLanguage.AUTO)
@@ -134,7 +139,10 @@ object SettingsStore {
     var screenOrientationMode by mutableStateOf(ScreenOrientationMode.AUTO)
 
     val isNightActive: Boolean
-        get() = when (themeScheduleMode) {
+        get() = resolveIsNight()
+
+    fun resolveIsNight(): Boolean {
+        return when (themeScheduleMode) {
             ThemeScheduleMode.MANUAL -> manualDarkTheme
             ThemeScheduleMode.BY_TIME -> {
                 val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
@@ -142,6 +150,7 @@ object SettingsStore {
             }
             ThemeScheduleMode.BY_SUN -> isSunBelowHorizon()
         }
+    }
 
     fun applyPreset(mode: PresetMode) {
         activePreset = mode
@@ -156,7 +165,7 @@ object SettingsStore {
                 speedStep2 = 90; boostStep2 = 5
                 speedStep3 = 130; boostStep3 = 9
             }
-            PresetMode.COMFORT -> {
+            PresetMode.QUIET -> {
                 speedStep1 = 45; boostStep1 = 1
                 speedStep2 = 85; boostStep2 = 3
                 speedStep3 = 125; boostStep3 = 5
@@ -186,6 +195,7 @@ object SettingsStore {
     fun load(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         isEnabled = prefs.getBoolean("isEnabled", true)
+        autoStartOnBoot = prefs.getBoolean("autoStartOnBoot", true)
         baseVolume = prefs.getInt("baseVolume", 8)
         maxVolumeSteps = prefs.getInt("maxVolumeSteps", 36)
         isMuted = prefs.getBoolean("isMuted", false)
@@ -201,6 +211,7 @@ object SettingsStore {
         speedStep3 = prefs.getInt("speedStep3", 120)
         boostStep3 = prefs.getInt("boostStep3", 8)
         smoothingSeconds = prefs.getInt("smoothingSeconds", 2)
+        speedCalibrationPercent = prefs.getInt("speedCalibrationPercent", 100)
         safeStartEnabled = prefs.getBoolean("safeStartEnabled", true)
         safeStartVolume = prefs.getInt("safeStartVolume", 10)
         trafficLightMuteEnabled = prefs.getBoolean("trafficLightMuteEnabled", false)
@@ -238,6 +249,7 @@ object SettingsStore {
         autoHotspotOnSpeed20 = prefs.getBoolean("autoHotspotOnSpeed20", false)
         splitAudioRoutingEnabled = prefs.getBoolean("splitAudioRoutingEnabled", false)
         targetCarBtAddress = prefs.getString("targetCarBtAddress", "") ?: ""
+        carBluetoothName = prefs.getString("carBluetoothName", "") ?: ""
 
         appLanguage = runCatching {
             AppLanguage.valueOf(prefs.getString("appLanguage", AppLanguage.AUTO.name)!!)
@@ -257,6 +269,7 @@ object SettingsStore {
     fun save(context: Context) {
         val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
         editor.putBoolean("isEnabled", isEnabled)
+        editor.putBoolean("autoStartOnBoot", autoStartOnBoot)
         editor.putInt("baseVolume", baseVolume)
         editor.putInt("maxVolumeSteps", maxVolumeSteps)
         editor.putBoolean("isMuted", isMuted)
@@ -269,6 +282,7 @@ object SettingsStore {
         editor.putInt("speedStep3", speedStep3)
         editor.putInt("boostStep3", boostStep3)
         editor.putInt("smoothingSeconds", smoothingSeconds)
+        editor.putInt("speedCalibrationPercent", speedCalibrationPercent)
         editor.putBoolean("safeStartEnabled", safeStartEnabled)
         editor.putInt("safeStartVolume", safeStartVolume)
         editor.putBoolean("trafficLightMuteEnabled", trafficLightMuteEnabled)
@@ -300,6 +314,7 @@ object SettingsStore {
         editor.putBoolean("autoHotspotOnSpeed20", autoHotspotOnSpeed20)
         editor.putBoolean("splitAudioRoutingEnabled", splitAudioRoutingEnabled)
         editor.putString("targetCarBtAddress", targetCarBtAddress)
+        editor.putString("carBluetoothName", carBluetoothName)
 
         editor.putString("appLanguage", appLanguage.name)
         editor.putString("themeScheduleMode", themeScheduleMode.name)
