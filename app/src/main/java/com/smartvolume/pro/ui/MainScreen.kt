@@ -105,20 +105,8 @@ fun MainScreen(
     onRequestPermissions: () -> Unit = {},
     openSettingsOnLaunch: Boolean = false
 ) {
-    // ...
-    var showSettingsDialog by remember {
-        mutableStateOf(openSettingsRequestId > 0 || openSettingsOnLaunch)
-    }
-
-    LaunchedEffect(openSettingsRequestId) {
-        if (openSettingsRequestId > 0) {
-            showSettingsDialog = true
-        }
-    }
-
     val context = LocalContext.current
     val isNight = SettingsStore.isNightActive
-    val initialSettings = openSettingsInitially || openSettingsOnLaunch
 
     val bgPrimary = if (isNight) Color(0xFF070D19) else Color(0xFFF1F5F9)
     val cardBg = if (isNight) Color(0xFF0F172A) else Color(0xFFFFFFFF)
@@ -129,10 +117,11 @@ fun MainScreen(
     val accentGreen = if (isNight) Color(0xFF34D399) else Color(0xFF059669)
     val accentAmber = if (isNight) Color(0xFFFBBF24) else Color(0xFFD97706)
 
-    var showSettingsDialog by remember { mutableStateOf(initialSettings) }
+    var showSettingsDialog by remember {
+        mutableStateOf(openSettingsRequestId > 0 || openSettingsOnLaunch)
+    }
     var selectedTab by remember { mutableIntStateOf(0) }
 
-    // Реактивные статусы системных разрешений (обновляются в ON_RESUME)
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasMediaNotificationAccess by remember {
         mutableStateOf(MediaControlManager.isNotificationListenerEnabled(context))
@@ -217,8 +206,8 @@ fun MainScreen(
         }
     }
 
-    LaunchedEffect(initialSettings) {
-        if (initialSettings) {
+    LaunchedEffect(openSettingsRequestId) {
+        if (openSettingsRequestId > 0) {
             showSettingsDialog = true
         }
     }
@@ -239,7 +228,6 @@ fun MainScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Верхняя панель заголовка
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -316,7 +304,6 @@ fun MainScreen(
                 }
             }
 
-            // Карточка спидометра и автогромкости
             DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -391,7 +378,7 @@ fun MainScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val displayVol = VolumeController.getDisplayVolume(context)
+                        val displayVol = SettingsStore.currentDisplayVolume
                         Text(
                             text = if (SettingsStore.isMuted || displayVol == 0) "MUTE" else "$displayVol",
                             color = if (SettingsStore.isMuted) accentAmber else textPrimary,
@@ -452,7 +439,6 @@ fun MainScreen(
                 }
             }
 
-            // Карточка поиска автомобиля
             DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -552,7 +538,6 @@ fun MainScreen(
                 )
             }
 
-            // Карточка быстрых модулей (Окно управления, Голос, Раздача Wi-Fi)
             DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
