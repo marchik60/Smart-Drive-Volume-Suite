@@ -22,13 +22,27 @@ import com.smartvolume.pro.network.HotspotController
 import java.util.Locale
 import kotlin.math.min
 
+object VoiceSessionBridge {
+    @Volatile
+    var arbiter: VoiceAudioArbiter? = null
+
+    fun onVoskHypothesis(text: String, isFinal: Boolean) {
+        arbiter?.onVoskHypothesis(text, isFinal)
+    }
+
+    fun setAssistantSpeaking(speaking: Boolean) {
+        arbiter?.setAssistantSpeaking(speaking)
+    }
+}
+
 class VoiceAudioArbiter(
     private val context: Context,
-    private val onPauseVosk: (Boolean) -> Unit,
+    private val onPauseVosk: (Boolean) -> Unit = {},
     private val onOnlineQuery: ((String) -> Unit)? = null
 ) {
     enum class State {
         STOPPED,
+        MUTED_FOR_TTS,
         LISTENING_WAKE_WORD,
         SWITCHING_TO_COMMAND,
         LISTENING_COMMAND
@@ -41,6 +55,9 @@ class VoiceAudioArbiter(
     var state: State = State.STOPPED
         private set
 
+    @Volatile
+    private var voskFeedDetected = false
+
     private var speechRecognizer: SpeechRecognizer? = null
     private var consecutiveErrors = 0
     private var lastCommandSig = ""
@@ -49,8 +66,14 @@ class VoiceAudioArbiter(
 
     private val commandTimeoutRunnable = Runnable {
         if (state == State.LISTENING_COMMAND || state == State.SWITCHING_TO_COMMAND) {
-            AppLog.w("VOICE", "Таймаут ожидания голосовой команды, возврат к Vosk")
+            AppLog.w("VOICE", "Таймаут ожидания голосовой команды")
             finishCommandSession(resumeMusic = true)
+        }
+    }
+
+    private val fallbackListenRunnable = Runnable {
+        if (state == State.LISTENING_WAKE_WORD && !voskFeedDetected) {
+            startSpeechRecognizerSession(continuousFallback = true)
         }
     }
 
@@ -61,9 +84,11 @@ class VoiceAudioArbiter(
             state = State.LISTENING_WAKE_WORD
             onPauseVosk(false)
             SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Ожидание имени «${SettingsStore.wakeWord}» (Vosk)",
-                "Listening for \"${SettingsStore.wakeWord}\" (Vosk)"
+                "Слушаю (${SettingsStore.resolveVoiceLocaleTag()})...",
+                "Listening (${SettingsStore.resolveVoiceLocaleTag()})..."
             )
+            // Если Vosk не подключён к потоку или wake-word отключён, запускаем единичный SpeechRecognizer
+            mainHandler.postDelayed(fallbackListenRunnable, 400L)
         }
     }
 
@@ -71,33 +96,53 @@ class VoiceAudioArbiter(
         mainHandler.post {
             state = State.STOPPED
             mainHandler.removeCallbacks(commandTimeoutRunnable)
+            mainHandler.removeCallbacks(fallbackListenRunnable)
             onPauseVosk(true)
             destroyRecognizer()
             SettingsStore.voiceEngineStatus = AppStrings.tr("Остановлен", "Stopped")
         }
     }
 
-    /**
-     * Вызывается из Vosk (WakeWordModelManager) при получении partial или final результата.
-     * Поддерживает как «Марчик» + ожидание команды, так и слитную фразу «Марчик громче» / «Марчик стоп».
-     */
+    fun setAssistantSpeaking(speaking: Boolean) {
+        mainHandler.post {
+            if (state == State.STOPPED) return@post
+            if (speaking) {
+                state = State.MUTED_FOR_TTS
+                mainHandler.removeCallbacks(commandTimeoutRunnable)
+                mainHandler.removeCallbacks(fallbackListenRunnable)
+                onPauseVosk(true)
+                destroyRecognizer()
+                SettingsStore.voiceEngineStatus = AppStrings.tr("Озвучиваю ответ...", "Speaking response...")
+            } else if (state == State.MUTED_FOR_TTS) {
+                state = State.LISTENING_WAKE_WORD
+                mainHandler.postDelayed({
+                    if (state == State.LISTENING_WAKE_WORD) {
+                        onPauseVosk(false)
+                        if (!voskFeedDetected) {
+                            mainHandler.postDelayed(fallbackListenRunnable, 200L)
+                        }
+                    }
+                }, 350L)
+            }
+        }
+    }
+
     fun onVoskHypothesis(rawText: String, isFinal: Boolean) {
+        voskFeedDetected = true
+        mainHandler.removeCallbacks(fallbackListenRunnable)
+
         val normalized = normalize(rawText)
-        if (normalized.isBlank() || state == State.STOPPED) return
+        if (normalized.isBlank() || state != State.LISTENING_WAKE_WORD) return
 
-        if (state == State.LISTENING_WAKE_WORD) {
-            val tailCommand = extractTailAfterWakeWord(normalized) ?: return
-            SettingsStore.lastVoiceHeard = rawText.trim()
+        val tailCommand = extractTailAfterWakeWord(normalized) ?: return
+        SettingsStore.lastVoiceHeard = rawText.trim()
 
-            // 1. Если команда сказана слитно с именем («Марчик стоп», «Марчик громче») — выполняем мгновенно офлайн
-            if (tailCommand.isNotEmpty() && executeOfflineCommand(tailCommand, isPartial = !isFinal)) {
-                return
-            }
+        if (tailCommand.isNotEmpty() && executeOfflineCommand(tailCommand, isPartial = !isFinal)) {
+            return
+        }
 
-            // 2. Услышали только wake-word («Марчик») — освобождаем микрофон от Vosk и включаем распознавание фразы
-            if (isFinal || tailCommand.isEmpty()) {
-                activateCommandCapture()
-            }
+        if (isFinal || tailCommand.isEmpty()) {
+            activateCommandCapture()
         }
     }
 
@@ -106,7 +151,6 @@ class VoiceAudioArbiter(
             if (state != State.LISTENING_WAKE_WORD) return@post
             state = State.SWITCHING_TO_COMMAND
 
-            // Освобождаем AudioRecord в Vosk и ставим музыку на паузу
             onPauseVosk(true)
             resumeMusicAfterCommand = MediaControlManager.pauseForAssistant(appCtx)
 
@@ -114,27 +158,27 @@ class VoiceAudioArbiter(
             mainHandler.removeCallbacks(commandTimeoutRunnable)
             mainHandler.postDelayed(commandTimeoutRunnable, 6000L)
 
-            // Даём 130 мс аудиодрайверу освободить микрофон после Vosk
             mainHandler.postDelayed({
                 if (state == State.SWITCHING_TO_COMMAND) {
-                    startCommandRecognizer()
+                    startSpeechRecognizerSession(continuousFallback = false)
                 }
-            }, 130L)
+            }, 140L)
         }
     }
 
-    private fun startCommandRecognizer() {
+    private fun startSpeechRecognizerSession(continuousFallback: Boolean) {
         if (!SpeechRecognizer.isRecognitionAvailable(appCtx)) {
             SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Только офлайн-режим Vosk (нет Google Speech)",
-                "Vosk offline mode only (no SpeechRecognizer)"
+                "Нет сервиса распознавания речи на устройстве",
+                "Speech recognition service unavailable"
             )
-            finishCommandSession(resumeMusic = true)
+            if (!continuousFallback) finishCommandSession(resumeMusic = true)
             return
         }
 
         if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            finishCommandSession(resumeMusic = true)
+            SettingsStore.voiceEngineStatus = AppStrings.tr("Нет разрешения на микрофон", "Microphone permission required")
+            if (!continuousFallback) finishCommandSession(resumeMusic = true)
             return
         }
 
@@ -155,8 +199,10 @@ class VoiceAudioArbiter(
                 override fun onError(error: Int) {
                     consecutiveErrors++
                     val backoffMs = min(15_000L, 300L * (1L shl consecutiveErrors.coerceAtMost(6)))
-                    AppLog.w("VOICE", "SpeechRecognizer error=$error, backoff=${backoffMs}ms")
-                    finishCommandSession(resumeMusic = true, voskResumeDelayMs = backoffMs.coerceAtMost(1200L))
+                    finishCommandSession(
+                        resumeMusic = !continuousFallback,
+                        voskResumeDelayMs = backoffMs
+                    )
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
@@ -164,8 +210,12 @@ class VoiceAudioArbiter(
                     val first = list.firstOrNull()?.trim().orEmpty()
                     if (first.isNotEmpty()) {
                         SettingsStore.lastVoiceHeard = first
-                        val clean = stripWakeWordIfPresent(normalize(first))
-                        if (executeOfflineCommand(clean, isPartial = true)) {
+                        val clean = if (continuousFallback) {
+                            extractTailAfterWakeWord(normalize(first)) ?: return
+                        } else {
+                            stripWakeWordIfPresent(normalize(first))
+                        }
+                        if (clean.isNotEmpty() && executeOfflineCommand(clean, isPartial = true)) {
                             finishCommandSession(resumeMusic = false)
                         }
                     }
@@ -183,7 +233,12 @@ class VoiceAudioArbiter(
                     var keepPaused = false
 
                     for (m in matches) {
-                        val clean = stripWakeWordIfPresent(normalize(m))
+                        val norm = normalize(m)
+                        val clean = if (continuousFallback) {
+                            extractTailAfterWakeWord(norm) ?: continue
+                        } else {
+                            stripWakeWordIfPresent(norm)
+                        }
                         if (clean.isEmpty()) continue
                         if (executeOfflineCommand(clean, isPartial = false)) {
                             handledOffline = true
@@ -193,13 +248,17 @@ class VoiceAudioArbiter(
                     }
 
                     if (!handledOffline && bestRaw.isNotEmpty() && isInternetAvailable(appCtx)) {
-                        val query = stripWakeWordIfPresent(bestRaw)
-                        if (query.isNotBlank()) {
-                            onOnlineQuery?.invoke(query)
+                        val normBest = normalize(bestRaw)
+                        val allowed = !continuousFallback || extractTailAfterWakeWord(normBest) != null
+                        if (allowed) {
+                            val query = stripWakeWordIfPresent(bestRaw)
+                            if (query.isNotBlank()) {
+                                onOnlineQuery?.invoke(query)
+                            }
                         }
                     }
 
-                    finishCommandSession(resumeMusic = !keepPaused)
+                    finishCommandSession(resumeMusic = !continuousFallback && !keepPaused)
                 }
 
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -211,6 +270,7 @@ class VoiceAudioArbiter(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
+            putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, true)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appCtx.packageName)
@@ -221,11 +281,11 @@ class VoiceAudioArbiter(
             speechRecognizer?.startListening(intent)
         } catch (e: Exception) {
             AppLog.e("VOICE", "Ошибка запуска SpeechRecognizer: ${e.message}")
-            finishCommandSession(resumeMusic = true, voskResumeDelayMs = 800L)
+            finishCommandSession(resumeMusic = !continuousFallback, voskResumeDelayMs = 800L)
         }
     }
 
-    private fun finishCommandSession(resumeMusic: Boolean, voskResumeDelayMs: Long = 200L) {
+    private fun finishCommandSession(resumeMusic: Boolean, voskResumeDelayMs: Long = 250L) {
         mainHandler.post {
             mainHandler.removeCallbacks(commandTimeoutRunnable)
             destroyRecognizer()
@@ -235,15 +295,18 @@ class VoiceAudioArbiter(
             }
             resumeMusicAfterCommand = false
 
-            if (state != State.STOPPED) {
+            if (state != State.STOPPED && state != State.MUTED_FOR_TTS) {
                 state = State.LISTENING_WAKE_WORD
                 mainHandler.postDelayed({
                     if (state == State.LISTENING_WAKE_WORD) {
                         onPauseVosk(false)
                         SettingsStore.voiceEngineStatus = AppStrings.tr(
-                            "Ожидание имени «${SettingsStore.wakeWord}»",
-                            "Listening for \"${SettingsStore.wakeWord}\""
+                            "Слушаю (${SettingsStore.resolveVoiceLocaleTag()})...",
+                            "Listening (${SettingsStore.resolveVoiceLocaleTag()})..."
                         )
+                        if (!voskFeedDetected) {
+                            mainHandler.postDelayed(fallbackListenRunnable, 200L)
+                        }
                     }
                 }, voskResumeDelayMs)
             }
@@ -273,7 +336,6 @@ class VoiceAudioArbiter(
     }
 
     private fun executeOfflineCommand(cmd: String, isPartial: Boolean): Boolean {
-        // Быстрые команды (срабатывают даже по partial)
         if (cmd == "стоп" || cmd == "пауза" || cmd == "stop" || cmd == "pause" ||
             cmd.contains("останови") || cmd.contains("выключи музыку")
         ) {
