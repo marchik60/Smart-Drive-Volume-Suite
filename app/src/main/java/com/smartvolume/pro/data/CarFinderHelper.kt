@@ -26,10 +26,43 @@ object CarFinderHelper {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    @Volatile
+    private var a2dpProxy: BluetoothProfile? = null
+
+    @Volatile
+    private var headsetProxy: BluetoothProfile? = null
+
+    @Volatile
+    private var proxiesInitialized = false
+
     private val nonCarDeviceKeywords = listOf(
         "airpods", "buds", "watch", "band", "mi smart", "amazfit",
         "garmin", "obd", "elm327", "jbl go", "jbl flip", "headset"
     )
+
+    fun initBluetoothProxies(context: Context) {
+        if (proxiesInitialized) return
+        val appCtx = context.applicationContext
+        val bm = appCtx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return
+        val adapter = bm.adapter ?: return
+        proxiesInitialized = true
+
+        val listener = object : BluetoothProfile.ServiceListener {
+            override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                if (profile == BluetoothProfile.A2DP) a2dpProxy = proxy
+                if (profile == BluetoothProfile.HEADSET) headsetProxy = proxy
+                isCarBluetoothActive(appCtx)
+            }
+
+            override fun onServiceDisconnected(profile: Int) {
+                if (profile == BluetoothProfile.A2DP) a2dpProxy = null
+                if (profile == BluetoothProfile.HEADSET) headsetProxy = null
+            }
+        }
+
+        runCatching { adapter.getProfileProxy(appCtx, listener, BluetoothProfile.A2DP) }
+        runCatching { adapter.getProfileProxy(appCtx, listener, BluetoothProfile.HEADSET) }
+    }
 
     fun matchesConfiguredCarDevice(deviceName: String?, deviceAddress: String?): Boolean {
         val targetAddr = SettingsStore.targetCarBtAddress.trim()
@@ -51,6 +84,7 @@ object CarFinderHelper {
 
     @SuppressLint("MissingPermission")
     fun isCarBluetoothActive(context: Context): Boolean {
+        initBluetoothProxies(context)
         if (!HotspotController.hasBluetoothPermission(context)) {
             return SettingsStore.isCarConnected
         }
@@ -62,39 +96,27 @@ object CarFinderHelper {
                 return false
             }
 
-            val bonded = adapter.bondedDevices.orEmpty()
-            val connectedCar = bonded.firstOrNull { device ->
-                isDeviceConnectedReflective(device) &&
-                    matchesConfiguredCarDevice(device.name, device.address)
+            val activeDevices = buildList<BluetoothDevice> {
+                a2dpProxy?.connectedDevices?.let { addAll(it) }
+                headsetProxy?.connectedDevices?.let { addAll(it) }
+            }.distinctBy { it.address }
+
+            if (activeDevices.isNotEmpty()) {
+                val matchedCar = activeDevices.any { matchesConfiguredCarDevice(it.name, it.address) }
+                SettingsStore.isCarConnected = matchedCar
+                return matchedCar
             }
 
-            if (connectedCar != null) {
-                SettingsStore.isCarConnected = true
-                return true
-            }
-
-            val a2dp = adapter.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED
-            val headset = adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED
+            val a2dpState = adapter.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED
+            val headsetState = adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED
+            val anyConnected = a2dpState || headsetState
             val hasFilter = SettingsStore.targetCarBtAddress.isNotBlank() || SettingsStore.carBluetoothName.isNotBlank()
 
-            val active = if (hasFilter) {
-                SettingsStore.isCarConnected && (a2dp || headset)
-            } else {
-                a2dp || headset
-            }
+            val active = if (hasFilter) SettingsStore.isCarConnected && anyConnected else anyConnected
             SettingsStore.isCarConnected = active
             active
         } catch (_: Exception) {
             SettingsStore.isCarConnected
-        }
-    }
-
-    private fun isDeviceConnectedReflective(device: BluetoothDevice): Boolean {
-        return try {
-            val method = device.javaClass.getMethod("isConnected")
-            (method.invoke(device) as? Boolean) == true
-        } catch (_: Exception) {
-            false
         }
     }
 
