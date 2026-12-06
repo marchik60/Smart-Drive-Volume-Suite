@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.util.Calendar
+import java.util.Locale
 import kotlin.math.acos
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -35,6 +36,12 @@ enum class SnapAnchor {
 
 enum class AppLanguage {
     AUTO,
+    RU,
+    EN
+}
+
+enum class VoiceLanguage {
+    SYSTEM,
     RU,
     EN
 }
@@ -87,7 +94,7 @@ object SettingsStore {
     var speedStep3 by mutableIntStateOf(120)
     var boostStep3 by mutableIntStateOf(8)
     var smoothingSeconds by mutableIntStateOf(2)
-    var speedCalibrationPercent by mutableIntStateOf(100)
+    var speedCalibrationPercent by mutableIntStateOf(0)
     var safeStartEnabled by mutableStateOf(true)
     var safeStartVolume by mutableIntStateOf(10)
     var trafficLightMuteEnabled by mutableStateOf(false)
@@ -102,6 +109,7 @@ object SettingsStore {
     var parkedLat by mutableStateOf<Double?>(null)
     var parkedLon by mutableStateOf<Double?>(null)
     var parkedTime by mutableStateOf("")
+    var lastParkingStatusText by mutableStateOf("")
 
     // Плавающее окно управления (оверлей)
     var overlayEnabled by mutableStateOf(true)
@@ -116,6 +124,7 @@ object SettingsStore {
 
     // Голосовой помощник
     var voiceAssistantEnabled by mutableStateOf(true)
+    var voiceLanguage by mutableStateOf(VoiceLanguage.SYSTEM)
     var wakeWord by mutableStateOf("марчик")
     var voiceRequireWakeWord by mutableStateOf(true)
     var voiceEngineStatus by mutableStateOf("Инициализация...")
@@ -140,6 +149,17 @@ object SettingsStore {
 
     val isNightActive: Boolean
         get() = resolveIsNight()
+
+    fun resolveVoiceLocaleTag(): String {
+        return when (voiceLanguage) {
+            VoiceLanguage.SYSTEM -> {
+                val sysTag = Locale.getDefault().toLanguageTag()
+                if (sysTag.isNullOrBlank() || sysTag == "und") "ru-RU" else sysTag
+            }
+            VoiceLanguage.RU -> "ru-RU"
+            VoiceLanguage.EN -> "en-US"
+        }
+    }
 
     fun resolveIsNight(): Boolean {
         return when (themeScheduleMode) {
@@ -177,10 +197,8 @@ object SettingsStore {
     }
 
     fun calculateTargetBoost(speedKmh: Float): Int {
-        if (!isEnabled) return 0
-        if (speedKmh <= 2f) {
-            return if (trafficLightMuteEnabled) -2 else 0
-        }
+        if (!isEnabled || speedKmh <= 2f) return 0
+
         val s1 = speedStep1.toFloat().coerceAtLeast(5f)
         val s2 = speedStep2.toFloat().coerceAtLeast(s1 + 5f)
         val s3 = speedStep3.toFloat().coerceAtLeast(s2 + 5f)
@@ -213,7 +231,7 @@ object SettingsStore {
         speedStep3 = prefs.getInt("speedStep3", 120)
         boostStep3 = prefs.getInt("boostStep3", 8)
         smoothingSeconds = prefs.getInt("smoothingSeconds", 2)
-        speedCalibrationPercent = prefs.getInt("speedCalibrationPercent", 100)
+        speedCalibrationPercent = prefs.getInt("speedCalibrationPercent", 0)
         safeStartEnabled = prefs.getBoolean("safeStartEnabled", true)
         safeStartVolume = prefs.getInt("safeStartVolume", 10)
         trafficLightMuteEnabled = prefs.getBoolean("trafficLightMuteEnabled", false)
@@ -244,6 +262,9 @@ object SettingsStore {
         }.getOrNull()
 
         voiceAssistantEnabled = prefs.getBoolean("voiceAssistantEnabled", true)
+        voiceLanguage = runCatching {
+            VoiceLanguage.valueOf(prefs.getString("voiceLanguage", VoiceLanguage.SYSTEM.name)!!)
+        }.getOrDefault(VoiceLanguage.SYSTEM)
         wakeWord = prefs.getString("wakeWord", "марчик") ?: "марчик"
         voiceRequireWakeWord = prefs.getBoolean("voiceRequireWakeWord", true)
 
@@ -309,6 +330,7 @@ object SettingsStore {
         editor.putString("overlaySnapAnchor", overlaySnapAnchor?.name ?: "")
 
         editor.putBoolean("voiceAssistantEnabled", voiceAssistantEnabled)
+        editor.putString("voiceLanguage", voiceLanguage.name)
         editor.putString("wakeWord", wakeWord)
         editor.putBoolean("voiceRequireWakeWord", voiceRequireWakeWord)
 
