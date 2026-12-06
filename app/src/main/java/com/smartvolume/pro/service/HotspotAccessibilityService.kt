@@ -1,92 +1,233 @@
 package com.smartvolume.pro.service
 
 import android.accessibilityservice.AccessibilityService
-import android.os.SystemClock
+import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Path
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
-import com.smartvolume.pro.network.HotspotController
+import java.util.Locale
 
 class HotspotAccessibilityService : AccessibilityService() {
 
     companion object {
         @Volatile
-        private var pendingExpiresAtMs = 0L
+        var instance: HotspotAccessibilityService? = null
 
         @Volatile
-        private var desiredState = true
+        private var pendingAction: Boolean? = null
 
         fun armAutoToggle(enableTarget: Boolean) {
-            desiredState = enableTarget
-            pendingExpiresAtMs = SystemClock.elapsedRealtime() + 6500L
+            pendingAction = enableTarget
+            instance?.let { service ->
+                val km = service.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                if (km?.isKeyguardLocked == true) {
+                    SettingsStore.hotspotStatusText = AppStrings.tr(
+                        "Ожидание разблокировки экрана для раздачи Wi-Fi",
+                        "Waiting for screen unlock to toggle hotspot"
+                    )
+                } else {
+                    service.executePendingToggle()
+                }
+            }
+        }
+
+        fun requestHotspotState(context: Context, enable: Boolean? = true) {
+            if (enable != null) {
+                armAutoToggle(enable)
+            }
+        }
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var swipedSecondPage = false
+    private var isProcessing = false
+
+    private val unlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_USER_PRESENT && pendingAction != null) {
+                handler.postDelayed({ executePendingToggle() }, 450L)
+            }
+        }
+    }
+
+    private val timeoutRunnable = Runnable {
+        if (isProcessing) {
+            AppLog.w("HOTSPOT", "Таймаут поиска переключателя точки доступа (4 сек)")
+            isProcessing = false
+            pendingAction = null
+            swipedSecondPage = false
+            performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+        }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(unlockReceiver, filter, RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(unlockReceiver, filter)
         }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (SystemClock.elapsedRealtime() > pendingExpiresAtMs) return
-        val pkg = event?.packageName?.toString() ?: return
-        if (pkg != "com.android.settings") return
+        if (pendingAction != null) {
+            handler.postDelayed({ scanAndToggleHotspot() }, 200L)
+        }
+    }
 
+    override fun onInterrupt() {
+        isProcessing = false
+        pendingAction = null
+    }
+
+    override fun onDestroy() {
+        instance = null
+        handler.removeCallbacks(timeoutRunnable)
+        try {
+            unregisterReceiver(unlockReceiver)
+        } catch (_: Exception) { }
+        super.onDestroy()
+    }
+
+    fun executePendingToggle() {
+        if (pendingAction == null || isProcessing) return
+        isProcessing = true
+        swipedSecondPage = false
+
+        handler.removeCallbacks(timeoutRunnable)
+        handler.postDelayed(timeoutRunnable, 4000L)
+
+        // Сначала проверяем текущее окно (если HotspotController уже открыл экран настроек)
+        handler.postDelayed({ scanAndToggleHotspot() }, 300L)
+
+        // Если окно настроек не открылось, раскрываем шторку быстрых настроек
+        handler.postDelayed({
+            if (isProcessing && pendingAction != null) {
+                performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+                handler.postDelayed({ scanAndToggleHotspot() }, 550L)
+            }
+        }, 900L)
+    }
+
+    private fun scanAndToggleHotspot() {
+        val targetEnable = pendingAction ?: return
         val root = rootInActiveWindow ?: return
-        if (findAndToggleHotspotSwitch(root)) {
-            pendingExpiresAtMs = 0L
-            SettingsStore.hotspotStatusText = AppStrings.tr("Раздача Wi-Fi ВКЛЮЧЕНА", "Wi-Fi Hotspot ACTIVE")
-            AppLog.i("HOTSPOT", "Точка доступа автоматически включена")
-            performGlobalAction(GLOBAL_ACTION_BACK)
+
+        val node = findHotspotNode(root)
+        if (node != null) {
+            val switchControl = findSwitchInRow(node) ?: node
+            val alreadyOn = isNodeChecked(switchControl)
+            val shouldClick = (targetEnable && !alreadyOn) || (!targetEnable && alreadyOn)
+
+            if (shouldClick) {
+                clickNodeOrParent(switchControl)
+                SettingsStore.isHotspotActive = targetEnable
+                SettingsStore.hotspotStatusText = if (targetEnable) {
+                    AppStrings.tr("Точка доступа Wi-Fi включена", "Wi-Fi Hotspot enabled")
+                } else {
+                    AppStrings.tr("Точка доступа Wi-Fi выключена", "Wi-Fi Hotspot disabled")
+                }
+            } else {
+                SettingsStore.isHotspotActive = alreadyOn
+                SettingsStore.hotspotStatusText = AppStrings.tr(
+                    "Точка доступа Wi-Fi уже в нужном состоянии",
+                    "Wi-Fi Hotspot already in target state"
+                )
+            }
+
+            finishAutomation()
+            return
+        }
+
+        if (isProcessing && !swipedSecondPage) {
+            swipedSecondPage = true
+            swipeQuickSettingsNextPage()
+            handler.postDelayed({ scanAndToggleHotspot() }, 500L)
         }
     }
 
-    private fun findAndToggleHotspotSwitch(node: AccessibilityNodeInfo): Boolean {
-        val keywords = listOf(
-            "точка доступа",
-            "персональная точка",
-            "режим модема",
-            "wi-fi hotspot",
-            "portable hotspot",
-            "personal hotspot"
-        )
-
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(node)
-        while (queue.isNotEmpty()) {
-            val cur = queue.removeFirst()
-            val text = cur.text?.toString()?.lowercase() ?: ""
-            val desc = cur.contentDescription?.toString()?.lowercase() ?: ""
-
-            if (keywords.any { text.contains(it) || desc.contains(it) }) {
-                // Ищем переключатель в этом же контейнере или родительской строке
-                val row = cur.parent ?: cur
-                val sw = findSwitchInSubtree(row)
-                if (sw != null) {
-                    if (sw.isChecked != desiredState) {
-                        sw.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                    }
-                    return true
-                }
-                if (row.isClickable) {
-                    row.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                    return true
-                }
-            }
-
-            for (i in 0 until cur.childCount) {
-                cur.getChild(i)?.let { queue.add(it) }
-            }
-        }
-        return false
+    private fun finishAutomation() {
+        handler.removeCallbacks(timeoutRunnable)
+        isProcessing = false
+        pendingAction = null
+        swipedSecondPage = false
+        handler.postDelayed({
+            performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+        }, 300L)
     }
 
-    private fun findSwitchInSubtree(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (node.isCheckable) return node
+    private fun findHotspotNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val keywords = listOf("точк", "модем", "hotspot", "tether")
+
+        val text = node.text?.toString()?.lowercase(Locale.getDefault()).orEmpty()
+        val desc = node.contentDescription?.toString()?.lowercase(Locale.getDefault()).orEmpty()
+
+        if (keywords.any { text.contains(it) || desc.contains(it) }) {
+            return node
+        }
+
         for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            val found = findSwitchInSubtree(child)
+            val found = findHotspotNode(node.getChild(i))
             if (found != null) return found
         }
         return null
     }
 
-    override fun onInterrupt() = Unit
+    private fun findSwitchInRow(labelNode: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val parent = labelNode.parent ?: return null
+        for (i in 0 until parent.childCount) {
+            val sibling = parent.getChild(i) ?: continue
+            if (sibling.isCheckable) return sibling
+        }
+        return null
+    }
+
+    private fun isNodeChecked(node: AccessibilityNodeInfo): Boolean {
+        if (node.isChecked) return true
+        val stateText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            node.stateDescription?.toString()?.lowercase(Locale.getDefault()).orEmpty()
+        } else {
+            ""
+        }
+        val desc = node.contentDescription?.toString()?.lowercase(Locale.getDefault()).orEmpty()
+        return stateText.contains("вкл") || stateText.contains("on") ||
+            desc.contains(", вкл") || desc.contains(", on")
+    }
+
+    private fun clickNodeOrParent(node: AccessibilityNodeInfo) {
+        var current: AccessibilityNodeInfo? = node
+        while (current != null) {
+            if (current.isClickable) {
+                current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                return
+            }
+            current = current.parent
+        }
+    }
+
+    private fun swipeQuickSettingsNextPage() {
+        val metrics = resources.displayMetrics
+        val path = Path().apply {
+            moveTo(metrics.widthPixels * 0.82f, metrics.heightPixels * 0.25f)
+            lineTo(metrics.widthPixels * 0.18f, metrics.heightPixels * 0.25f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 220L))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }
 }
