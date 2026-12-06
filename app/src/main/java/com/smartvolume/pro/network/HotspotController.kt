@@ -3,7 +3,6 @@ package com.smartvolume.pro.network
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothA2dp
-import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothManager
@@ -24,6 +23,7 @@ import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
+import com.smartvolume.pro.service.HotspotAccessibilityService
 import java.lang.reflect.Proxy
 
 object HotspotController {
@@ -144,7 +144,6 @@ object HotspotController {
         }
         val devAddr = device?.address ?: ""
 
-        // Если пользователь выбрал конкретную магнитолу в настройках — проверяем совпадение
         val targetAddr = SettingsStore.targetCarBtAddress
         if (targetAddr.isNotBlank() && devAddr.isNotBlank() && !targetAddr.equals(devAddr, ignoreCase = true)) {
             AppLog.i("HOTSPOT", "Подключено другое BT-устройство ($devName), ждём магнитолу")
@@ -162,14 +161,18 @@ object HotspotController {
         }
     }
 
-    /**
-     * Многоуровневый запуск точки доступа (работает на Android 10–15 без root):
-     * 1. Проверка, не включена ли уже раздача Wi-Fi.
-     * 2. Попытка системного TetheringManager / ConnectivityManager.startTethering.
-     * 3. Если Android блокирует скрытый вызов (SecurityException на нерутированных телефонах) —
-     *    открытие экрана точки доступа (работает в фоне благодаря SYSTEM_ALERT_WINDOW)
-     *    + авто-нажатие переключателя через HotspotAccessibilityService (если активирован).
-     */
+    fun triggerHotspotToggle(context: Context) {
+        val appCtx = context.applicationContext
+        if (isWifiApEnabled(appCtx)) {
+            AppLog.i("HOTSPOT", "Точка доступа уже активна — отключаем")
+            SettingsStore.hotspotStatusText = AppStrings.tr("Отключение точки доступа...", "Stopping Wi-Fi hotspot...")
+            HotspotAccessibilityService.armAutoToggle(enableTarget = false)
+            openSystemHotspotSettings(appCtx)
+        } else {
+            startHotspot(appCtx, isAutoTrigger = true)
+        }
+    }
+
     fun startHotspot(context: Context, isAutoTrigger: Boolean = false) {
         val appCtx = context.applicationContext
         if (isWifiApEnabled(appCtx)) {
@@ -181,17 +184,14 @@ object HotspotController {
         SettingsStore.hotspotStatusText = AppStrings.tr("Запуск точки доступа...", "Starting Wi-Fi hotspot...")
         AppLog.i("HOTSPOT", "Попытка запуска точки доступа (auto=$isAutoTrigger)")
 
-        // Уровень 1: TetheringManager (Android 11+ / API 30+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && tryStartViaTetheringManager(appCtx)) {
             return
         }
 
-        // Уровень 2: ConnectivityManager.startTethering (Android 8–12)
         if (tryStartViaConnectivityManager(appCtx)) {
             return
         }
 
-        // Уровень 3: Если прямой вызов заблокирован прошивкой смартфона (стандарт для Android 12–15 без root)
         AppLog.i("HOTSPOT", "Системный API ограничен прошивкой — открываем системный переключатель точки доступа")
         SettingsStore.hotspotStatusText = AppStrings.tr(
             "Требуется подтверждение в шторке/настройках",
@@ -206,7 +206,7 @@ object HotspotController {
             val tm = context.getSystemService("tethering") ?: return false
             val tmClass = tm.javaClass
             val reqBuilderClass = Class.forName("android.net.TetheringManager\$TetheringRequest\$Builder")
-            val builder = reqBuilderClass.getConstructor(Int::class.javaPrimitiveType).newInstance(0) // TETHERING_WIFI = 0
+            val builder = reqBuilderClass.getConstructor(Int::class.javaPrimitiveType).newInstance(0)
             val setShowUi = reqBuilderClass.getMethod("setShouldShowEntitlementUi", Boolean::class.javaPrimitiveType)
             setShowUi.invoke(builder, false)
             val request = reqBuilderClass.getMethod("build").invoke(builder)
