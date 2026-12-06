@@ -32,8 +32,13 @@ object VolumeController {
     }
 
     fun getDisplayVolume(context: Context): Int {
-        if (SettingsStore.isMuted) return 0
-        return readCurrentSystemVolume(context)
+        if (SettingsStore.isMuted) {
+            SettingsStore.currentDisplayVolume = 0
+            return 0
+        }
+        val vol = readCurrentSystemVolume(context)
+        SettingsStore.currentDisplayVolume = vol
+        return vol
     }
 
     fun applySafeStartImmediate(context: Context) {
@@ -48,7 +53,9 @@ object VolumeController {
             SettingsStore.save(context)
             AppLog.i("AUDIO", "Безопасный старт применён мгновенно: $currentVol -> $safeTarget")
         } else {
-            SettingsStore.baseVolume = currentVol.coerceIn(0, maxSteps)
+            val clamped = currentVol.coerceIn(0, maxSteps)
+            SettingsStore.baseVolume = clamped
+            SettingsStore.currentDisplayVolume = clamped
         }
     }
 
@@ -63,6 +70,7 @@ object VolumeController {
         val newBase = (current - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
         SettingsStore.baseVolume = newBase
         SettingsStore.isMuted = (current == 0)
+        SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else current
         SettingsStore.save(context)
 
         manualGraceUntilMs = now + 4000L
@@ -83,6 +91,7 @@ object VolumeController {
 
         if (current == target) {
             lastAppliedVolume = current
+            SettingsStore.currentDisplayVolume = current
             return
         }
 
@@ -167,6 +176,7 @@ object VolumeController {
         val maxSteps = getMaxVolumeSteps(context)
         val clamped = volume.coerceIn(0, maxSteps)
         lastAppliedVolume = clamped
+        SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else clamped
         ignoreExternalUntilMs = SystemClock.elapsedRealtime() + 450L
 
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
