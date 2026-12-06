@@ -8,6 +8,7 @@ import android.provider.Settings
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 object VolumeController {
@@ -30,6 +31,22 @@ object VolumeController {
     fun getDisplayVolume(context: Context): Int {
         if (SettingsStore.isMuted) return 0
         return readCurrentSystemVolume(context)
+    }
+
+    fun applySafeStartImmediate(context: Context) {
+        val maxSteps = getMaxVolumeSteps(context)
+        SettingsStore.maxVolumeSteps = maxSteps
+        val currentVol = readCurrentSystemVolume(context)
+        if (SettingsStore.safeStartEnabled && currentVol > SettingsStore.safeStartVolume) {
+            val safeTarget = SettingsStore.safeStartVolume.coerceIn(0, maxSteps)
+            SettingsStore.baseVolume = safeTarget
+            SettingsStore.currentVolumeBoost = 0
+            writeSystemVolume(context, safeTarget, showUi = false)
+            SettingsStore.save(context)
+            AppLog.i("AUDIO", "Безопасный старт применён мгновенно: $currentVol -> $safeTarget")
+        } else {
+            SettingsStore.baseVolume = currentVol.coerceIn(0, maxSteps)
+        }
     }
 
     fun onExternalVolumeChanged(context: Context) {
@@ -63,7 +80,12 @@ object VolumeController {
             return
         }
 
-        val nextStep = if (target > current) current + 1 else current - 1
+        // Повышаем плавно (+1), понижаем при торможении быстрее (-2 max)
+        val nextStep = if (target > current) {
+            current + 1
+        } else {
+            (current - min(2, current - target)).coerceAtLeast(target)
+        }
         writeSystemVolume(context, nextStep, showUi = false)
     }
 
@@ -122,7 +144,6 @@ object VolumeController {
             val parsed = paramRaw.substringAfter("=", "").trim().toIntOrNull()
             if (parsed != null && parsed in 0..36) return parsed
 
-            // Защита от «пилы» при пересчёте 0..15 -> 0..36: если Android stream совпадает с последним записанным
             val streamMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
             val streamCur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, streamMax)
             if (lastAppliedVolume in 0..36) {
