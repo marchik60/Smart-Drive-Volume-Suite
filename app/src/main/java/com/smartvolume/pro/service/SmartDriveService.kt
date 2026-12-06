@@ -45,6 +45,7 @@ import com.smartvolume.pro.MainActivity
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
+import com.smartvolume.pro.data.CarFinderHelper
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.SettingsStore
@@ -52,9 +53,6 @@ import com.smartvolume.pro.data.SnapAnchor
 import com.smartvolume.pro.data.SpeedSourceMode
 import com.smartvolume.pro.network.HotspotController
 import com.smartvolume.pro.voice.OfflineVoiceEngine
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.round
 
@@ -74,6 +72,7 @@ class SmartDriveService : Service(), LocationListener {
     private var voiceEngine: OfflineVoiceEngine? = null
     private var isVoiceEngineStarted = false
     private var isGpsListening = false
+    private var isGnssRegistered = false
 
     private var lastGpsTime = 0L
     private var lastGpsSpeed = 0f
@@ -209,7 +208,7 @@ class SmartDriveService : Service(), LocationListener {
 
         if (SettingsStore.isCarConnected) {
             SettingsStore.isCarConnected = false
-            saveParkingLocation()
+            CarFinderHelper.saveLastCarLocationOnDisconnect(this)
             if (SettingsStore.autoHotspotOnBt && !HardwareInfo.isHeadUnit()) {
                 HotspotController.triggerHotspotToggle(this, false)
             }
@@ -237,6 +236,9 @@ class SmartDriveService : Service(), LocationListener {
         registerReceivers()
         startGpsUpdates()
 
+        // Проверяем, не подключён ли телефон к авто уже в момент запуска
+        CarFinderHelper.isCarBluetoothActive(this)
+
         VolumeController.autoDetectAndInit(this)
         VolumeController.syncFromSystem(this)
         if (SettingsStore.safeStartEnabled && SettingsStore.baseVolume > SettingsStore.safeStartVolume) {
@@ -257,10 +259,10 @@ class SmartDriveService : Service(), LocationListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Повторная попытка запуска GPS после того, как пользователь выдал разрешения в MainActivity
         if (!isGpsListening) {
             startGpsUpdates()
         }
+        CarFinderHelper.isCarBluetoothActive(this)
         return START_STICKY
     }
 
@@ -323,8 +325,9 @@ class SmartDriveService : Service(), LocationListener {
                     }
                 }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !isGnssRegistered) {
                 locationManager.registerGnssStatusCallback(gnssCallback, handler)
+                isGnssRegistered = true
             }
             isGpsListening = true
             AppLog.i("GPS", "Приёмник GPS/GNSS активирован")
@@ -443,35 +446,38 @@ class SmartDriveService : Service(), LocationListener {
         if (!SettingsStore.isEnabled) {
             SettingsStore.currentVolumeBoost = 0
             lastAppliedBoost = 0
+            isTrafficMuted = false
         } else {
+            // Умный светофор: временное приглушение -2 без порчи baseVolume
+            var trafficChanged = false
             if (SettingsStore.trafficLightMuteEnabled && calibratedSpeed < 2f && SettingsStore.activeSpeedSource != "ПОИСК") {
                 if (stoppedSince == 0L) stoppedSince = now
                 if (!isTrafficMuted && (now - stoppedSince) > 5000L) {
                     isTrafficMuted = true
-                    VolumeController.stepVolume(this, -2, showUi = false)
+                    trafficChanged = true
                     AppLog.i("AUDIO", "Умный светофор: приглушение -2")
                 }
             } else {
                 stoppedSince = 0L
                 if (isTrafficMuted) {
                     isTrafficMuted = false
-                    VolumeController.stepVolume(this, 2, showUi = false)
+                    trafficChanged = true
                 }
             }
 
-            val targetBoost = SettingsStore.calculateTargetBoost(calibratedSpeed)
+            val targetBoost = if (isTrafficMuted) -2 else SettingsStore.calculateTargetBoost(calibratedSpeed)
             if (targetBoost != pendingTargetBoost) {
                 pendingTargetBoost = targetBoost
                 speedStableSince = now
             }
 
-            val holdMillis = SettingsStore.smoothingSeconds * 1000L
+            val holdMillis = if (trafficChanged) 0L else SettingsStore.smoothingSeconds * 1000L
             if (pendingTargetBoost != lastAppliedBoost && (now - speedStableSince) >= holdMillis) {
                 lastAppliedBoost += if (pendingTargetBoost > lastAppliedBoost) 1 else -1
                 SettingsStore.currentVolumeBoost = lastAppliedBoost
-                if (!isTrafficMuted && !SettingsStore.isMuted) {
+                if (!SettingsStore.isMuted) {
                     val max = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
-                    val targetTotal = (SettingsStore.baseVolume + lastAppliedBoost).coerceIn(0, max)
+                    val targetTotal = (SettingsStore.baseVolume + lastAppliedBoost).coerceIn(1, max)
                     VolumeController.applyTargetVolume(this, targetTotal, showSystemUi = false)
                 }
                 speedStableSince = now
@@ -531,16 +537,6 @@ class SmartDriveService : Service(), LocationListener {
                 }, 800L)
             }
         }
-    }
-
-    private fun saveParkingLocation() {
-        val lat = SettingsStore.lastLatitude ?: return
-        val lon = SettingsStore.lastLongitude ?: return
-        SettingsStore.parkedLat = lat
-        SettingsStore.parkedLon = lon
-        SettingsStore.parkedTime = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
-        SettingsStore.save(this)
-        AppLog.i("PARK", "Авто припарковано: $lat, $lon (${SettingsStore.parkedTime})")
     }
 
     private fun openAppSettings() {
@@ -900,12 +896,20 @@ class SmartDriveService : Service(), LocationListener {
         val notification = buildNotification()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            var serviceTypes = 0
+            val hasLoc = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+            if (hasLoc) serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            if (hasMic) serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+
             try {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                )
+                if (serviceTypes != 0) {
+                    startForeground(NOTIFICATION_ID, notification, serviceTypes)
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
             } catch (_: Exception) {
                 startForeground(NOTIFICATION_ID, notification)
             }
@@ -923,7 +927,10 @@ class SmartDriveService : Service(), LocationListener {
             unregisterReceiver(canSpeedReceiver)
             unregisterReceiver(driveEventsReceiver)
             locationManager.removeUpdates(this)
-            locationManager.unregisterGnssStatusCallback(gnssCallback)
+            if (isGnssRegistered) {
+                locationManager.unregisterGnssStatusCallback(gnssCallback)
+                isGnssRegistered = false
+            }
         } catch (_: Exception) { }
         super.onDestroy()
     }
