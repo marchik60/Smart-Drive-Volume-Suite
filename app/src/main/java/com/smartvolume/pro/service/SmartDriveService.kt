@@ -60,6 +60,8 @@ class SmartDriveService : Service(), LocationListener {
     companion object {
         private const val CHANNEL_ID = "smart_drive_suite_channel"
         private const val NOTIFICATION_ID = 1001
+        const val ACTION_RELOAD_VOICE = "com.smartvolume.pro.ACTION_RELOAD_VOICE"
+        const val EXTRA_FROM_BOOT = "EXTRA_FROM_BOOT"
     }
 
     private lateinit var audioManager: AudioManager
@@ -80,6 +82,7 @@ class SmartDriveService : Service(), LocationListener {
     private var lastCanTime = 0L
     private var lastCanSpeed = 0f
 
+    private var hasDrivenSinceStart = false
     private var stoppedSince = 0L
     private var isTrafficMuted = false
     private var speedOver20Since = 0L
@@ -233,7 +236,7 @@ class SmartDriveService : Service(), LocationListener {
 
         voiceEngine = OfflineVoiceEngine(this)
 
-        startForegroundNotification()
+        startForegroundNotification(fromBoot = false)
         registerReceivers()
         startGpsUpdates()
 
@@ -243,25 +246,47 @@ class SmartDriveService : Service(), LocationListener {
         VolumeController.applySafeStartImmediate(this)
 
         if (SettingsStore.overlayEnabled) showFloatingOverlay()
-        if (SettingsStore.voiceAssistantEnabled &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        ) {
-            acquireVoiceWakeLock()
-            voiceEngine?.start()
-            isVoiceEngineStarted = true
-        }
+        syncVoiceEngineState(forceRestart = false)
 
         AppLog.i("SERVICE", "Smart Drive Suite v. 2.0 запущен. ${HardwareInfo.getPlatformSummary(this)}")
         handler.post(controlLoop)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundNotification()
+        val fromBoot = intent?.getBooleanExtra(EXTRA_FROM_BOOT, false) == true
+        startForegroundNotification(fromBoot = fromBoot)
         if (!isGpsListening) {
             startGpsUpdates()
         }
         CarFinderHelper.isCarBluetoothActive(this)
+        val forceVoiceReload = intent?.action == ACTION_RELOAD_VOICE
+        syncVoiceEngineState(forceRestart = forceVoiceReload)
         return START_STICKY
+    }
+
+    private fun syncVoiceEngineState(forceRestart: Boolean) {
+        if (SettingsStore.voiceAssistantEnabled) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                SettingsStore.voiceEngineStatus = AppStrings.tr("Нет разрешения на микрофон!", "Microphone permission denied!")
+                return
+            }
+            acquireVoiceWakeLock()
+            if (forceRestart && isVoiceEngineStarted) {
+                voiceEngine?.stop()
+                isVoiceEngineStarted = false
+            }
+            if (!isVoiceEngineStarted) {
+                voiceEngine?.start()
+                isVoiceEngineStarted = true
+            }
+        } else {
+            releaseVoiceWakeLock()
+            if (isVoiceEngineStarted) {
+                voiceEngine?.stop()
+                isVoiceEngineStarted = false
+            }
+            SettingsStore.voiceEngineStatus = AppStrings.tr("Выключен", "Disabled")
+        }
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
@@ -357,7 +382,6 @@ class SmartDriveService : Service(), LocationListener {
         val elapsedMs = now - lastGpsTime
         if (lastGpsTime == 0L || elapsedMs >= 10_000L) return 0f
         if (elapsedMs <= 3000L) return lastGpsSpeed
-        // Плавное затухание скорости в тоннеле в течение 7 секунд после потери спутников
         val decayFraction = (1f - ((elapsedMs - 3000f) / 7000f)).coerceIn(0f, 1f)
         return lastGpsSpeed * decayFraction
     }
@@ -400,6 +424,9 @@ class SmartDriveService : Service(), LocationListener {
         }
 
         SettingsStore.currentSpeedKmh = calibratedSpeed
+        if (calibratedSpeed >= 12f) {
+            hasDrivenSinceStart = true
+        }
 
         if (!HardwareInfo.isHeadUnit() && SettingsStore.autoHotspotOnSpeed20 && !SettingsStore.isHotspotActive && canValid) {
             if (calibratedSpeed > 20f) {
@@ -439,30 +466,18 @@ class SmartDriveService : Service(), LocationListener {
             removeFloatingOverlay()
         }
 
-        if (SettingsStore.voiceAssistantEnabled) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                SettingsStore.voiceEngineStatus = AppStrings.tr("Нет разрешения на микрофон!", "Microphone permission denied!")
-            } else {
-                acquireVoiceWakeLock()
-                if (!isVoiceEngineStarted) {
-                    voiceEngine?.start()
-                    isVoiceEngineStarted = true
-                }
-            }
-        } else {
-            releaseVoiceWakeLock()
-            if (isVoiceEngineStarted) {
-                voiceEngine?.stop()
-                isVoiceEngineStarted = false
-            }
-            SettingsStore.voiceEngineStatus = AppStrings.tr("Выключен", "Disabled")
-        }
+        syncVoiceEngineState(forceRestart = false)
 
         if (!SettingsStore.isEnabled) {
             SettingsStore.currentVolumeBoost = 0
             isTrafficMuted = false
         } else {
-            if (SettingsStore.trafficLightMuteEnabled && calibratedSpeed < 1.5f && SettingsStore.activeSpeedSource != "ПОИСК") {
+            // Приглушаем на светофоре только после начала поездки (hasDrivenSinceStart)
+            if (SettingsStore.trafficLightMuteEnabled &&
+                hasDrivenSinceStart &&
+                calibratedSpeed < 1.5f &&
+                SettingsStore.activeSpeedSource != "ПОИСК"
+            ) {
                 if (stoppedSince == 0L) stoppedSince = now
                 if (!isTrafficMuted && (now - stoppedSince) > 5000L) {
                     isTrafficMuted = true
@@ -833,7 +848,7 @@ class SmartDriveService : Service(), LocationListener {
             .build()
     }
 
-    private fun startForegroundNotification() {
+    private fun startForegroundNotification(fromBoot: Boolean) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             nm.createNotificationChannel(
@@ -845,13 +860,17 @@ class SmartDriveService : Service(), LocationListener {
         val notification = buildNotification()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val allowBgSensitiveTypes = !fromBoot || Settings.canDrawOverlays(this)
             var serviceTypes = 0
-            val hasLoc = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-            if (hasLoc) serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-            if (hasMic) serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (allowBgSensitiveTypes) {
+                val hasLoc = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+                if (hasLoc) serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                if (hasMic) serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
 
             try {
                 if (serviceTypes != 0) {
@@ -875,6 +894,7 @@ class SmartDriveService : Service(), LocationListener {
         releaseVoiceWakeLock()
         removeFloatingOverlay()
         voiceEngine?.stop()
+        CarFinderHelper.releaseBluetoothProxies(this)
         try {
             unregisterReceiver(canSpeedReceiver)
             unregisterReceiver(driveEventsReceiver)
