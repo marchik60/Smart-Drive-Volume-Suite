@@ -19,6 +19,9 @@ object VolumeController {
     @Volatile
     private var manualGraceUntilMs: Long = 0L
 
+    @Volatile
+    private var ignoreExternalUntilMs: Long = 0L
+
     fun getMaxVolumeSteps(context: Context): Int {
         return if (HardwareInfo.isHeadUnit()) {
             36
@@ -50,6 +53,9 @@ object VolumeController {
     }
 
     fun onExternalVolumeChanged(context: Context) {
+        val now = SystemClock.elapsedRealtime()
+        if (now < ignoreExternalUntilMs) return
+
         val current = readCurrentSystemVolume(context)
         if (current == lastAppliedVolume) return
 
@@ -59,7 +65,7 @@ object VolumeController {
         SettingsStore.isMuted = (current == 0)
         SettingsStore.save(context)
 
-        manualGraceUntilMs = SystemClock.elapsedRealtime() + 4000L
+        manualGraceUntilMs = now + 4000L
         lastAppliedVolume = current
         AppLog.i("VOL", "Ручное изменение громкости: $current -> новая база=$newBase (grace 4s)")
     }
@@ -80,7 +86,6 @@ object VolumeController {
             return
         }
 
-        // Повышаем плавно (+1), понижаем при торможении быстрее (-2 max)
         val nextStep = if (target > current) {
             current + 1
         } else {
@@ -162,6 +167,7 @@ object VolumeController {
         val maxSteps = getMaxVolumeSteps(context)
         val clamped = volume.coerceIn(0, maxSteps)
         lastAppliedVolume = clamped
+        ignoreExternalUntilMs = SystemClock.elapsedRealtime() + 450L
 
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val flags = if (showUi) AudioManager.FLAG_SHOW_UI else 0
