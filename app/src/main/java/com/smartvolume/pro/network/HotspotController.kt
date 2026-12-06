@@ -172,12 +172,19 @@ object HotspotController {
     }
 
     fun triggerHotspotToggle(context: Context) {
+        val enable = !isWifiApEnabled(context.applicationContext)
+        triggerHotspotToggle(context, enable)
+    }
+
+    fun triggerHotspotToggle(context: Context, enable: Boolean) {
         val appCtx = context.applicationContext
-        if (isWifiApEnabled(appCtx)) {
-            AppLog.i("HOTSPOT", "Точка доступа уже активна — отключаем")
-            SettingsStore.hotspotStatusText = AppStrings.tr("Отключение точки доступа...", "Stopping Wi-Fi hotspot...")
-            HotspotAccessibilityService.armAutoToggle(enableTarget = false)
-            openSystemHotspotSettings(appCtx)
+        if (!enable) {
+            if (isWifiApEnabled(appCtx)) {
+                AppLog.i("HOTSPOT", "Отключаем точку доступа")
+                SettingsStore.hotspotStatusText = AppStrings.tr("Отключение точки доступа...", "Stopping Wi-Fi hotspot...")
+                HotspotAccessibilityService.armAutoToggle(enableTarget = false)
+                openSystemHotspotSettings(appCtx)
+            }
         } else {
             startHotspot(appCtx, isAutoTrigger = true)
         }
