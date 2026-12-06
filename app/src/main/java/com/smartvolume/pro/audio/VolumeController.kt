@@ -20,7 +20,7 @@ object VolumeController {
 
     fun getMaxVolumeSteps(context: Context): Int {
         return if (HardwareInfo.isHeadUnit()) {
-            36 // Шкала Teyes CC3 2K / FYT / UIS7862
+            36
         } else {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(15)
@@ -32,29 +32,21 @@ object VolumeController {
         return readCurrentSystemVolume(context)
     }
 
-    /**
-     * Вызывать из BroadcastReceiver на android.media.VOLUME_CHANGED_ACTION
-     * или при изменении громкости с кнопок руля.
-     */
     fun onExternalVolumeChanged(context: Context) {
         val current = readCurrentSystemVolume(context)
         if (current == lastAppliedVolume) return
 
         val maxSteps = getMaxVolumeSteps(context)
-        // Пересчитываем базовую громкость, чтобы сохранить текущую дельту от скорости
         val newBase = (current - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
         SettingsStore.baseVolume = newBase
         SettingsStore.isMuted = (current == 0)
+        SettingsStore.save(context)
 
-        // Блокируем авто-перезапись на 4 секунды после ручного вмешательства водителя
         manualGraceUntilMs = SystemClock.elapsedRealtime() + 4000L
         lastAppliedVolume = current
         AppLog.i("VOL", "Ручное изменение громкости: $current -> новая база=$newBase (grace 4s)")
     }
 
-    /**
-     * Вызывается периодически (раз в 500–1000 мс) из SmartDriveService.
-     */
     fun applyAutoVolumeTick(context: Context, speedBoost: Int) {
         if (!SettingsStore.isEnabled || SettingsStore.isMuted) return
         if (SystemClock.elapsedRealtime() < manualGraceUntilMs) return
@@ -71,7 +63,6 @@ object VolumeController {
             return
         }
 
-        // Плавный шаг по 1 делению за тик, чтобы не было резких скачков звука
         val nextStep = if (target > current) current + 1 else current - 1
         writeSystemVolume(context, nextStep, showUi = false)
     }
@@ -85,6 +76,7 @@ object VolumeController {
         SettingsStore.baseVolume = (target - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
         manualGraceUntilMs = SystemClock.elapsedRealtime() + 4000L
         writeSystemVolume(context, target, showUi = showUi)
+        SettingsStore.save(context)
     }
 
     fun toggleMute(context: Context) {
@@ -103,25 +95,42 @@ object VolumeController {
             manualGraceUntilMs = SystemClock.elapsedRealtime() + 4000L
             writeSystemVolume(context, restore, showUi = true)
         }
+        SettingsStore.save(context)
     }
 
     fun readCurrentSystemVolume(context: Context): Int {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (HardwareInfo.isHeadUnit()) {
-            // 1. Прямое чтение шкалы 0..36 из системных настроек FYT / Teyes
-            val fytVol = try {
-                Settings.System.getInt(context.contentResolver, "fyt_volume_music", -1)
-                    .takeIf { it in 0..36 }
-                    ?: Settings.Global.getInt(context.contentResolver, "tw_volume", -1)
-                        .takeIf { it in 0..36 }
-            } catch (_: Exception) {
-                null
+            val sysKeys = listOf("av_volume", "fyt_volume", "syu_volume", "fyt_volume_music")
+            for (key in sysKeys) {
+                val v = try {
+                    Settings.System.getInt(context.contentResolver, key, -1)
+                } catch (_: Exception) {
+                    -1
+                }
+                if (v in 0..36) return v
             }
-            if (fytVol != null) return fytVol
 
-            // 2. Пересчёт из стандартного Android stream (0..15 -> 0..36)
+            val twVol = try {
+                Settings.Global.getInt(context.contentResolver, "tw_volume", -1)
+            } catch (_: Exception) {
+                -1
+            }
+            if (twVol in 0..36) return twVol
+
+            val paramRaw = am.getParameters("av_volume") ?: am.getParameters("fyt_volume") ?: ""
+            val parsed = paramRaw.substringAfter("=", "").trim().toIntOrNull()
+            if (parsed != null && parsed in 0..36) return parsed
+
+            // Защита от «пилы» при пересчёте 0..15 -> 0..36: если Android stream совпадает с последним записанным
             val streamMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            val streamCur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val streamCur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, streamMax)
+            if (lastAppliedVolume in 0..36) {
+                val expectedStream = ((lastAppliedVolume.toFloat() / 36f) * streamMax.toFloat()).roundToInt().coerceIn(0, streamMax)
+                if (expectedStream == streamCur) {
+                    return lastAppliedVolume
+                }
+            }
             return ((streamCur.toFloat() / streamMax.toFloat()) * 36f).roundToInt().coerceIn(0, 36)
         }
 
@@ -137,17 +146,26 @@ object VolumeController {
         val flags = if (showUi) AudioManager.FLAG_SHOW_UI else 0
 
         if (HardwareInfo.isHeadUnit()) {
-            // Отправка команды в MCU / FYT сервис Teyes CC3 (шкала 0..36)
+            try {
+                am.setParameters("av_volume=$clamped")
+                am.setParameters("fyt_volume=$clamped")
+            } catch (_: Exception) { }
+
             try {
                 context.sendBroadcast(
                     Intent("com.fyt.systemui.action.SET_VOLUME").apply {
                         putExtra("volume", clamped)
-                        putExtra("type", 3) // STREAM_MUSIC
+                        putExtra("type", 3)
+                    }
+                )
+                context.sendBroadcast(
+                    Intent("com.syu.ms.action.SET_VOLUME").apply {
+                        putExtra("volume", clamped)
+                        putExtra("val", clamped)
                     }
                 )
             } catch (_: Exception) { }
 
-            // Синхронизация стандартного Android AudioManager (0..36 -> 0..15)
             val streamMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
             val mappedStream = ((clamped.toFloat() / 36f) * streamMax.toFloat()).roundToInt().coerceIn(0, streamMax)
             try {
