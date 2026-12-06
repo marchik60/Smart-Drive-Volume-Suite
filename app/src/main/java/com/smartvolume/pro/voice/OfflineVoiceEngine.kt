@@ -17,6 +17,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
+import android.view.InputDevice
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
@@ -54,7 +56,9 @@ class OfflineVoiceEngine(private val context: Context) {
             var ttsRef: TextToSpeech? = null
             ttsRef = TextToSpeech(context.applicationContext) { status ->
                 val langStatus = if (status == TextToSpeech.SUCCESS) {
-                    ttsRef?.isLanguageAvailable(targetLocale) ?: TextToSpeech.LANG_MISSING_DATA
+                    val primary = ttsRef?.isLanguageAvailable(targetLocale) ?: TextToSpeech.LANG_MISSING_DATA
+                    if (primary >= TextToSpeech.LANG_AVAILABLE) primary
+                    else ttsRef?.isLanguageAvailable(Locale(targetLocale.language)) ?: TextToSpeech.LANG_MISSING_DATA
                 } else {
                     TextToSpeech.LANG_NOT_SUPPORTED
                 }
@@ -102,14 +106,18 @@ class OfflineVoiceEngine(private val context: Context) {
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val engineLock = Any()
 
     private val assistantHelper = OnlineAssistantHelper(context) {
         mainHandler.post {
-            endAssistantInteractionAndResumeMusic()
+            endAssistantInteraction(resumeMusic = wasMusicActiveBeforeWake, forcePermanentStop = false)
         }
     }
 
+    @Volatile
     private var voskModel: Model? = null
+
+    @Volatile
     private var audioRecord: AudioRecord? = null
 
     @Volatile
@@ -121,8 +129,11 @@ class OfflineVoiceEngine(private val context: Context) {
     @Volatile
     private var isRespondingNow = false
 
+    @Volatile
     private var wasMusicActiveBeforeWake = false
-    private var interactionFocusRequest: AudioFocusRequest? = null
+
+    private var transientFocusRequest: AudioFocusRequest? = null
+    private var permanentStopFocusRequest: AudioFocusRequest? = null
     private var lastCommandTimestamp = 0L
 
     fun start() {
@@ -130,8 +141,10 @@ class OfflineVoiceEngine(private val context: Context) {
             stop()
             return
         }
-        if (isEngineRunning) return
-        isEngineRunning = true
+        synchronized(engineLock) {
+            if (isEngineRunning) return
+            isEngineRunning = true
+        }
 
         WakeWordModelManager.loadOrDownloadModel(
             context = context,
@@ -150,13 +163,16 @@ class OfflineVoiceEngine(private val context: Context) {
     }
 
     fun stop() {
-        isEngineRunning = false
-        isLoopActive = false
-        isRespondingNow = false
+        synchronized(engineLock) {
+            isEngineRunning = false
+            isLoopActive = false
+            isRespondingNow = false
+        }
         mainHandler.removeCallbacksAndMessages(null)
         stopAudioRecordSafely()
         mainHandler.post {
-            releaseInteractionAudioFocus()
+            releaseTransientAudioFocus()
+            releasePermanentStopFocus()
             assistantHelper.shutdown()
             SettingsStore.voiceEngineStatus = AppStrings.tr("Выключен", "Disabled")
         }
@@ -164,10 +180,15 @@ class OfflineVoiceEngine(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun startUnifiedFastVoiceLoop() {
-        if (!isEngineRunning || isLoopActive) return
-        val model = voskModel ?: return
+        synchronized(engineLock) {
+            if (!isEngineRunning || isLoopActive) return
+            isLoopActive = true
+        }
+        val model = voskModel ?: run {
+            isLoopActive = false
+            return
+        }
 
-        isLoopActive = true
         SettingsStore.voiceEngineStatus = AppStrings.tr("Жду имя ассистента", "Waiting for wake word")
 
         thread(name = "FastUnifiedVoiceLoop", priority = Thread.MAX_PRIORITY) {
@@ -196,7 +217,6 @@ class OfflineVoiceEngine(private val context: Context) {
                 }
 
                 audioRecord = recorder
-                // Полнословарный распознаватель без жёсткой грамматики — распознаёт любые имена («текно», «марчик», «джарвис» и др.)
                 wakeRecognizer = Recognizer(model, SAMPLE_RATE.toFloat())
                 commandRecognizer = Recognizer(model, SAMPLE_RATE.toFloat())
                 recorder.startRecording()
@@ -221,7 +241,7 @@ class OfflineVoiceEngine(private val context: Context) {
                         val heard = extractVoskText(jsonText, isFinal)
 
                         if (heard.isNotBlank() && containsWakeWord(heard)) {
-                            AppLog.i("Voice", "Услышано имя в потоке: '$heard'")
+                            AppLog.i("Voice", "Активация по имени: '$heard'")
                             wakeRecognizer.reset()
                             commandRecognizer.reset()
                             isCommandMode = true
@@ -230,7 +250,6 @@ class OfflineVoiceEngine(private val context: Context) {
                             commandDeadlineMs = now + 4800L
                             lastSpeechActivityMs = now
 
-                            // Передаём текущий буфер и хвост фразы (если команду сказали слитно с именем)
                             val trailing = stripLeadingWakeWord(heard)
                             if (trailing.isNotBlank()) {
                                 lastPartialCommand = trailing
@@ -252,13 +271,14 @@ class OfflineVoiceEngine(private val context: Context) {
                             commandRecognizer.reset()
 
                             if (resolved.isNotBlank()) {
+                                isRespondingNow = true
                                 SettingsStore.lastVoiceHeard = resolved
                                 mainHandler.post {
                                     handleRecognizedCommandOrQuestion(resolved)
                                 }
                             } else {
                                 mainHandler.post {
-                                    endAssistantInteractionAndResumeMusic()
+                                    endAssistantInteraction(resumeMusic = wasMusicActiveBeforeWake, forcePermanentStop = false)
                                 }
                             }
                         } else {
@@ -271,6 +291,7 @@ class OfflineVoiceEngine(private val context: Context) {
                                 if (isInstantActionCommand(instantCmd)) {
                                     isCommandMode = false
                                     commandRecognizer.reset()
+                                    isRespondingNow = true
                                     SettingsStore.lastVoiceHeard = instantCmd
                                     mainHandler.post {
                                         handleRecognizedCommandOrQuestion(instantCmd)
@@ -288,13 +309,14 @@ class OfflineVoiceEngine(private val context: Context) {
                                 commandRecognizer.reset()
 
                                 if (finalForced.isNotBlank()) {
+                                    isRespondingNow = true
                                     SettingsStore.lastVoiceHeard = finalForced
                                     mainHandler.post {
                                         handleRecognizedCommandOrQuestion(finalForced)
                                     }
                                 } else {
                                     mainHandler.post {
-                                        endAssistantInteractionAndResumeMusic()
+                                        endAssistantInteraction(resumeMusic = wasMusicActiveBeforeWake, forcePermanentStop = false)
                                     }
                                 }
                             }
@@ -336,7 +358,6 @@ class OfflineVoiceEngine(private val context: Context) {
         val base = AppStrings.getWakeWordVariants(raw).toMutableSet()
         if (raw.isNotBlank()) {
             base.add(raw)
-            // Фонетические замены для заимствованных имён («текно» <-> «техно» / «тэкно»)
             base.add(raw.replace('к', 'х'))
             base.add(raw.replace('е', 'э'))
             base.add(raw.replace('о', 'а'))
@@ -349,11 +370,9 @@ class OfflineVoiceEngine(private val context: Context) {
         val words = phrase.split(" ").filter { it.isNotBlank() }
         if (words.isEmpty()) return false
 
-        // 1. Проверка отдельных слов
         if (words.any { token -> candidates.any { variant -> isWordCloseMatch(token, variant) } }) {
             return true
         }
-        // 2. Проверка склейки двух соседних слов (если «текно» распозналось как «тэк но» или «тех но»)
         for (i in 0 until words.size - 1) {
             val glued = words[i] + words[i + 1]
             if (candidates.any { variant -> isWordCloseMatch(glued, variant) }) {
@@ -368,14 +387,12 @@ class OfflineVoiceEngine(private val context: Context) {
         val words = phrase.split(" ").filter { it.isNotBlank() }
         if (words.isEmpty()) return ""
 
-        // Если склейка первых двух слов даёт имя ассистента — отрезаем оба слова
         if (words.size >= 2) {
             val gluedFirstTwo = words[0] + words[1]
             if (candidates.any { isWordCloseMatch(gluedFirstTwo, it) }) {
                 return words.drop(2).joinToString(" ")
             }
         }
-        // Иначе ищем имя среди первых 2 слов и берём всё, что сказано после него
         val wakeIdx = words.take(2).indexOfFirst { token ->
             candidates.any { isWordCloseMatch(token, it) }
         }
@@ -393,7 +410,7 @@ class OfflineVoiceEngine(private val context: Context) {
             "громче", "погромче", "тише", "потише",
             "мут", "тишина", "заглуши",
             "дальше", "следующий", "назад", "предыдущий",
-            "пауза", "стоп", "играй", "плей",
+            "пауза", "стоп", "останови", "играй", "плей",
             "louder", "quieter", "mute", "next", "previous", "pause", "stop", "play"
         )
         return tokens.any { it in instantKeywords }
@@ -404,11 +421,11 @@ class OfflineVoiceEngine(private val context: Context) {
         SettingsStore.voiceEngineStatus = AppStrings.tr("Слушаю команду...", "Listening for command...")
 
         wasMusicActiveBeforeWake = audioManager.isMusicActive
-        pauseMusicForAssistant()
+        pauseMusicTemporarilyForListening()
         playShortConfirmationTick()
     }
 
-    private fun pauseMusicForAssistant() {
+    private fun pauseMusicTemporarilyForListening() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val attrs = AudioAttributes.Builder()
@@ -419,7 +436,7 @@ class OfflineVoiceEngine(private val context: Context) {
                     .setAudioAttributes(attrs)
                     .setAcceptsDelayedFocusGain(false)
                     .build()
-                interactionFocusRequest = req
+                transientFocusRequest = req
                 audioManager.requestAudioFocus(req)
             } else {
                 @Suppress("DEPRECATION")
@@ -436,28 +453,81 @@ class OfflineVoiceEngine(private val context: Context) {
         }
     }
 
-    private fun releaseInteractionAudioFocus() {
+    private fun releaseTransientAudioFocus() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                interactionFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                transientFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
             } else {
                 @Suppress("DEPRECATION")
                 audioManager.abandonAudioFocus(null)
             }
         } catch (_: Exception) { }
-        interactionFocusRequest = null
+        transientFocusRequest = null
     }
 
-    private fun endAssistantInteractionAndResumeMusic() {
-        isRespondingNow = false
-        releaseInteractionAudioFocus()
+    /**
+     * Запрашивает постоянный AUDIOFOCUS_GAIN, чтобы сторонние плееры (Яндекс Музыка, Spotify, VK, YouTube)
+     * получили AUDIOFOCUS_LOSS и окончательно остановили воспроизведение без автовозврата.
+     */
+    private fun forcePermanentMediaStop() {
+        releaseTransientAudioFocus()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .build()
+                permanentStopFocusRequest = req
+                audioManager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                )
+            }
+        } catch (_: Exception) { }
 
-        if (wasMusicActiveBeforeWake) {
-            mainHandler.postDelayed({
-                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-            }, 150L)
+        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_STOP)
+
+        mainHandler.postDelayed({
+            releasePermanentStopFocus()
+        }, 400L)
+    }
+
+    private fun releasePermanentStopFocus() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                permanentStopFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(null)
+            }
+        } catch (_: Exception) { }
+        permanentStopFocusRequest = null
+    }
+
+    private fun endAssistantInteraction(resumeMusic: Boolean, forcePermanentStop: Boolean) {
+        isRespondingNow = false
+
+        if (forcePermanentStop) {
+            wasMusicActiveBeforeWake = false
+            forcePermanentMediaStop()
+        } else {
+            releaseTransientAudioFocus()
+            if (resumeMusic) {
+                mainHandler.postDelayed({
+                    dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+                }, 150L)
+            }
+            wasMusicActiveBeforeWake = false
         }
-        wasMusicActiveBeforeWake = false
 
         if (isEngineRunning && SettingsStore.voiceAssistantEnabled) {
             SettingsStore.voiceEngineStatus = AppStrings.tr("Жду имя ассистента", "Waiting for wake word")
@@ -476,8 +546,8 @@ class OfflineVoiceEngine(private val context: Context) {
 
     private fun handleRecognizedCommandOrQuestion(rawPhrase: String) {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastCommandTimestamp < 700L) {
-            endAssistantInteractionAndResumeMusic()
+        if (now - lastCommandTimestamp < 650L) {
+            endAssistantInteraction(resumeMusic = wasMusicActiveBeforeWake, forcePermanentStop = false)
             return
         }
         lastCommandTimestamp = now
@@ -491,17 +561,25 @@ class OfflineVoiceEngine(private val context: Context) {
         )
 
         if (cleaned.isBlank()) {
-            endAssistantInteractionAndResumeMusic()
+            endAssistantInteraction(resumeMusic = wasMusicActiveBeforeWake, forcePermanentStop = false)
             return
         }
 
         val cmdResult = executeVoiceCommand(cleaned)
         if (cmdResult != CommandOutcome.NOT_A_COMMAND) {
-            AppLog.i("Voice", "Мгновенная команда: '$cleaned'")
-            if (cmdResult == CommandOutcome.EXECUTED_KEEP_PAUSED) {
-                wasMusicActiveBeforeWake = false
+            AppLog.i("Voice", "Команда выполнена: '$cleaned' -> $cmdResult")
+            when (cmdResult) {
+                CommandOutcome.EXECUTED_KEEP_PAUSED -> {
+                    endAssistantInteraction(resumeMusic = false, forcePermanentStop = true)
+                }
+                CommandOutcome.EXECUTED_FORCE_PLAY -> {
+                    endAssistantInteraction(resumeMusic = true, forcePermanentStop = false)
+                }
+                CommandOutcome.EXECUTED_RESUME_PREVIOUS -> {
+                    endAssistantInteraction(resumeMusic = wasMusicActiveBeforeWake, forcePermanentStop = false)
+                }
+                else -> Unit
             }
-            endAssistantInteractionAndResumeMusic()
             return
         }
 
@@ -513,8 +591,9 @@ class OfflineVoiceEngine(private val context: Context) {
 
     private enum class CommandOutcome {
         NOT_A_COMMAND,
-        EXECUTED_RESUME_MUSIC,
-        EXECUTED_KEEP_PAUSED
+        EXECUTED_RESUME_PREVIOUS,
+        EXECUTED_KEEP_PAUSED,
+        EXECUTED_FORCE_PLAY
     }
 
     private fun executeVoiceCommand(cmd: String): CommandOutcome {
@@ -528,38 +607,36 @@ class OfflineVoiceEngine(private val context: Context) {
             SettingsStore.baseVolume = target
             SettingsStore.isMuted = (target == 0)
             VolumeController.applyTargetVolume(context, target, showSystemUi = true)
-            return CommandOutcome.EXECUTED_RESUME_MUSIC
+            return CommandOutcome.EXECUTED_RESUME_PREVIOUS
         }
 
         return when {
             tokens.any { it in setOf("громче", "погромче", "прибавь", "добавь", "увеличь", "louder", "up") } -> {
                 VolumeController.stepVolume(context, 3, showUi = true)
-                CommandOutcome.EXECUTED_RESUME_MUSIC
+                CommandOutcome.EXECUTED_RESUME_PREVIOUS
             }
             tokens.any { it in setOf("тише", "потише", "убавь", "уменьши", "quieter", "down") } -> {
                 VolumeController.stepVolume(context, -3, showUi = true)
-                CommandOutcome.EXECUTED_RESUME_MUSIC
+                CommandOutcome.EXECUTED_RESUME_PREVIOUS
             }
             tokens.any { it in setOf("мут", "беззвучный", "тишина", "заглуши", "mute", "unmute") } -> {
                 VolumeController.toggleMute(context)
-                CommandOutcome.EXECUTED_RESUME_MUSIC
+                CommandOutcome.EXECUTED_RESUME_PREVIOUS
             }
             tokens.any { it in setOf("дальше", "следующий", "трек", "песню", "next", "skip") } -> {
                 dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-                CommandOutcome.EXECUTED_RESUME_MUSIC
+                CommandOutcome.EXECUTED_RESUME_PREVIOUS
             }
             tokens.any { it in setOf("назад", "предыдущий", "верни", "back", "previous") } -> {
                 dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-                CommandOutcome.EXECUTED_RESUME_MUSIC
+                CommandOutcome.EXECUTED_RESUME_PREVIOUS
             }
             tokens.any { it in setOf("пауза", "стоп", "останови", "выключи", "pause", "stop") } &&
                 !cmd.contains("погод") -> {
-                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
                 CommandOutcome.EXECUTED_KEEP_PAUSED
             }
             tokens.any { it in setOf("играй", "включи", "продолжи", "музыку", "плей", "play", "resume") } -> {
-                wasMusicActiveBeforeWake = true
-                CommandOutcome.EXECUTED_RESUME_MUSIC
+                CommandOutcome.EXECUTED_FORCE_PLAY
             }
             else -> CommandOutcome.NOT_A_COMMAND
         }
@@ -603,7 +680,31 @@ class OfflineVoiceEngine(private val context: Context) {
 
     private fun dispatchMediaKey(keyCode: Int) {
         val eventTime = SystemClock.uptimeMillis()
-        audioManager.dispatchMediaKeyEvent(KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN, keyCode, 0))
-        audioManager.dispatchMediaKeyEvent(KeyEvent(eventTime, eventTime, KeyEvent.ACTION_UP, keyCode, 0))
+        val downEvent = KeyEvent(
+            eventTime,
+            eventTime,
+            KeyEvent.ACTION_DOWN,
+            keyCode,
+            0,
+            0,
+            KeyCharacterMap.VIRTUAL_KEYBOARD,
+            0,
+            KeyEvent.FLAG_FROM_SYSTEM,
+            InputDevice.SOURCE_KEYBOARD
+        )
+        val upEvent = KeyEvent(
+            eventTime,
+            eventTime,
+            KeyEvent.ACTION_UP,
+            keyCode,
+            0,
+            0,
+            KeyCharacterMap.VIRTUAL_KEYBOARD,
+            0,
+            KeyEvent.FLAG_FROM_SYSTEM,
+            InputDevice.SOURCE_KEYBOARD
+        )
+        audioManager.dispatchMediaKeyEvent(downEvent)
+        audioManager.dispatchMediaKeyEvent(upEvent)
     }
 }
