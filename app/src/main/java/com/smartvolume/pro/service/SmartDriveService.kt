@@ -98,6 +98,8 @@ class SmartDriveService : Service(), LocationListener {
     private var lastOverlayAnchor: SnapAnchor? = null
     private var lastOverlayPinned = false
     private var lastNightState = true
+    private var lastScreenWidth = 0
+    private var lastScreenHeight = 0
 
     private val gnssCallback = object : GnssStatus.Callback() {
         override fun onSatelliteStatusChanged(status: GnssStatus) {
@@ -440,8 +442,11 @@ class SmartDriveService : Service(), LocationListener {
         }
 
         if (SettingsStore.overlayEnabled) {
+            val dm = resources.displayMetrics
+            val screenResized = dm.widthPixels != lastScreenWidth || dm.heightPixels != lastScreenHeight
             val anchorChanged = lastOverlayAnchor != SettingsStore.overlaySnapAnchor
             val needRebuild = !overlayGuard.isShowing ||
+                screenResized ||
                 abs(lastOverlayScale - SettingsStore.overlayScale) > 0.02f ||
                 abs(lastOverlayAlpha - SettingsStore.overlayAlpha) > 0.02f ||
                 lastOverlayOrientation != SettingsStore.overlayOrientation ||
@@ -450,6 +455,8 @@ class SmartDriveService : Service(), LocationListener {
                 lastNightState != resolvedNight
 
             if (needRebuild) {
+                lastScreenWidth = dm.widthPixels
+                lastScreenHeight = dm.heightPixels
                 removeFloatingOverlay()
                 showFloatingOverlay()
             }
@@ -471,8 +478,8 @@ class SmartDriveService : Service(), LocationListener {
         if (!SettingsStore.isEnabled) {
             SettingsStore.currentVolumeBoost = 0
             isTrafficMuted = false
+            VolumeController.getDisplayVolume(this)
         } else {
-            // Приглушаем на светофоре только после начала поездки (hasDrivenSinceStart)
             if (SettingsStore.trafficLightMuteEnabled &&
                 hasDrivenSinceStart &&
                 calibratedSpeed < 1.5f &&
@@ -592,6 +599,10 @@ class SmartDriveService : Service(), LocationListener {
     private fun showFloatingOverlay() {
         if (!Settings.canDrawOverlays(this)) return
         try {
+            val dm = resources.displayMetrics
+            lastScreenWidth = dm.widthPixels
+            lastScreenHeight = dm.heightPixels
+
             val sc = SettingsStore.overlayScale
             val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
             val isNight = SettingsStore.resolveIsNight(this)
