@@ -7,13 +7,14 @@ android {
     namespace = "com.smartvolume.pro"
     compileSdk = 34
 
-    defaultConfig {
+      defaultConfig {
         applicationId = "com.smartvolume.pro"
         minSdk = 26
-        targetSdk = 33
-        versionCode = 10
-        versionName = "1.0 beta"
+        targetSdk = 34
+        versionCode = 2
+        versionName = "2.0"
     }
+
 
     signingConfigs {
         getByName("debug") {
