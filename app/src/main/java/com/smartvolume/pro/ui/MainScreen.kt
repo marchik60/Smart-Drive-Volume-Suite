@@ -53,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -76,6 +77,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import com.smartvolume.pro.audio.MediaControlManager
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLanguage
 import com.smartvolume.pro.data.AppStrings
@@ -116,10 +121,45 @@ fun MainScreen(
     var showSettingsDialog by remember { mutableStateOf(initialSettings) }
     var selectedTab by remember { mutableIntStateOf(0) }
 
-    val permissionsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
+    // Реактивные статусы системных разрешений (обновляются в ON_RESUME)
+    var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var hasMediaNotificationAccess by remember {
+        mutableStateOf(MediaControlManager.isNotificationListenerEnabled(context))
+    }
+
+    DisposableEffect(context) {
+        val lifecycleOwner = context as? LifecycleOwner
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasOverlayPermission = Settings.canDrawOverlays(context)
+                hasMediaNotificationAccess = MediaControlManager.isNotificationListenerEnabled(context)
+                CarFinderHelper.isCarBluetoothActive(context)
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycleOwner?.lifecycle?.removeObserver(observer)
+        }
+    }
+
+    val bgLocationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
     ) {
         restartDriveService(context)
+    }
+
+    val permissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        restartDriveService(context)
+        val fineGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (fineGranted && !HardwareInfo.isHeadUnit() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val hasBg = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (!hasBg) {
+                bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            }
+        }
     }
 
     val requestAllPermissions = {
@@ -144,6 +184,11 @@ fun MainScreen(
         }
         if (needed.isNotEmpty()) {
             permissionsLauncher.launch(needed.toTypedArray())
+        } else if (!HardwareInfo.isHeadUnit() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val hasBg = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (!hasBg) {
+                bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            }
         }
     }
 
@@ -169,7 +214,6 @@ fun MainScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Верхняя шапка приложения
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -246,7 +290,6 @@ fun MainScreen(
                 }
             }
 
-            // Главная карточка 3D-спидометра и динамической громкости
             DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -309,7 +352,6 @@ fun MainScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    // Радиальный 3D-спидометр
                     SpeedGauge3D(
                         speedKmh = SettingsStore.currentSpeedKmh,
                         accentColor = accentBlue,
@@ -318,7 +360,6 @@ fun MainScreen(
                         textSecondary = textSecondary
                     )
 
-                    // Блок текущей громкости и ручного управления
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -384,7 +425,6 @@ fun MainScreen(
                 }
             }
 
-            // Карточка «Найти автомобиль» (всегда активна)
             DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -484,9 +524,7 @@ fun MainScreen(
                 )
             }
 
-            // Карточка быстрого управления: Окно управления, Голосовой помощник, Раздача Wi-Fi
             DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
-                // 1. Окно управления (оверлей)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -500,19 +538,19 @@ fun MainScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (Settings.canDrawOverlays(context)) {
+                            text = if (hasOverlayPermission) {
                                 AppStrings.tr("Плавающая панель поверх всех окон", "Floating overlay controls")
                             } else {
                                 AppStrings.tr("Нажмите, чтобы разрешить показ поверх окон", "Tap to grant overlay permission")
                             },
-                            color = if (Settings.canDrawOverlays(context)) textSecondary else accentAmber,
+                            color = if (hasOverlayPermission) textSecondary else accentAmber,
                             fontSize = 11.sp
                         )
                     }
                     Switch(
                         checked = SettingsStore.overlayEnabled,
                         onCheckedChange = { enabled ->
-                            if (enabled && !Settings.canDrawOverlays(context)) {
+                            if (enabled && !hasOverlayPermission) {
                                 openOverlayPermission(context)
                             }
                             SettingsStore.overlayEnabled = enabled
@@ -523,7 +561,6 @@ fun MainScreen(
 
                 DividerLine(cardBorder)
 
-                // 2. Голосовой помощник
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -582,7 +619,6 @@ fun MainScreen(
                 if (!HardwareInfo.isHeadUnit()) {
                     DividerLine(cardBorder)
 
-                    // 3. Точка доступа Wi-Fi (для смартфона)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -637,6 +673,8 @@ fun MainScreen(
             context = context,
             selectedTab = selectedTab,
             onSelectTab = { selectedTab = it },
+            hasOverlayPermission = hasOverlayPermission,
+            hasMediaNotificationAccess = hasMediaNotificationAccess,
             onRequestAllPermissions = requestAllPermissions,
             onDismiss = { showSettingsDialog = false },
             cardBg = cardBg,
@@ -654,6 +692,8 @@ private fun SettingsModalDialog(
     context: Context,
     selectedTab: Int,
     onSelectTab: (Int) -> Unit,
+    hasOverlayPermission: Boolean,
+    hasMediaNotificationAccess: Boolean,
     onRequestAllPermissions: () -> Unit,
     onDismiss: () -> Unit,
     cardBg: Color,
@@ -680,7 +720,6 @@ private fun SettingsModalDialog(
                     .fillMaxSize()
                     .padding(16.dp)
             ) {
-                // Шапка окна настроек
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -701,7 +740,6 @@ private fun SettingsModalDialog(
                     }
                 }
 
-                // Вкладки настроек (0..4)
                 val tabs = listOf(
                     AppStrings.tr("Звук", "Audio"),
                     AppStrings.tr("Окно", "Overlay"),
@@ -734,7 +772,6 @@ private fun SettingsModalDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     when (selectedTab) {
-                        // Вкладка 0: Звук и кривая скорости
                         0 -> {
                             Text(
                                 text = AppStrings.tr("Профиль кривой скорости", "Speed Curve Preset"),
@@ -945,7 +982,6 @@ private fun SettingsModalDialog(
                             }
                         }
 
-                        // Вкладка 1: Окно управления (оверлей)
                         1 -> {
                             SettingSwitchRow(
                                 title = AppStrings.tr("Включить окно управления", "Enable Control Window"),
@@ -954,7 +990,7 @@ private fun SettingsModalDialog(
                                 textPrimary = textPrimary,
                                 textSecondary = textSecondary
                             ) {
-                                if (it && !Settings.canDrawOverlays(context)) {
+                                if (it && !hasOverlayPermission) {
                                     openOverlayPermission(context)
                                 }
                                 SettingsStore.overlayEnabled = it
@@ -1065,7 +1101,6 @@ private fun SettingsModalDialog(
                             }
                         }
 
-                        // Вкладка 2: Голосовой помощник
                         2 -> {
                             SettingSwitchRow(
                                 title = AppStrings.tr("Включить голосового помощника", "Enable Voice Assistant"),
@@ -1131,6 +1166,34 @@ private fun SettingsModalDialog(
                                 modifier = Modifier.fillMaxWidth()
                             )
 
+                            OutlinedButton(
+                                onClick = {
+                                    try {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                        )
+                                    } catch (_: Exception) { }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (hasMediaNotificationAccess) {
+                                        AppStrings.tr(
+                                            "Управление Яндекс Музыкой (MediaSession): ВКЛ",
+                                            "Yandex Music MediaSession Control: ON"
+                                        )
+                                    } else {
+                                        AppStrings.tr(
+                                            "Разрешить управление плеерами (Яндекс Музыка)",
+                                            "Grant MediaSession Player Access"
+                                        )
+                                    },
+                                    fontSize = 12.sp
+                                )
+                            }
+
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = accentBlue.copy(alpha = 0.08f),
@@ -1168,7 +1231,6 @@ private fun SettingsModalDialog(
                             }
                         }
 
-                        // Вкладка 3: Автоматизация авто и раздача Wi-Fi
                         3 -> {
                             SettingSwitchRow(
                                 title = AppStrings.tr("Авто-раздача Wi-Fi по Bluetooth", "Auto Hotspot on Bluetooth"),
@@ -1272,7 +1334,6 @@ private fun SettingsModalDialog(
                             }
                         }
 
-                        // Вкладка 4: Система / Pro и ID
                         4 -> {
                             Text(
                                 text = "Smart Drive Suite v. 2.0",
@@ -1499,7 +1560,6 @@ private fun SpeedGauge3D(
             val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
             val topLeft = Offset(inset, inset)
 
-            // Фоновая дуга
             drawArc(
                 color = trackColor,
                 startAngle = 140f,
@@ -1510,7 +1570,6 @@ private fun SpeedGauge3D(
                 style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
             )
 
-            // Активная дуга скорости с градиентом
             drawArc(
                 brush = Brush.sweepGradient(
                     colors = listOf(
