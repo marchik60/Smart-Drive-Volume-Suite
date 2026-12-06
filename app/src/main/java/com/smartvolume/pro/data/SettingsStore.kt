@@ -152,6 +152,8 @@ object SettingsStore {
         }
     }
 
+    fun resolveIsNight(ignoredParam: Any?): Boolean = resolveIsNight()
+
     fun applyPreset(mode: PresetMode) {
         activePreset = mode
         when (mode) {
