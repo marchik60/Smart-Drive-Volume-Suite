@@ -120,6 +120,16 @@ object CarFinderHelper {
         }
     }
 
+        fun releaseBluetoothProxies(context: Context) {
+        val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val adapter = bm?.adapter ?: return
+        a2dpProxy?.let { runCatching { adapter.closeProfileProxy(BluetoothProfile.A2DP, it) } }
+        headsetProxy?.let { runCatching { adapter.closeProfileProxy(BluetoothProfile.HEADSET, it) } }
+        a2dpProxy = null
+        headsetProxy = null
+        proxiesInitialized = false
+    }
+
     fun saveLastCarLocationOnDisconnect(context: Context) {
         if (HardwareInfo.isHeadUnit()) return
         val appCtx = context.applicationContext
