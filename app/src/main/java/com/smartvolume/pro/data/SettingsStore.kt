@@ -1,7 +1,6 @@
 package com.smartvolume.pro.data
 
 import android.content.Context
-import android.location.Location
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -9,12 +8,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.util.Calendar
 import java.util.Locale
-import kotlin.math.cos
+import kotlin.math.PI
+import kotlin.math.acos
 import kotlin.math.sin
 import kotlin.math.tan
-import kotlin.math.acos
-import kotlin.math.asin
-import kotlin.math.PI
 
 enum class AppLanguage { AUTO, RU, EN }
 enum class VoiceLanguage { SYSTEM, RU, EN }
@@ -34,6 +31,7 @@ object SettingsStore {
     var audioControlMethod by mutableStateOf(AudioControlMethod.STANDARD_STREAM)
 
     var baseVolume by mutableIntStateOf(12)
+    var currentDisplayVolume by mutableIntStateOf(12)
     var currentVolumeBoost by mutableIntStateOf(0)
     var maxVolumeSteps by mutableIntStateOf(36)
     var isMuted by mutableStateOf(false)
@@ -189,6 +187,7 @@ object SettingsStore {
         isEnabled = sp.getBoolean("isEnabled", true)
         appLanguage = runCatching { AppLanguage.valueOf(sp.getString("appLanguage", "AUTO")!!) }.getOrDefault(AppLanguage.AUTO)
         baseVolume = sp.getInt("baseVolume", 12)
+        currentDisplayVolume = baseVolume
         speedSourceMode = runCatching { SpeedSourceMode.valueOf(sp.getString("speedSourceMode", "HYBRID")!!) }.getOrDefault(SpeedSourceMode.HYBRID)
         activePreset = runCatching { PresetMode.valueOf(sp.getString("activePreset", "CITY")!!) }.getOrDefault(PresetMode.CITY)
 
