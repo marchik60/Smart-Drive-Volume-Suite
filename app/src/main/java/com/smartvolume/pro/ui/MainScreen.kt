@@ -95,9 +95,14 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
-fun MainScreen(openSettingsOnLaunch: Boolean = false) {
+fun MainScreen(
+    openSettingsInitially: Boolean = false,
+    onRequestPermissions: () -> Unit = {},
+    openSettingsOnLaunch: Boolean = false
+) {
     val context = LocalContext.current
     val isNight = SettingsStore.isNightActive
+    val initialSettings = openSettingsInitially || openSettingsOnLaunch
 
     val bgPrimary = if (isNight) Color(0xFF070D19) else Color(0xFFF1F5F9)
     val cardBg = if (isNight) Color(0xFF0F172A) else Color(0xFFFFFFFF)
@@ -108,7 +113,7 @@ fun MainScreen(openSettingsOnLaunch: Boolean = false) {
     val accentGreen = if (isNight) Color(0xFF34D399) else Color(0xFF059669)
     val accentAmber = if (isNight) Color(0xFFFBBF24) else Color(0xFFD97706)
 
-    var showSettingsDialog by remember { mutableStateOf(openSettingsOnLaunch) }
+    var showSettingsDialog by remember { mutableStateOf(initialSettings) }
     var selectedTab by remember { mutableIntStateOf(0) }
 
     val permissionsLauncher = rememberLauncherForActivityResult(
@@ -117,13 +122,8 @@ fun MainScreen(openSettingsOnLaunch: Boolean = false) {
         restartDriveService(context)
     }
 
-    LaunchedEffect(openSettingsOnLaunch) {
-        if (openSettingsOnLaunch) {
-            showSettingsDialog = true
-        }
-    }
-
-    LaunchedEffect(Unit) {
+    val requestAllPermissions = {
+        onRequestPermissions()
         val needed = buildList {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                 add(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -145,6 +145,16 @@ fun MainScreen(openSettingsOnLaunch: Boolean = false) {
         if (needed.isNotEmpty()) {
             permissionsLauncher.launch(needed.toTypedArray())
         }
+    }
+
+    LaunchedEffect(initialSettings) {
+        if (initialSettings) {
+            showSettingsDialog = true
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        requestAllPermissions()
     }
 
     Surface(
@@ -627,6 +637,7 @@ fun MainScreen(openSettingsOnLaunch: Boolean = false) {
             context = context,
             selectedTab = selectedTab,
             onSelectTab = { selectedTab = it },
+            onRequestAllPermissions = requestAllPermissions,
             onDismiss = { showSettingsDialog = false },
             cardBg = cardBg,
             cardBorder = cardBorder,
@@ -643,6 +654,7 @@ private fun SettingsModalDialog(
     context: Context,
     selectedTab: Int,
     onSelectTab: (Int) -> Unit,
+    onRequestAllPermissions: () -> Unit,
     onDismiss: () -> Unit,
     cardBg: Color,
     cardBorder: Color,
@@ -1355,6 +1367,16 @@ private fun SettingsModalDialog(
                             }
 
                             OutlinedButton(
+                                onClick = { onRequestAllPermissions() },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = AppStrings.tr("Запросить разрешения (GPS, микрофон, BT)", "Request Permissions (GPS, Mic, BT)"),
+                                    fontSize = 12.sp
+                                )
+                            }
+
+                            OutlinedButton(
                                 onClick = {
                                     try {
                                         val intent = Intent(
@@ -1369,7 +1391,7 @@ private fun SettingsModalDialog(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = AppStrings.tr("Разрешения приложения в Android", "App System Permissions"),
+                                    text = AppStrings.tr("Настройки приложения в Android", "App System Settings"),
                                     fontSize = 12.sp
                                 )
                             }
