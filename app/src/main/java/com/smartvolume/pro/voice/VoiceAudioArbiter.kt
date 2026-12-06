@@ -7,8 +7,6 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -27,19 +25,6 @@ import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.network.HotspotController
 import java.util.Locale
 import kotlin.math.min
-
-fun isInternetAvailable(ctx: Context): Boolean {
-    return try {
-        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-        val net = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(net) ?: return false
-        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-    } catch (_: Exception) {
-        false
-    }
-}
-
 
 object VoiceSessionBridge {
     @Volatile
@@ -483,18 +468,6 @@ class VoiceAudioArbiter(
         }
 
         return false
-    }
-
-    private fun isInternetAvailable(ctx: Context): Boolean {
-        return try {
-            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-            val net = cm.activeNetwork ?: return false
-            val caps = cm.getNetworkCapabilities(net) ?: return false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        } catch (_: Exception) {
-            false
-        }
     }
 
     private fun normalize(text: String): String {
