@@ -699,7 +699,7 @@ class OnlineAssistantHelper(
                 requestMethod = "GET"
                 connectTimeout = 5000
                 readTimeout = 5000
-                setRequestProperty("User-Agent", "SmartDriveSuite/1.2 (Android)")
+                setRequestProperty("User-Agent", "SmartDriveSuite/2.0 (Android)")
             }
             if (conn.responseCode == 200) {
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
