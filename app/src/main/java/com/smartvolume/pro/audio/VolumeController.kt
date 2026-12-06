@@ -8,7 +8,6 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
-import android.view.KeyEvent
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AudioControlMethod
 import com.smartvolume.pro.data.SettingsStore
@@ -32,11 +31,6 @@ object VolumeController {
         }
     }
 
-    /**
-     * Автоматически определяет платформу (Teyes CC3 / FYT / DUDU / MTC / Смартфон),
-     * выставляет правильный максимум шкалы (36 для Teyes/FYT, 15/25 для телефонов)
-     * и подписывается на внешние изменения громкости (кнопки руля / качелька телефона).
-     */
     fun autoDetectAndInit(context: Context) {
         val appCtx = context.applicationContext
         val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -84,6 +78,11 @@ object VolumeController {
         }
     }
 
+    fun syncFromSystem(context: Context) {
+        autoDetectAndInit(context)
+        syncExternalVolumeChange(context)
+    }
+
     private fun isFytOrDuduHeadUnit(context: Context): Boolean {
         val board = Build.BOARD.lowercase()
         val hardware = Build.HARDWARE.lowercase()
@@ -119,9 +118,6 @@ object VolumeController {
         }
     }
 
-    /**
-     * Читает реальный уровень громкости с учётом MCU магнитолы или системного потока телефона.
-     */
     private fun readHardwareOrStreamVolume(context: Context, am: AudioManager): Int {
         if (SettingsStore.audioControlMethod == AudioControlMethod.FYT_MCU) {
             val sysKeys = listOf("fyt_volume", "syu_volume", "av_volume", "com.syu.ms.volume")
@@ -142,10 +138,6 @@ object VolumeController {
         return ((streamCur.toFloat() / streamMax.toFloat()) * uiMax).roundToInt().coerceIn(0, uiMax)
     }
 
-    /**
-     * Если пользователь покрутил громкость кнопками на руле или качелькой телефона,
-     * обновляем baseVolume так, чтобы автогромкость не перебивала ручной выбор водителя.
-     */
     private fun syncExternalVolumeChange(context: Context) {
         if (SystemClock.elapsedRealtime() - lastInternalWriteTimeMs < 450L) return
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -165,10 +157,6 @@ object VolumeController {
         return (SettingsStore.baseVolume + boost).coerceIn(0, max)
     }
 
-    /**
-     * Ручное изменение громкости кнопками "+" и "-" (из главного окна и окна управления).
-     * Работает мгновенно независимо от того, включена ли авторегулировка от скорости.
-     */
     fun stepVolume(context: Context, delta: Int, showUi: Boolean = true) {
         autoDetectAndInit(context)
         val max = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
@@ -200,11 +188,6 @@ object VolumeController {
         SettingsStore.save(context)
     }
 
-    /**
-     * Универсальное применение громкости (0..maxVolumeSteps) для всех платформ:
-     * 1) FYT / Teyes CC3 / DUDU Launcher (MCU параметры, broadcast-шины, step-импульсы)
-     * 2) Стандартный Android STREAM_MUSIC с корректным масштабированием
-     */
     fun applyTargetVolume(context: Context, targetUiVolume: Int, showSystemUi: Boolean = false) {
         val appCtx = context.applicationContext
         val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -217,14 +200,12 @@ object VolumeController {
         lastInternalWriteTimeMs = SystemClock.elapsedRealtime()
         lastAppliedActualVolume = clampedUiVol
 
-        // 1. Ветка для автомагнитол Teyes CC3 / FYT UIS7862 / DUDU Launcher (0..36)
         if (SettingsStore.audioControlMethod == AudioControlMethod.FYT_MCU ||
             SettingsStore.audioControlMethod == AudioControlMethod.HEAD_UNIT_HYBRID
         ) {
             applyToCarHeadUnitMcu(appCtx, am, clampedUiVol, stepDelta)
         }
 
-        // 2. Синхронизация системного потока Android STREAM_MUSIC (работает на всех телефонах и как fallback на ГУ)
         val streamMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val scaledStreamVol = if (uiMax == streamMax) {
             clampedUiVol
@@ -251,13 +232,11 @@ object VolumeController {
         delta: Int
     ) {
         try {
-            // Прямые параметры DSP / FYT Audio HAL
             am.setParameters("av_volume=$targetVol36")
             am.setParameters("fyt_volume=$targetVol36")
             am.setParameters("syu_volume=$targetVol36")
         } catch (_: Exception) { }
 
-        // Запись в системные настройки при наличии WRITE_SETTINGS
         try {
             if (Settings.System.canWrite(context)) {
                 Settings.System.putInt(context.contentResolver, "fyt_volume", targetVol36)
@@ -266,7 +245,6 @@ object VolumeController {
             }
         } catch (_: Exception) { }
 
-        // Широковещательные команды для FYT (com.syu.ms), DUDU Launcher и MTC
         val broadcasts = listOf(
             Intent("com.syu.ms.action.SET_VOLUME").apply {
                 putExtra("volume", targetVol36)
@@ -286,7 +264,6 @@ object VolumeController {
             } catch (_: Exception) { }
         }
 
-        // Пошаговая импульсная корректировка через adjustStreamVolume (перехватывается PhoneWindowManager в FYT MCU)
         if (delta != 0 && kotlin.math.abs(delta) <= 10) {
             val direction = if (delta > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
             val steps = kotlin.math.abs(delta)
