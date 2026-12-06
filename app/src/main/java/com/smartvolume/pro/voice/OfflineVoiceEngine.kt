@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +23,22 @@ import com.smartvolume.pro.data.CarFinderHelper
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.network.HotspotController
 import java.util.Locale
+
+fun isInternetAvailable(context: Context): Boolean {
+    return try {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH))
+    } catch (_: Exception) {
+        false
+    }
+}
 
 class OfflineVoiceEngine(private val context: Context) {
 
@@ -240,7 +258,7 @@ class OfflineVoiceEngine(private val context: Context) {
     }
 
     private fun tryExecuteCommand(cmd: String, isPartial: Boolean): Boolean {
-        // 1. СТОП / ПАУЗА МУЗЫКИ (работает даже по partial-результату для мгновенной реакции)
+        // 1. СТОП / ПАУЗА МУЗЫКИ
         val isStopCmd = cmd == "стоп" || cmd == "топ" || cmd == "стоб" ||
             cmd == "пауза" || cmd == "stop" || cmd == "pause" ||
             cmd.contains("останови") || cmd.contains("остановить") ||
@@ -267,7 +285,6 @@ class OfflineVoiceEngine(private val context: Context) {
             return true
         }
 
-        // Остальные команды выполняем по финальному результату, чтобы не срабатывать на обрывках фраз
         if (isPartial) return false
 
         // 3. ГРОМЧЕ / ТИШЕ / БЕЗ ЗВУКА
@@ -338,7 +355,6 @@ class OfflineVoiceEngine(private val context: Context) {
         AppLog.i("VOICE", "Выполняем команду: Воспроизвести музыку")
         SettingsStore.voiceEngineStatus = AppStrings.tr("Команда: Воспроизведение", "Command: Play Music")
 
-        // Освобождаем микрофон перед запуском плеера, чтобы не блокировать аудиофокус
         mainHandler.removeCallbacks(restartRunnable)
         destroyRecognizer()
 
@@ -353,7 +369,6 @@ class OfflineVoiceEngine(private val context: Context) {
             }, 180L)
         }
 
-        // Даём плееру 700 мс на захват аудиофокуса до возобновления прослушивания
         scheduleRestart(700L)
     }
 
