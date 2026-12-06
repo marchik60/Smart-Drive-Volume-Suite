@@ -149,39 +149,21 @@ class SmartDriveService : Service(), LocationListener {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 BluetoothDevice.ACTION_ACL_CONNECTED -> {
-                    val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-                    }
-                    val devName = try { device?.name ?: "" } catch (_: Exception) { "" }
-                    onBluetoothDeviceConnected(devName)
+                    val device = extractBluetoothDevice(intent)
+                    onBluetoothDeviceConnected(device)
                 }
                 BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED -> {
                     val state = intent.getIntExtra(BluetoothAdapter.EXTRA_CONNECTION_STATE, BluetoothAdapter.STATE_DISCONNECTED)
-                    val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-                    }
-                    val devName = try { device?.name ?: "" } catch (_: Exception) { "" }
+                    val device = extractBluetoothDevice(intent)
                     if (state == BluetoothAdapter.STATE_CONNECTED) {
-                        onBluetoothDeviceConnected(devName)
+                        onBluetoothDeviceConnected(device)
                     } else if (state == BluetoothAdapter.STATE_DISCONNECTED) {
-                        onBluetoothDeviceDisconnected(devName)
+                        onBluetoothDeviceDisconnected(device)
                     }
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
-                    val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-                    }
-                    val devName = try { device?.name ?: "" } catch (_: Exception) { "" }
-                    onBluetoothDeviceDisconnected(devName)
+                    val device = extractBluetoothDevice(intent)
+                    onBluetoothDeviceDisconnected(device)
                 }
                 TelephonyManager.ACTION_PHONE_STATE_CHANGED -> {
                     handleCallRouting(intent.getStringExtra(TelephonyManager.EXTRA_STATE))
@@ -190,13 +172,24 @@ class SmartDriveService : Service(), LocationListener {
         }
     }
 
-    private fun onBluetoothDeviceConnected(devName: String) {
-        val filter = SettingsStore.carBluetoothName.trim()
-        if (filter.isNotEmpty() && !devName.contains(filter, ignoreCase = true)) return
+    private fun extractBluetoothDevice(intent: Intent): BluetoothDevice? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun onBluetoothDeviceConnected(device: BluetoothDevice?) {
+        val devName = try { device?.name } catch (_: Exception) { null }
+        val devAddr = try { device?.address } catch (_: Exception) { null }
+        if (!CarFinderHelper.matchesConfiguredCarDevice(devName, devAddr)) return
 
         if (!SettingsStore.isCarConnected) {
             SettingsStore.isCarConnected = true
-            AppLog.i("BT", "Соединение с авто установлено: ${devName.ifEmpty { "Bluetooth" }}")
+            AppLog.i("BT", "Соединение с авто установлено: ${devName ?: devAddr ?: "Bluetooth"}")
         }
         if (SettingsStore.autoHotspotOnBt && !HardwareInfo.isHeadUnit()) {
             AppLog.i("HOTSPOT", "Автозапуск раздачи Wi-Fi по Bluetooth...")
@@ -209,9 +202,11 @@ class SmartDriveService : Service(), LocationListener {
         }
     }
 
-    private fun onBluetoothDeviceDisconnected(devName: String) {
-        val filter = SettingsStore.carBluetoothName.trim()
-        if (filter.isNotEmpty() && !devName.contains(filter, ignoreCase = true)) return
+    @SuppressLint("MissingPermission")
+    private fun onBluetoothDeviceDisconnected(device: BluetoothDevice?) {
+        val devName = try { device?.name } catch (_: Exception) { null }
+        val devAddr = try { device?.address } catch (_: Exception) { null }
+        if (!CarFinderHelper.matchesConfiguredCarDevice(devName, devAddr)) return
 
         if (SettingsStore.isCarConnected) {
             SettingsStore.isCarConnected = false
@@ -401,7 +396,6 @@ class SmartDriveService : Service(), LocationListener {
 
         SettingsStore.currentSpeedKmh = calibratedSpeed
 
-        // Резервный триггер раздачи Wi-Fi для CAN-режима
         if (!HardwareInfo.isHeadUnit() && SettingsStore.autoHotspotOnSpeed20 && !SettingsStore.isHotspotActive && canValid) {
             if (calibratedSpeed > 20f) {
                 if (speedOver20Since == 0L) speedOver20Since = now
@@ -596,7 +590,31 @@ class SmartDriveService : Service(), LocationListener {
                     val textColorInt = if (isNight) Color.WHITE else Color.parseColor("#0F172A")
                     val accentColorInt = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
 
-                    val container = LinearLayout(this).apply {
+                    // Перехватываем горизонтальные свайпы поверх дочерних кнопок
+                    val container = object : LinearLayout(this@SmartDriveService) {
+                        private var swipeStartX = 0f
+                        private var swipeStartY = 0f
+
+                        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                            if (!SettingsStore.overlaySwipesEnabled) return false
+                            when (ev.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    swipeStartX = ev.rawX
+                                    swipeStartY = ev.rawY
+                                }
+                                MotionEvent.ACTION_UP -> {
+                                    val dx = ev.rawX - swipeStartX
+                                    val dy = ev.rawY - swipeStartY
+                                    if (abs(dx) > 45f && abs(dx) > abs(dy) * 1.4f) {
+                                        if (dx > 0) MediaControlManager.nextTrack(this@SmartDriveService)
+                                        else MediaControlManager.previousTrack(this@SmartDriveService)
+                                        return true
+                                    }
+                                }
+                            }
+                            return super.onInterceptTouchEvent(ev)
+                        }
+                    }.apply {
                         orientation = if (isHoriz) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
                         gravity = Gravity.CENTER
                         setPadding(
@@ -731,29 +749,6 @@ class SmartDriveService : Service(), LocationListener {
                                     isDragging = false
                                 }
                                 true
-                            }
-                            else -> false
-                        }
-                    }
-
-                    container.setOnTouchListener { _, event ->
-                        if (!SettingsStore.overlaySwipesEnabled) return@setOnTouchListener false
-                        when (event.actionMasked) {
-                            MotionEvent.ACTION_DOWN -> {
-                                downX = event.rawX
-                                downY = event.rawY
-                                false
-                            }
-                            MotionEvent.ACTION_UP -> {
-                                val dx = event.rawX - downX
-                                val dy = event.rawY - downY
-                                if (abs(dx) > 70f && abs(dx) > abs(dy) * 1.4f) {
-                                    if (dx > 0) MediaControlManager.nextTrack(this)
-                                    else MediaControlManager.previousTrack(this)
-                                    true
-                                } else {
-                                    false
-                                }
                             }
                             else -> false
                         }
