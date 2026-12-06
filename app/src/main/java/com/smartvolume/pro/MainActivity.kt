@@ -8,7 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.ScreenOrientationMode
@@ -18,12 +18,14 @@ import com.smartvolume.pro.ui.MainScreen
 
 class MainActivity : ComponentActivity() {
 
-    private var openSettingsTrigger by mutableStateOf(false)
+    private var openSettingsRequestId by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SettingsStore.load(this)
-        openSettingsTrigger = intent?.getBooleanExtra("OPEN_SETTINGS", false) == true
+        if (intent?.getBooleanExtra("OPEN_SETTINGS", false) == true) {
+            openSettingsRequestId = 1
+        }
 
         startDriveService()
 
@@ -38,7 +40,7 @@ class MainActivity : ComponentActivity() {
             }
 
             MainScreen(
-                openSettingsInitially = openSettingsTrigger,
+                openSettingsRequestId = openSettingsRequestId,
                 onRequestPermissions = { startDriveService() }
             )
         }
@@ -48,8 +50,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra("OPEN_SETTINGS", false)) {
-            openSettingsTrigger = false
-            openSettingsTrigger = true
+            openSettingsRequestId++
         }
     }
 
