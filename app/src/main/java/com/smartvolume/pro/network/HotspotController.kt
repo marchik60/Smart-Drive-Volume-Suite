@@ -358,3 +358,11 @@ object HotspotController {
         }
     }
 }
+
+fun triggerHotspotToggle(context: Context) {
+    HotspotController.triggerHotspotToggle(context)
+}
+
+fun triggerHotspotToggle(context: Context, enable: Boolean) {
+    HotspotController.triggerHotspotToggle(context, enable)
+}
