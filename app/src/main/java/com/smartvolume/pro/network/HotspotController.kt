@@ -58,11 +58,13 @@ object HotspotController {
                         onBluetoothDeviceConnected(context, device)
                     } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
                         isCarBluetoothConnected = false
+                        SettingsStore.isCarConnected = false
                         SettingsStore.hotspotStatusText = AppStrings.tr("Bluetooth авто отключён", "Car Bluetooth disconnected")
                     }
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                     isCarBluetoothConnected = false
+                    SettingsStore.isCarConnected = false
                     SettingsStore.hotspotStatusText = AppStrings.tr("Bluetooth отключён", "Bluetooth disconnected")
                 }
             }
@@ -127,6 +129,7 @@ object HotspotController {
             val hfpState = adapter.getProfileConnectionState(BluetoothProfile.HEADSET)
             if (a2dpState == BluetoothProfile.STATE_CONNECTED || hfpState == BluetoothProfile.STATE_CONNECTED) {
                 isCarBluetoothConnected = true
+                SettingsStore.isCarConnected = true
                 if (SettingsStore.autoHotspotOnBt && !isWifiApEnabled(context)) {
                     AppLog.i("HOTSPOT", "Обнаружено активное BT-подключение авто — запускаем раздачу")
                     startHotspot(context, isAutoTrigger = true)
@@ -150,7 +153,14 @@ object HotspotController {
             return
         }
 
+        val targetName = SettingsStore.carBluetoothName.trim()
+        if (targetName.isNotBlank() && !devName.contains(targetName, ignoreCase = true)) {
+            AppLog.i("HOTSPOT", "Подключено BT-устройство ($devName), не совпадает с $targetName")
+            return
+        }
+
         isCarBluetoothConnected = true
+        SettingsStore.isCarConnected = true
         AppLog.i("HOTSPOT", "Подключено к магнитоле: $devName")
         SettingsStore.hotspotStatusText = AppStrings.tr("Подключено: $devName", "Connected: $devName")
 
@@ -177,6 +187,7 @@ object HotspotController {
         val appCtx = context.applicationContext
         if (isWifiApEnabled(appCtx)) {
             isHotspotActive = true
+            SettingsStore.isHotspotActive = true
             SettingsStore.hotspotStatusText = AppStrings.tr("Точка доступа уже активна", "Hotspot already active")
             return
         }
@@ -218,6 +229,7 @@ object HotspotController {
             ) { _, method, args ->
                 if (method.name == "onTetheringStarted") {
                     isHotspotActive = true
+                    SettingsStore.isHotspotActive = true
                     SettingsStore.hotspotStatusText = AppStrings.tr("Раздача Wi-Fi ВКЛЮЧЕНА", "Wi-Fi Hotspot ACTIVE")
                     AppLog.i("HOTSPOT", "Точка доступа успешно запущена через TetheringManager")
                 } else if (method.name == "onTetheringFailed") {
@@ -253,6 +265,7 @@ object HotspotController {
             ) { _, method, _ ->
                 if (method.name == "onTetheringStarted") {
                     isHotspotActive = true
+                    SettingsStore.isHotspotActive = true
                     SettingsStore.hotspotStatusText = AppStrings.tr("Раздача Wi-Fi ВКЛЮЧЕНА", "Wi-Fi Hotspot ACTIVE")
                     AppLog.i("HOTSPOT", "Точка доступа запущена через ConnectivityManager")
                 } else if (method.name == "onTetheringFailed") {
@@ -309,6 +322,7 @@ object HotspotController {
             method.isAccessible = true
             val enabled = method.invoke(wm) as? Boolean ?: false
             isHotspotActive = enabled
+            SettingsStore.isHotspotActive = enabled
             enabled
         } catch (_: Exception) {
             false
