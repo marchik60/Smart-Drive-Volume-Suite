@@ -130,9 +130,9 @@ fun MainScreen(
                         Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
                     }
                     Spacer(Modifier.width(10.dp))
-                    Column {
+                                       Column {
                         Text(
-                            text = "Smart Drive Suite",
+                            text = "Smart Drive Suite v. 2.0",
                             color = textPrimary,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
@@ -213,13 +213,13 @@ fun MainScreen(
                             )
                         }
 
-                        Surface(
+                       Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = accentBlue.copy(alpha = 0.14f),
                             border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.4f))
                         ) {
                             Text(
-                                text = "3D COCKPIT PRO",
+                                text = "v. 2.0",
                                 color = accentBlue,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
