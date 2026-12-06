@@ -1,207 +1,107 @@
 package com.smartvolume.pro.network
 
-import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.GestureDescription
-import android.app.KeyguardManager
-import android.content.BroadcastReceiver
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.graphics.Path
+import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
+import android.provider.Settings
+import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
-import java.util.Locale
+import com.smartvolume.pro.service.HotspotAccessibilityService
 
-class HotspotAccessibilityService : AccessibilityService() {
+object HotspotController {
 
-    companion object {
-        @Volatile
-        var instance: HotspotAccessibilityService? = null
-
-        @Volatile
-        private var pendingAction: Boolean? = null // true = включить, false = выключить, null = нет задачи
-
-        fun requestHotspotState(context: Context, enable: Boolean? = true) {
-            pendingAction = enable
-            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-            if (km?.isKeyguardLocked == true) {
-                SettingsStore.hotspotStatusText = AppStrings.tr(
-                    "Ожидание разблокировки экрана для раздачи Wi-Fi",
-                    "Waiting for screen unlock to toggle hotspot"
-                )
-                return
-            }
-            instance?.executePendingToggle()
-        }
-    }
-
-    private val handler = Handler(Looper.getMainLooper())
-    private var swipedSecondPage = false
-    private var isProcessing = false
-
-    private val unlockReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_USER_PRESENT && pendingAction != null) {
-                handler.postDelayed({ executePendingToggle() }, 450L)
-            }
-        }
-    }
-
-    private val timeoutRunnable = Runnable {
-        if (isProcessing) {
-            AppLog.w("HOTSPOT", "Таймаут поиска плитки точки доступа (4 сек)")
-            isProcessing = false
-            pendingAction = null
-            swipedSecondPage = false
-            performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
-        }
-    }
-
-    override fun onServiceConnected() {
-        super.onServiceConnected()
-        instance = this
-        val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(unlockReceiver, filter, RECEIVER_EXPORTED)
+    fun hasBluetoothPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
         } else {
-            registerReceiver(unlockReceiver, filter)
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH
+            ) == PackageManager.PERMISSION_GRANTED
         }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (isProcessing && pendingAction != null) {
-            handler.postDelayed({ scanAndClickHotspotTile() }, 180L)
+    @SuppressLint("MissingPermission")
+    fun getPairedBluetoothDevices(context: Context): List<Pair<String, String>> {
+        if (!hasBluetoothPermission(context)) return emptyList()
+        return try {
+            val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            val bonded = bm?.adapter?.bondedDevices.orEmpty()
+            bonded.map { device ->
+                val title = device.name?.takeIf { it.isNotBlank() } ?: device.address
+                title to device.address
+            }.sortedBy { it.first.lowercase() }
+        } catch (e: Exception) {
+            AppLog.w("BT", "Не удалось прочитать список BT-устройств: ${e.message}")
+            emptyList()
         }
     }
 
-    override fun onInterrupt() {
-        isProcessing = false
-        pendingAction = null
+    fun isHotspotCurrentlyEnabled(context: Context): Boolean {
+        return try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                ?: return SettingsStore.isHotspotActive
+            val method = wm.javaClass.getDeclaredMethod("isWifiApEnabled")
+            method.isAccessible = true
+            (method.invoke(wm) as? Boolean) ?: SettingsStore.isHotspotActive
+        } catch (_: Exception) {
+            SettingsStore.isHotspotActive
+        }
     }
 
-    override fun onDestroy() {
-        instance = null
-        handler.removeCallbacks(timeoutRunnable)
-        try {
-            unregisterReceiver(unlockReceiver)
-        } catch (_: Exception) { }
-        super.onDestroy()
-    }
+    fun triggerHotspotToggle(context: Context, enable: Boolean? = null) {
+        val appCtx = context.applicationContext
+        val current = isHotspotCurrentlyEnabled(appCtx)
+        val targetState = enable ?: !current
 
-    fun executePendingToggle() {
-        if (pendingAction == null || isProcessing) return
-        isProcessing = true
-        swipedSecondPage = false
-
-        handler.removeCallbacks(timeoutRunnable)
-        handler.postDelayed(timeoutRunnable, 4000L)
-
-        // Открываем шторку быстрых настроек
-        performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
-        handler.postDelayed({ scanAndClickHotspotTile() }, 550L)
-    }
-
-    private fun scanAndClickHotspotTile() {
-        val targetEnable = pendingAction ?: return
-        val root = rootInActiveWindow ?: return
-
-        val tileNode = findHotspotNode(root)
-        if (tileNode != null) {
-            val alreadyOn = isNodeChecked(tileNode)
-            val shouldClick = (targetEnable && !alreadyOn) || (!targetEnable && alreadyOn)
-
-            if (shouldClick) {
-                clickNodeOrParent(tileNode)
-                SettingsStore.hotspotStatusText = if (targetEnable) {
-                    AppStrings.tr("Точка доступа Wi-Fi включена", "Wi-Fi Hotspot enabled")
-                } else {
-                    AppStrings.tr("Точка доступа Wi-Fi выключена", "Wi-Fi Hotspot disabled")
-                }
+        if (HotspotAccessibilityService.instance != null) {
+            SettingsStore.hotspotStatusText = if (targetState) {
+                AppStrings.tr("Включаю точку доступа Wi-Fi...", "Enabling Wi-Fi Hotspot...")
             } else {
-                SettingsStore.hotspotStatusText = AppStrings.tr(
-                    "Точка доступа Wi-Fi уже активна",
-                    "Wi-Fi Hotspot already active"
-                )
+                AppStrings.tr("Выключаю точку доступа Wi-Fi...", "Disabling Wi-Fi Hotspot...")
             }
-
-            finishAutomation()
+            HotspotAccessibilityService.requestHotspotState(appCtx, targetState)
             return
         }
 
-        // Если плитка на второй странице шторки — делаем ровно 1 свайп влево
-        if (!swipedSecondPage) {
-            swipedSecondPage = true
-            swipeQuickSettingsNextPage()
-            handler.postDelayed({ scanAndClickHotspotTile() }, 500L)
-        }
+        SettingsStore.hotspotStatusText = AppStrings.tr(
+            "Включите Спец. возможности или переключите вручную",
+            "Enable Accessibility service or toggle manually"
+        )
+        openTetherSettings(appCtx)
     }
 
-    private fun finishAutomation() {
-        handler.removeCallbacks(timeoutRunnable)
-        isProcessing = false
-        pendingAction = null
-        swipedSecondPage = false
-        handler.postDelayed({
-            performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
-        }, 300L)
-    }
-
-    private fun findHotspotNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val keywords = listOf("точк", "модем", "hotspot", "tether")
-
-        val text = node.text?.toString()?.lowercase(Locale.getDefault()).orEmpty()
-        val desc = node.contentDescription?.toString()?.lowercase(Locale.getDefault()).orEmpty()
-
-        if (keywords.any { text.contains(it) || desc.contains(it) }) {
-            return node
+    private fun openTetherSettings(context: Context) {
+        val tetherIntent = Intent(Intent.ACTION_MAIN).apply {
+            component = ComponentName("com.android.settings", "com.android.settings.TetherSettings")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-
-        for (i in 0 until node.childCount) {
-            val found = findHotspotNode(node.getChild(i))
-            if (found != null) return found
-        }
-        return null
-    }
-
-    private fun isNodeChecked(node: AccessibilityNodeInfo): Boolean {
-        if (node.isChecked) return true
-        val stateText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            node.stateDescription?.toString()?.lowercase(Locale.getDefault()).orEmpty()
-        } else {
-            ""
-        }
-        val desc = node.contentDescription?.toString()?.lowercase(Locale.getDefault()).orEmpty()
-        return stateText.contains("вкл") || stateText.contains("on") ||
-            desc.contains(", вкл") || desc.contains(", on")
-    }
-
-    private fun clickNodeOrParent(node: AccessibilityNodeInfo) {
-        var current: AccessibilityNodeInfo? = node
-        while (current != null) {
-            if (current.isClickable) {
-                current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        try {
+            if (tetherIntent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(tetherIntent)
                 return
             }
-            current = current.parent
-        }
-    }
+        } catch (_: Exception) { }
 
-    private fun swipeQuickSettingsNextPage() {
-        val metrics = resources.displayMetrics
-        val path = Path().apply {
-            moveTo(metrics.widthPixels * 0.82f, metrics.heightPixels * 0.25f)
-            lineTo(metrics.widthPixels * 0.18f, metrics.heightPixels * 0.25f)
+        try {
+            context.startActivity(
+                Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        } catch (e: Exception) {
+            AppLog.e("HOTSPOT", "Не удалось открыть настройки точки доступа", e)
         }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 220L))
-            .build()
-        dispatchGesture(gesture, null, null)
     }
 }
