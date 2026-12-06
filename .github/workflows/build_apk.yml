@@ -25,8 +25,12 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+           - name: Upload APK to Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: SmartDriveSuite-v0.6-beta
-          path: app/build/outputs/apk/debug/app-debug.apk
+          tag_name: v2.0-build-${{ github.run_number }}
+          name: Smart Drive Suite v2.0 (Build #${{ github.run_number }})
+          files: app/build/outputs/apk/debug/app-debug.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
