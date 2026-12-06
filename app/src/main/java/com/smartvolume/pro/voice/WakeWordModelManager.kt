@@ -69,7 +69,7 @@ object WakeWordModelManager {
             val extractTempDir = File(context.cacheDir, "vosk_extract_temp")
             try {
                 onStatus(AppStrings.tr("Скачивание базы голоса (45 МБ)...", "Downloading voice base (45 MB)..."))
-                AppLog.i("VOSK", "Начинаем загрузку офлайн-модели распознавания имени...")
+                AppLog.i("VOSK", "Начинаем загрузку офлайн-модели распознавания...")
 
                 val urlStr = if (AppStrings.isEnglish()) EN_MODEL_URL else RU_MODEL_URL
                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -95,11 +95,15 @@ object WakeWordModelManager {
                 onStatus(AppStrings.tr("Распаковка голосовой базы...", "Unpacking voice base..."))
                 if (extractTempDir.exists()) extractTempDir.deleteRecursively()
                 extractTempDir.mkdirs()
+                val canonicalRoot = extractTempDir.canonicalPath + File.separator
 
                 ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
                         val outFile = File(extractTempDir, entry.name)
+                        if (!outFile.canonicalPath.startsWith(canonicalRoot)) {
+                            throw SecurityException("Invalid zip entry path")
+                        }
                         if (entry.isDirectory) {
                             outFile.mkdirs()
                         } else {
@@ -113,7 +117,6 @@ object WakeWordModelManager {
                     }
                 }
 
-                // Внутри архива лежит корневая папка vosk-model-small-ru-0.22
                 val unpackedRoot = extractTempDir.listFiles()?.firstOrNull { it.isDirectory }
                     ?: throw IllegalStateException("Empty zip archive")
 
