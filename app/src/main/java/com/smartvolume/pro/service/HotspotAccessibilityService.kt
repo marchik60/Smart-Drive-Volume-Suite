@@ -52,6 +52,7 @@ class HotspotAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var swipedSecondPage = false
     private var isProcessing = false
+    private var settingsWindowOpened = false
 
     private val unlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -67,7 +68,7 @@ class HotspotAccessibilityService : AccessibilityService() {
             isProcessing = false
             pendingAction = null
             swipedSecondPage = false
-            performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+            closeShadeOrSettings()
         }
     }
 
@@ -83,6 +84,12 @@ class HotspotAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString().orEmpty()
+            if (pkg.contains("settings", ignoreCase = true)) {
+                settingsWindowOpened = true
+            }
+        }
         if (pendingAction != null) {
             handler.postDelayed({ scanAndToggleHotspot() }, 200L)
         }
@@ -106,20 +113,20 @@ class HotspotAccessibilityService : AccessibilityService() {
         if (pendingAction == null || isProcessing) return
         isProcessing = true
         swipedSecondPage = false
+        settingsWindowOpened = false
 
         handler.removeCallbacks(timeoutRunnable)
         handler.postDelayed(timeoutRunnable, 4000L)
 
-        // Сначала проверяем текущее окно (если HotspotController уже открыл экран настроек)
-        handler.postDelayed({ scanAndToggleHotspot() }, 300L)
+        handler.postDelayed({ scanAndToggleHotspot() }, 350L)
 
-        // Если окно настроек не открылось, раскрываем шторку быстрых настроек
+        // Открываем шторку только если экран настроек модема не открылся за 950 мс
         handler.postDelayed({
-            if (isProcessing && pendingAction != null) {
+            if (isProcessing && pendingAction != null && !settingsWindowOpened) {
                 performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
                 handler.postDelayed({ scanAndToggleHotspot() }, 550L)
             }
-        }, 900L)
+        }, 950L)
     }
 
     private fun scanAndToggleHotspot() {
@@ -152,7 +159,7 @@ class HotspotAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (isProcessing && !swipedSecondPage) {
+        if (isProcessing && !swipedSecondPage && !settingsWindowOpened) {
             swipedSecondPage = true
             swipeQuickSettingsNextPage()
             handler.postDelayed({ scanAndToggleHotspot() }, 500L)
@@ -164,9 +171,17 @@ class HotspotAccessibilityService : AccessibilityService() {
         isProcessing = false
         pendingAction = null
         swipedSecondPage = false
-        handler.postDelayed({
+        handler.postDelayed({ closeShadeOrSettings() }, 300L)
+    }
+
+    private fun closeShadeOrSettings() {
+        if (settingsWindowOpened) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
-        }, 300L)
+        } else {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+        }
     }
 
     private fun findHotspotNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
