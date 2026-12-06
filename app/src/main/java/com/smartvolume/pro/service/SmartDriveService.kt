@@ -50,6 +50,7 @@ import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.SnapAnchor
 import com.smartvolume.pro.data.SpeedSourceMode
+import com.smartvolume.pro.network.HotspotController
 import com.smartvolume.pro.voice.OfflineVoiceEngine
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -193,10 +194,10 @@ class SmartDriveService : Service(), LocationListener {
         }
         if (SettingsStore.autoHotspotOnBt && !HardwareInfo.isHeadUnit()) {
             AppLog.i("HOTSPOT", "Автозапуск раздачи Wi-Fi по Bluetooth...")
-            HotspotAccessibilityService.triggerHotspotToggle(this, true)
+            HotspotController.triggerHotspotToggle(this, true)
             handler.postDelayed({
                 if (!SettingsStore.isHotspotActive) {
-                    HotspotAccessibilityService.triggerHotspotToggle(this, true)
+                    HotspotController.triggerHotspotToggle(this, true)
                 }
             }, 1800L)
         }
@@ -210,7 +211,7 @@ class SmartDriveService : Service(), LocationListener {
             SettingsStore.isCarConnected = false
             saveParkingLocation()
             if (SettingsStore.autoHotspotOnBt && !HardwareInfo.isHeadUnit()) {
-                HotspotAccessibilityService.triggerHotspotToggle(this, false)
+                HotspotController.triggerHotspotToggle(this, false)
             }
         }
     }
@@ -251,7 +252,7 @@ class SmartDriveService : Service(), LocationListener {
             isVoiceEngineStarted = true
         }
 
-        AppLog.i("SERVICE", "Smart Drive Suite запущен. ${HardwareInfo.getPlatformSummary(this)}")
+        AppLog.i("SERVICE", "Smart Drive Suite v. 2.0 запущен. ${HardwareInfo.getPlatformSummary(this)}")
         handler.post(controlLoop)
     }
 
@@ -349,7 +350,6 @@ class SmartDriveService : Service(), LocationListener {
 
         val now = System.currentTimeMillis()
         val resolvedNight = SettingsStore.resolveIsNight(this)
-        SettingsStore.isNightActive = resolvedNight
 
         val gpsValid = (now - lastGpsTime) < 3000L
         val canValid = (now - lastCanTime) < 2500L
@@ -386,7 +386,7 @@ class SmartDriveService : Service(), LocationListener {
             if (calibratedSpeed > 20f) {
                 if (speedOver20Since == 0L) speedOver20Since = now
                 if ((now - speedOver20Since) > 4000L) {
-                    HotspotAccessibilityService.triggerHotspotToggle(this, true)
+                    HotspotController.triggerHotspotToggle(this, true)
                 }
             } else {
                 speedOver20Since = 0L
@@ -605,7 +605,7 @@ class SmartDriveService : Service(), LocationListener {
         try {
             val sc = SettingsStore.overlayScale
             val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
-            var isNight = SettingsStore.isNightActive
+            val isNight = SettingsStore.resolveIsNight(this)
 
             lastOverlayScale = sc
             lastOverlayOrientation = SettingsStore.overlayOrientation
@@ -878,7 +878,7 @@ class SmartDriveService : Service(), LocationListener {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Smart Drive Suite")
+            .setContentTitle("Smart Drive Suite v. 2.0")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
             .setContentIntent(pendingIntent)
@@ -892,7 +892,7 @@ class SmartDriveService : Service(), LocationListener {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Smart Drive Suite", NotificationManager.IMPORTANCE_LOW).apply {
+                NotificationChannel(CHANNEL_ID, "Smart Drive Suite v. 2.0", NotificationManager.IMPORTANCE_LOW).apply {
                     setShowBadge(false)
                 }
             )
