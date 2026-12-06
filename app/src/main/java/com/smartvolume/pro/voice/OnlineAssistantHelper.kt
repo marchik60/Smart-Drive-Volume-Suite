@@ -3,8 +3,12 @@ package com.smartvolume.pro.voice
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.Geocoder
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
@@ -17,6 +21,8 @@ import java.net.URL
 import java.net.URLEncoder
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlin.concurrent.thread
@@ -29,6 +35,8 @@ class OnlineAssistantHelper(
 
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var activeWatchdog: Runnable? = null
 
     @Volatile
     var isSpeakingNow: Boolean = false
@@ -40,32 +48,63 @@ class OnlineAssistantHelper(
         initTts()
     }
 
+    private fun applyBestAvailableLanguage(engine: TextToSpeech?) {
+        if (engine == null) return
+        val preferred = if (AppStrings.isEnglish()) Locale.US else Locale("ru", "RU")
+        val fallbackLang = Locale(preferred.language)
+        val resPrimary = engine.setLanguage(preferred)
+        if (resPrimary >= TextToSpeech.LANG_AVAILABLE) {
+            isTtsReady = true
+            return
+        }
+        val resFallback = engine.setLanguage(fallbackLang)
+        if (resFallback >= TextToSpeech.LANG_AVAILABLE) {
+            isTtsReady = true
+            return
+        }
+        val resDefault = engine.setLanguage(Locale.getDefault())
+        isTtsReady = resDefault >= TextToSpeech.LANG_AVAILABLE
+    }
+
     private fun initTts() {
-        tts = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val locale = if (AppStrings.isEnglish()) Locale.US else Locale("ru", "RU")
-                val res = tts?.setLanguage(locale) ?: TextToSpeech.LANG_MISSING_DATA
-                isTtsReady = res >= TextToSpeech.LANG_AVAILABLE
-                tts?.setSpeechRate(1.03f)
-                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        isSpeakingNow = true
-                    }
-                    override fun onDone(utteranceId: String?) {
-                        isSpeakingNow = false
-                        onInteractionFinished()
-                    }
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {
-                        isSpeakingNow = false
-                        onInteractionFinished()
-                    }
-                })
+        try {
+            tts = TextToSpeech(context.applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    applyBestAvailableLanguage(tts)
+                    tts?.setSpeechRate(1.03f)
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            isSpeakingNow = true
+                        }
+                        override fun onDone(utteranceId: String?) {
+                            cancelWatchdog()
+                            isSpeakingNow = false
+                            onInteractionFinished()
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            cancelWatchdog()
+                            isSpeakingNow = false
+                            onInteractionFinished()
+                        }
+                    })
+                } else {
+                    isTtsReady = false
+                }
             }
+        } catch (e: Exception) {
+            AppLog.e("Assistant", "Ошибка инициализации TTS: ${e.message}")
+            isTtsReady = false
         }
     }
 
+    private fun cancelWatchdog() {
+        activeWatchdog?.let { mainHandler.removeCallbacks(it) }
+        activeWatchdog = null
+    }
+
     fun shutdown() {
+        cancelWatchdog()
         isSpeakingNow = false
         try {
             tts?.stop()
@@ -89,18 +128,34 @@ class OnlineAssistantHelper(
 
         SettingsStore.lastVoiceHeard = text
         AppLog.i("Assistant", "Ответ: $text")
-        if (!isTtsReady || tts == null) {
+        if (tts == null || !isTtsReady) {
             initTts()
             onInteractionFinished()
             return
         }
+
+        applyBestAvailableLanguage(tts)
         isSpeakingNow = true
+
+        // Страховочный таймер на случай, если системный TTS зависнет и не вызовет onDone
+        cancelWatchdog()
+        val watchdog = Runnable {
+            if (isSpeakingNow) {
+                AppLog.i("Assistant", "Таймаут озвучивания TTS — возврат к прослушиванию")
+                isSpeakingNow = false
+                onInteractionFinished()
+            }
+        }
+        activeWatchdog = watchdog
+        mainHandler.postDelayed(watchdog, 15_000L)
+
         val id = UUID.randomUUID().toString()
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
         }
         val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, id) ?: TextToSpeech.ERROR
         if (result == TextToSpeech.ERROR) {
+            cancelWatchdog()
             isSpeakingNow = false
             onInteractionFinished()
         }
@@ -120,6 +175,19 @@ class OnlineAssistantHelper(
                     return@thread
                 }
 
+                // 1. Текущее время и дата (офлайн, мгновенно)
+                if (isTimeOrDateQuery(query)) {
+                    speak(buildCurrentTimeOrDateAnswer(query))
+                    return@thread
+                }
+
+                // 2. Текущее местоположение / город по GPS
+                if (isLocationQuery(query)) {
+                    answerCurrentLocationByGps()
+                    return@thread
+                }
+
+                // 3. Погода по текущему GPS
                 if (query.contains("погод") || query.contains("температур") || query.contains("weather")) {
                     fetchWeatherByGps()
                     return@thread
@@ -136,12 +204,23 @@ class OnlineAssistantHelper(
                     return@thread
                 }
 
+                // 4. Актуальный курс валют (доллар / евро / юань)
+                if (query.contains("курс") || query.contains("доллар") || query.contains("евро") || query.contains("юан")) {
+                    val currencyAnswer = fetchCurrencyRates(query)
+                    if (currencyAnswer != null) {
+                        speak(currencyAnswer)
+                        return@thread
+                    }
+                }
+
+                // 5. Точные факты из Wikidata (население, площадь, высота)
                 val factReply = tryAnswerStructuredFact(query)
                 if (factReply != null) {
                     speak(factReply)
                     return@thread
                 }
 
+                // 6. Полнотекстовый поиск по интернету (Wikipedia + DuckDuckGo)
                 val openAnswer = searchOpenWebKnowledge(query)
                 if (!openAnswer.isNullOrBlank()) {
                     speak(openAnswer)
@@ -153,6 +232,90 @@ class OnlineAssistantHelper(
                 AppLog.e("Assistant", "Ошибка поиска: ${e.message}")
                 speak(fallbackUnknownAnswer())
             }
+        }
+    }
+
+    private fun isTimeOrDateQuery(query: String): Boolean {
+        val triggers = listOf(
+            "сколько врем", "который час", "текущее время", "подскажи время",
+            "какое число", "какая дата", "какой день", "день недели",
+            "what time", "current time", "what date", "today date"
+        )
+        return triggers.any { query.contains(it) }
+    }
+
+    private fun buildCurrentTimeOrDateAnswer(query: String): String {
+        val now = Date()
+        val locale = if (AppStrings.isEnglish()) Locale.US else Locale("ru", "RU")
+        return if (query.contains("число") || query.contains("дата") || query.contains("день") || query.contains("date")) {
+            val fmt = SimpleDateFormat(if (AppStrings.isEnglish()) "EEEE, MMMM d, yyyy" else "EEEE, d MMMM yyyy года", locale)
+            AppStrings.tr("Сегодня ${fmt.format(now)}.", "Today is ${fmt.format(now)}.")
+        } else {
+            val fmt = SimpleDateFormat("HH:mm", locale)
+            AppStrings.tr("Сейчас ${fmt.format(now)}.", "The time is ${fmt.format(now)}.")
+        }
+    }
+
+    private fun isLocationQuery(query: String): Boolean {
+        val triggers = listOf(
+            "где я", "какой город", "в каком городе", "моя геолокация", "мое местоположение", "моё местоположение",
+            "where am i", "what city", "my location"
+        )
+        return triggers.any { query.contains(it) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun answerCurrentLocationByGps() {
+        val lat = SettingsStore.lastLatitude
+        val lon = SettingsStore.lastLongitude
+        if (lat == null || lon == null) {
+            speak(
+                AppStrings.tr("Жду сигнал GPS, чтобы определить ваше местоположение.", "Waiting for GPS signal."),
+                alertKey = "WAIT_GPS_FIX"
+            )
+            return
+        }
+        try {
+            val locale = if (AppStrings.isEnglish()) Locale.US else Locale("ru", "RU")
+            val geocoder = Geocoder(context, locale)
+            val addresses = geocoder.getFromLocation(lat, lon, 1)
+            val addr = addresses?.firstOrNull()
+            val city = addr?.locality ?: addr?.subAdminArea ?: addr?.adminArea
+            val street = addr?.thoroughfare
+            if (!city.isNullOrBlank()) {
+                val place = if (!street.isNullOrBlank()) "$city, $street" else city
+                speak(AppStrings.tr("Вы находитесь в районе: $place.", "You are near $place."))
+                return
+            }
+        } catch (_: Exception) { }
+
+        speak(
+            AppStrings.tr(
+                "Ваши координаты: ${"%.4f".format(lat)} широты и ${"%.4f".format(lon)} долготы.",
+                "Your coordinates are ${"%.4f".format(lat)} latitude and ${"%.4f".format(lon)} longitude."
+            )
+        )
+    }
+
+    private fun fetchCurrencyRates(query: String): String? {
+        val jsonStr = httpGet("https://www.cbr-xml-daily.ru/daily_json.js") ?: return null
+        val root = JSONObject(jsonStr)
+        val valute = root.optJSONObject("Valute") ?: return null
+        val usd = valute.optJSONObject("USD")?.optDouble("Value") ?: return null
+        val eur = valute.optJSONObject("EUR")?.optDouble("Value") ?: return null
+        val cny = valute.optJSONObject("CNY")?.optDouble("Value")
+
+        val usdStr = String.format(Locale("ru", "RU"), "%.2f", usd)
+        val eurStr = String.format(Locale("ru", "RU"), "%.2f", eur)
+
+        return when {
+            query.contains("доллар") -> "Курс доллара ЦБ России: $usdStr рублей."
+            query.contains("евро") -> "Курс евро ЦБ России: $eurStr рублей."
+            query.contains("юан") && cny != null -> {
+                val cnyStr = String.format(Locale("ru", "RU"), "%.2f", cny)
+                "Курс юаня ЦБ России: $cnyStr рублей."
+            }
+            else -> "По курсу ЦБ России доллар стоит $usdStr рублей, евро — $eurStr рублей."
         }
     }
 
@@ -536,7 +699,7 @@ class OnlineAssistantHelper(
                 requestMethod = "GET"
                 connectTimeout = 5000
                 readTimeout = 5000
-                setRequestProperty("User-Agent", "SmartDriveSuite/1.1 (Android)")
+                setRequestProperty("User-Agent", "SmartDriveSuite/1.2 (Android)")
             }
             if (conn.responseCode == 200) {
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
