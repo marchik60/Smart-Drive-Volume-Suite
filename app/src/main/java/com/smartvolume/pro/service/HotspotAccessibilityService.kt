@@ -1,76 +1,92 @@
 package com.smartvolume.pro.service
 
 import android.accessibilityservice.AccessibilityService
-import android.content.Context
-import android.content.Intent
-import android.provider.Settings
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.smartvolume.pro.data.AppLog
+import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
+import com.smartvolume.pro.network.HotspotController
 
-/**
- * Служба авто-переключения точки доступа Wi-Fi без Root-прав.
- * При получении запроса открывает системные настройки модема и нажимает переключатель.
- */
 class HotspotAccessibilityService : AccessibilityService() {
 
     companion object {
-        var pendingDesiredState: Boolean? = null
+        @Volatile
+        private var pendingExpiresAtMs = 0L
 
-        fun triggerHotspotToggle(context: Context, enable: Boolean) {
-            if (SettingsStore.isHotspotActive == enable) return
-            pendingDesiredState = enable
-            try {
-                val intent = Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
-                AppLog.i("HOTSPOT", "Запрос авто-модема: ${if (enable) "ВКЛЮЧИТЬ" else "ВЫКЛЮЧИТЬ"}")
-            } catch (e: Exception) {
-                AppLog.e("HOTSPOT", "Не удалось открыть настройки сети для авто-модема", e)
-            }
+        @Volatile
+        private var desiredState = true
+
+        fun armAutoToggle(enableTarget: Boolean) {
+            desiredState = enableTarget
+            pendingExpiresAtMs = SystemClock.elapsedRealtime() + 6500L
         }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val desired = pendingDesiredState ?: return
-        val root = rootInActiveWindow ?: return
+        if (SystemClock.elapsedRealtime() > pendingExpiresAtMs) return
+        val pkg = event?.packageName?.toString() ?: return
+        if (pkg != "com.android.settings") return
 
-        val keywords = listOf("Точка доступа", "Модем", "Hotspot", "Tethering", "Portable")
-        for (kw in keywords) {
-            val nodes = root.findAccessibilityNodeInfosByText(kw)
-            if (!nodes.isNullOrEmpty()) {
-                for (node in nodes) {
-                    if (clickSwitchNearNode(node, desired)) {
-                        pendingDesiredState = null
-                        SettingsStore.isHotspotActive = desired
-                        AppLog.i("HOTSPOT", "Авто-модем успешно переключен: $desired")
-                        performGlobalAction(GLOBAL_ACTION_HOME)
-                        return
-                    }
-                }
-            }
+        val root = rootInActiveWindow ?: return
+        if (findAndToggleHotspotSwitch(root)) {
+            pendingExpiresAtMs = 0L
+            SettingsStore.hotspotStatusText = AppStrings.tr("Раздача Wi-Fi ВКЛЮЧЕНА", "Wi-Fi Hotspot ACTIVE")
+            AppLog.i("HOTSPOT", "Точка доступа автоматически включена")
+            performGlobalAction(GLOBAL_ACTION_BACK)
         }
     }
 
-    private fun clickSwitchNearNode(node: AccessibilityNodeInfo, desired: Boolean): Boolean {
-        var parent = node.parent ?: return false
-        for (i in 0 until parent.childCount) {
-            val child = parent.getChild(i) ?: continue
-            if (child.isCheckable) {
-                if (child.isChecked != desired) {
-                    child.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    private fun findAndToggleHotspotSwitch(node: AccessibilityNodeInfo): Boolean {
+        val keywords = listOf(
+            "точка доступа",
+            "персональная точка",
+            "режим модема",
+            "wi-fi hotspot",
+            "portable hotspot",
+            "personal hotspot"
+        )
+
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(node)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            val text = cur.text?.toString()?.lowercase() ?: ""
+            val desc = cur.contentDescription?.toString()?.lowercase() ?: ""
+
+            if (keywords.any { text.contains(it) || desc.contains(it) }) {
+                // Ищем переключатель в этом же контейнере или родительской строке
+                val row = cur.parent ?: cur
+                val sw = findSwitchInSubtree(row)
+                if (sw != null) {
+                    if (sw.isChecked != desiredState) {
+                        sw.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    }
+                    return true
                 }
-                return true
+                if (row.isClickable) {
+                    row.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    return true
+                }
             }
-        }
-        if (node.isClickable) {
-            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            return true
+
+            for (i in 0 until cur.childCount) {
+                cur.getChild(i)?.let { queue.add(it) }
+            }
         }
         return false
     }
 
-    override fun onInterrupt() {}
+    private fun findSwitchInSubtree(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isCheckable) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findSwitchInSubtree(child)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    override fun onInterrupt() = Unit
 }
