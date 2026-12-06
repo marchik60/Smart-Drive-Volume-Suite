@@ -54,6 +54,10 @@ class HotspotAccessibilityService : AccessibilityService() {
     private var isProcessing = false
     private var settingsWindowOpened = false
 
+    private val debouncedScanRunnable = Runnable {
+        scanAndToggleHotspot()
+    }
+
     private val unlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_USER_PRESENT && pendingAction != null) {
@@ -64,7 +68,7 @@ class HotspotAccessibilityService : AccessibilityService() {
 
     private val timeoutRunnable = Runnable {
         if (isProcessing) {
-            AppLog.w("HOTSPOT", "Таймаут поиска переключателя точки доступа (4 сек)")
+            AppLog.w("HOTSPOT", "Таймаут поиска переключателя точки доступа (4.5 сек)")
             isProcessing = false
             pendingAction = null
             swipedSecondPage = false
@@ -91,7 +95,8 @@ class HotspotAccessibilityService : AccessibilityService() {
             }
         }
         if (pendingAction != null) {
-            handler.postDelayed({ scanAndToggleHotspot() }, 200L)
+            handler.removeCallbacks(debouncedScanRunnable)
+            handler.postDelayed(debouncedScanRunnable, 180L)
         }
     }
 
@@ -102,7 +107,7 @@ class HotspotAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         instance = null
-        handler.removeCallbacks(timeoutRunnable)
+        handler.removeCallbacksAndMessages(null)
         try {
             unregisterReceiver(unlockReceiver)
         } catch (_: Exception) { }
@@ -116,15 +121,14 @@ class HotspotAccessibilityService : AccessibilityService() {
         settingsWindowOpened = false
 
         handler.removeCallbacks(timeoutRunnable)
-        handler.postDelayed(timeoutRunnable, 4000L)
+        handler.postDelayed(timeoutRunnable, 4500L)
 
-        handler.postDelayed({ scanAndToggleHotspot() }, 350L)
+        handler.postDelayed(debouncedScanRunnable, 350L)
 
-        // Открываем шторку только если экран настроек модема не открылся за 950 мс
         handler.postDelayed({
             if (isProcessing && pendingAction != null && !settingsWindowOpened) {
                 performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
-                handler.postDelayed({ scanAndToggleHotspot() }, 550L)
+                handler.postDelayed(debouncedScanRunnable, 550L)
             }
         }, 950L)
     }
@@ -135,7 +139,7 @@ class HotspotAccessibilityService : AccessibilityService() {
 
         val node = findHotspotNode(root)
         if (node != null) {
-            val switchControl = findSwitchInRow(node) ?: node
+            val switchControl = findSwitchInAncestorRow(node) ?: node
             val alreadyOn = isNodeChecked(switchControl)
             val shouldClick = (targetEnable && !alreadyOn) || (!targetEnable && alreadyOn)
 
@@ -162,12 +166,13 @@ class HotspotAccessibilityService : AccessibilityService() {
         if (isProcessing && !swipedSecondPage && !settingsWindowOpened) {
             swipedSecondPage = true
             swipeQuickSettingsNextPage()
-            handler.postDelayed({ scanAndToggleHotspot() }, 500L)
+            handler.postDelayed(debouncedScanRunnable, 500L)
         }
     }
 
     private fun finishAutomation() {
         handler.removeCallbacks(timeoutRunnable)
+        handler.removeCallbacks(debouncedScanRunnable)
         isProcessing = false
         pendingAction = null
         swipedSecondPage = false
@@ -202,11 +207,23 @@ class HotspotAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun findSwitchInRow(labelNode: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val parent = labelNode.parent ?: return null
-        for (i in 0 until parent.childCount) {
-            val sibling = parent.getChild(i) ?: continue
-            if (sibling.isCheckable) return sibling
+    private fun findSwitchInAncestorRow(labelNode: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var container: AccessibilityNodeInfo? = labelNode.parent
+        repeat(3) {
+            val current = container ?: return null
+            val found = findCheckableChild(current)
+            if (found != null) return found
+            container = current.parent
+        }
+        return null
+    }
+
+    private fun findCheckableChild(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isCheckable) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val res = findCheckableChild(child)
+            if (res != null) return res
         }
         return null
     }
