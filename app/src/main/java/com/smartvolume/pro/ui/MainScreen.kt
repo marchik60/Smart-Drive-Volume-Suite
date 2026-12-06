@@ -101,10 +101,21 @@ import kotlin.math.roundToInt
 
 @Composable
 fun MainScreen(
-    openSettingsInitially: Boolean = false,
+    openSettingsRequestId: Int = 0,
     onRequestPermissions: () -> Unit = {},
     openSettingsOnLaunch: Boolean = false
 ) {
+    // ...
+    var showSettingsDialog by remember {
+        mutableStateOf(openSettingsRequestId > 0 || openSettingsOnLaunch)
+    }
+
+    LaunchedEffect(openSettingsRequestId) {
+        if (openSettingsRequestId > 0) {
+            showSettingsDialog = true
+        }
+    }
+
     val context = LocalContext.current
     val isNight = SettingsStore.isNightActive
     val initialSettings = openSettingsInitially || openSettingsOnLaunch
