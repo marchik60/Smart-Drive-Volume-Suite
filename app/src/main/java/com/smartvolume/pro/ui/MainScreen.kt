@@ -126,6 +126,10 @@ fun MainScreen(
     var hasMediaNotificationAccess by remember {
         mutableStateOf(MediaControlManager.isNotificationListenerEnabled(context))
     }
+    var hasWriteSettingsPermission by remember { mutableStateOf(Settings.System.canWrite(context)) }
+    var hasBtConnectPermission by remember {
+        mutableStateOf(HotspotController.hasBluetoothPermission(context))
+    }
 
     DisposableEffect(context) {
         val lifecycleOwner = context as? LifecycleOwner
@@ -133,6 +137,8 @@ fun MainScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPermission = Settings.canDrawOverlays(context)
                 hasMediaNotificationAccess = MediaControlManager.isNotificationListenerEnabled(context)
+                hasWriteSettingsPermission = Settings.System.canWrite(context)
+                hasBtConnectPermission = HotspotController.hasBluetoothPermission(context)
                 CarFinderHelper.isCarBluetoothActive(context)
             }
         }
@@ -151,11 +157,16 @@ fun MainScreen(
     val permissionsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
+        hasBtConnectPermission = HotspotController.hasBluetoothPermission(context)
         restartDriveService(context)
+
         val fineGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (fineGranted && !HardwareInfo.isHeadUnit() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val hasBg = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val hasBg = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
             if (!hasBg) {
                 bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
             }
@@ -185,7 +196,10 @@ fun MainScreen(
         if (needed.isNotEmpty()) {
             permissionsLauncher.launch(needed.toTypedArray())
         } else if (!HardwareInfo.isHeadUnit() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val hasBg = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val hasBg = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
             if (!hasBg) {
                 bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
             }
@@ -214,6 +228,7 @@ fun MainScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Верхняя панель заголовка
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -290,6 +305,7 @@ fun MainScreen(
                 }
             }
 
+            // Карточка спидометра и автогромкости
             DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -425,6 +441,7 @@ fun MainScreen(
                 }
             }
 
+            // Карточка поиска автомобиля
             DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -524,6 +541,7 @@ fun MainScreen(
                 )
             }
 
+            // Карточка быстрых модулей (Окно управления, Голос, Раздача Wi-Fi)
             DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -675,6 +693,8 @@ fun MainScreen(
             onSelectTab = { selectedTab = it },
             hasOverlayPermission = hasOverlayPermission,
             hasMediaNotificationAccess = hasMediaNotificationAccess,
+            hasWriteSettingsPermission = hasWriteSettingsPermission,
+            hasBtConnectPermission = hasBtConnectPermission,
             onRequestAllPermissions = requestAllPermissions,
             onDismiss = { showSettingsDialog = false },
             cardBg = cardBg,
@@ -694,6 +714,8 @@ private fun SettingsModalDialog(
     onSelectTab: (Int) -> Unit,
     hasOverlayPermission: Boolean,
     hasMediaNotificationAccess: Boolean,
+    hasWriteSettingsPermission: Boolean,
+    hasBtConnectPermission: Boolean,
     onRequestAllPermissions: () -> Unit,
     onDismiss: () -> Unit,
     cardBg: Color,
@@ -944,8 +966,8 @@ private fun SettingsModalDialog(
                             SettingSwitchRow(
                                 title = AppStrings.tr("Умный светофор", "Traffic Light Mute"),
                                 subtitle = AppStrings.tr(
-                                    "Приглушать звук на −2 при остановке дольше 5 сек",
-                                    "Lower volume by −2 when stopped for >5 sec"
+                                    "Приглушать звук на −2 при остановке в пути дольше 5 сек",
+                                    "Lower volume by −2 when stopped in traffic for >5 sec"
                                 ),
                                 checked = SettingsStore.trafficLightMuteEnabled,
                                 textPrimary = textPrimary,
@@ -1134,7 +1156,7 @@ private fun SettingsModalDialog(
                                         onClick = {
                                             SettingsStore.voiceLanguage = langMode
                                             SettingsStore.save(context)
-                                            restartDriveService(context)
+                                            restartDriveService(context, reloadVoice = true)
                                         },
                                         label = { Text(label) }
                                     )
@@ -1278,6 +1300,7 @@ private fun SettingsModalDialog(
                                 value = SettingsStore.carBluetoothName,
                                 onValueChange = {
                                     SettingsStore.carBluetoothName = it
+                                    if (it.isBlank()) SettingsStore.targetCarBtAddress = ""
                                     SettingsStore.save(context)
                                 },
                                 label = { Text(AppStrings.tr("Имя Bluetooth авто (фильтр)", "Car Bluetooth Name Filter")) },
@@ -1285,7 +1308,13 @@ private fun SettingsModalDialog(
                                 modifier = Modifier.fillMaxWidth()
                             )
 
-                            val pairedDevices = remember { HotspotController.getPairedBluetoothDevices(context) }
+                            val pairedDevices = remember(
+                                selectedTab,
+                                SettingsStore.isCarConnected,
+                                hasBtConnectPermission
+                            ) {
+                                HotspotController.getPairedBluetoothDevices(context)
+                            }
                             if (pairedDevices.isNotEmpty()) {
                                 Text(
                                     text = AppStrings.tr("Сопряжённые устройства Bluetooth:", "Paired Bluetooth Devices:"),
@@ -1305,6 +1334,7 @@ private fun SettingsModalDialog(
                                                 SettingsStore.targetCarBtAddress = addr
                                                 SettingsStore.carBluetoothName = name
                                                 SettingsStore.save(context)
+                                                CarFinderHelper.isCarBluetoothActive(context)
                                             },
                                             label = { Text(name, fontSize = 11.sp) }
                                         )
@@ -1435,6 +1465,31 @@ private fun SettingsModalDialog(
                                     text = AppStrings.tr("Запросить разрешения (GPS, микрофон, BT)", "Request Permissions (GPS, Mic, BT)"),
                                     fontSize = 12.sp
                                 )
+                            }
+
+                            if (!hasWriteSettingsPermission) {
+                                OutlinedButton(
+                                    onClick = {
+                                        try {
+                                            val intent = Intent(
+                                                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                                Uri.parse("package:${context.packageName}")
+                                            ).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            context.startActivity(intent)
+                                        } catch (_: Exception) { }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = AppStrings.tr(
+                                            "Разрешить изменение системных настроек",
+                                            "Allow Modify System Settings"
+                                        ),
+                                        fontSize = 12.sp
+                                    )
+                                }
                             }
 
                             OutlinedButton(
@@ -1670,9 +1725,11 @@ private fun openOverlayPermission(context: Context) {
     } catch (_: Exception) { }
 }
 
-private fun restartDriveService(context: Context) {
+private fun restartDriveService(context: Context, reloadVoice: Boolean = false) {
     try {
-        val intent = Intent(context, SmartDriveService::class.java)
+        val intent = Intent(context, SmartDriveService::class.java).apply {
+            if (reloadVoice) action = SmartDriveService.ACTION_RELOAD_VOICE
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             ContextCompat.startForegroundService(context, intent)
         } else {
