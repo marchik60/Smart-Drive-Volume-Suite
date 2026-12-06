@@ -139,7 +139,7 @@ object VolumeController {
     }
 
     private fun syncExternalVolumeChange(context: Context) {
-        if (SystemClock.elapsedRealtime() - lastInternalWriteTimeMs < 450L) return
+        if (SystemClock.elapsedRealtime() - lastInternalWriteTimeMs < 550L) return
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val actual = readHardwareOrStreamVolume(context, am)
         if (actual == lastAppliedActualVolume) return
@@ -194,16 +194,13 @@ object VolumeController {
         val uiMax = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
         val clampedUiVol = targetUiVolume.coerceIn(0, uiMax)
 
-        val prevVol = if (lastAppliedActualVolume >= 0) lastAppliedActualVolume else clampedUiVol
-        val stepDelta = clampedUiVol - prevVol
-
         lastInternalWriteTimeMs = SystemClock.elapsedRealtime()
         lastAppliedActualVolume = clampedUiVol
 
         if (SettingsStore.audioControlMethod == AudioControlMethod.FYT_MCU ||
             SettingsStore.audioControlMethod == AudioControlMethod.HEAD_UNIT_HYBRID
         ) {
-            applyToCarHeadUnitMcu(appCtx, am, clampedUiVol, stepDelta)
+            applyToCarHeadUnitMcu(appCtx, am, clampedUiVol)
         }
 
         val streamMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -228,8 +225,7 @@ object VolumeController {
     private fun applyToCarHeadUnitMcu(
         context: Context,
         am: AudioManager,
-        targetVol36: Int,
-        delta: Int
+        targetVol36: Int
     ) {
         try {
             am.setParameters("av_volume=$targetVol36")
@@ -262,16 +258,6 @@ object VolumeController {
             try {
                 context.sendBroadcast(intent)
             } catch (_: Exception) { }
-        }
-
-        if (delta != 0 && kotlin.math.abs(delta) <= 10) {
-            val direction = if (delta > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-            val steps = kotlin.math.abs(delta)
-            repeat(steps) {
-                try {
-                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
-                } catch (_: Exception) { }
-            }
         }
     }
 }
