@@ -340,7 +340,7 @@ fun SplashScreen(onFinished: () -> Unit) {
             )
         }
 
-        // Верхний заголовок заставки
+                // Верхний заголовок заставки
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -350,11 +350,11 @@ fun SplashScreen(onFinished: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "SMART DRIVE SUITE",
+                text = "SMART DRIVE SUITE v. 2.0",
                 color = Color(0xFFF8FAFC),
-                fontSize = 26.sp,
+                fontSize = 25.sp,
                 fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 2.sp
+                letterSpacing = 1.8.sp
             )
             Spacer(Modifier.height(6.dp))
             Box(
@@ -364,8 +364,8 @@ fun SplashScreen(onFinished: () -> Unit) {
             ) {
                 Text(
                     text = AppStrings.tr(
-                        "ЛАЗЕРНОЕ СКАНИРОВАНИЕ СИСТЕМ • PRO BETA",
-                        "SYSTEM LASER SCAN • PRO BETA"
+                        "ЛАЗЕРНОЕ СКАНИРОВАНИЕ СИСТЕМ • v. 2.0",
+                        "SYSTEM LASER SCAN • v. 2.0"
                     ),
                     color = Color(0xFF38BDF8),
                     fontSize = 11.sp,
@@ -374,6 +374,7 @@ fun SplashScreen(onFinished: () -> Unit) {
                 )
             }
         }
+
 
         // Нижняя строка инициализации
         Text(
