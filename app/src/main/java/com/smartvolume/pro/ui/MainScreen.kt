@@ -1304,7 +1304,7 @@ private fun SettingsModalDialog(
 
                         4 -> {
                             Text(
-                                text = "Smart Drive Suite v1.3 3D",
+                                text = "Smart Drive Suite v. 2.0",
                                 color = textPrimary,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
