@@ -8,8 +8,10 @@ import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.KeyEvent
 import com.smartvolume.pro.data.AppLog
+import com.smartvolume.pro.service.MediaNotificationListener
 
 object MediaControlManager {
 
@@ -22,6 +24,16 @@ object MediaControlManager {
         "com.aimp.player"
     )
 
+    fun isNotificationListenerEnabled(context: Context): Boolean {
+        return try {
+            val expected = ComponentName(context, MediaNotificationListener::class.java).flattenToString()
+            val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
+            enabled.contains(expected)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun isAnyMusicPlaying(context: Context): Boolean {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (am.isMusicActive) return true
@@ -29,10 +41,6 @@ object MediaControlManager {
         return controller?.playbackState?.state == PlaybackState.STATE_PLAYING
     }
 
-    /**
-     * Ставит музыку на паузу перед прослушиванием голосовой команды.
-     * Возвращает true, если музыка действительно играла и её нужно возобновить после ответа.
-     */
     fun pauseForAssistant(context: Context): Boolean {
         val wasPlaying = isAnyMusicPlaying(context)
         if (wasPlaying) {
@@ -58,7 +66,6 @@ object MediaControlManager {
             }
         }
 
-        // Резервный способ без двойного переключения
         val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (!am.isMusicActive) {
             dispatchSingleMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY)
@@ -79,7 +86,6 @@ object MediaControlManager {
             }
         }
 
-        // Отправляем строго PAUSE (никогда не PLAY_PAUSE, чтобы не включить музыку обратно)
         val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         dispatchSingleMediaKey(am, KeyEvent.KEYCODE_MEDIA_PAUSE)
         sendLegacyMusicBroadcast(appCtx, "pause")
@@ -114,33 +120,15 @@ object MediaControlManager {
     private fun findTargetMediaController(context: Context): MediaController? {
         return try {
             val msm = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return null
-            // Ищем любой зарегистрированный NotificationListenerService в пакете приложения
-            val listenerComponent = findNotificationListenerComponent(context) ?: return null
+            val listenerComponent = ComponentName(context, MediaNotificationListener::class.java)
             val sessions = msm.getActiveSessions(listenerComponent)
             if (sessions.isEmpty()) return null
 
-            // 1. Приоритет — сессия, которая прямо сейчас играет
             sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-                // 2. Приоритет — Яндекс Музыка или другой известный плеер на паузе
                 ?: sessions.firstOrNull { it.packageName in preferredPackages }
-                // 3. Любая последняя активная медиа-сессия
                 ?: sessions.firstOrNull()
         } catch (_: SecurityException) {
-            // Доступ к уведомлениям ещё не выдан пользователем
             null
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun findNotificationListenerComponent(context: Context): ComponentName? {
-        return try {
-            val pm = context.packageManager
-            val intent = Intent("android.service.notification.NotificationListenerService").apply {
-                setPackage(context.packageName)
-            }
-            val resolveInfo = pm.queryIntentServices(intent, 0).firstOrNull()?.serviceInfo ?: return null
-            ComponentName(resolveInfo.packageName, resolveInfo.name)
         } catch (_: Exception) {
             null
         }
