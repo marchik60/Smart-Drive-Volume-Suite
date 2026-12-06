@@ -4,6 +4,12 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -50,6 +56,7 @@ class VoiceAudioArbiter(
 
     private val appCtx = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     @Volatile
     var state: State = State.STOPPED
@@ -59,6 +66,8 @@ class VoiceAudioArbiter(
     private var voskFeedDetected = false
 
     private var speechRecognizer: SpeechRecognizer? = null
+    private var transientFocusRequest: AudioFocusRequest? = null
+    private var hasTransientFocus = false
     private var consecutiveErrors = 0
     private var lastCommandSig = ""
     private var lastCommandAtMs = 0L
@@ -87,8 +96,7 @@ class VoiceAudioArbiter(
                 "Слушаю (${SettingsStore.resolveVoiceLocaleTag()})...",
                 "Listening (${SettingsStore.resolveVoiceLocaleTag()})..."
             )
-            // Если Vosk не подключён к потоку или wake-word отключён, запускаем единичный SpeechRecognizer
-            mainHandler.postDelayed(fallbackListenRunnable, 400L)
+            mainHandler.postDelayed(fallbackListenRunnable, 350L)
         }
     }
 
@@ -98,6 +106,7 @@ class VoiceAudioArbiter(
             mainHandler.removeCallbacks(commandTimeoutRunnable)
             mainHandler.removeCallbacks(fallbackListenRunnable)
             onPauseVosk(true)
+            abandonAssistantAudioFocus()
             destroyRecognizer()
             SettingsStore.voiceEngineStatus = AppStrings.tr("Остановлен", "Stopped")
         }
@@ -114,6 +123,7 @@ class VoiceAudioArbiter(
                 destroyRecognizer()
                 SettingsStore.voiceEngineStatus = AppStrings.tr("Озвучиваю ответ...", "Speaking response...")
             } else if (state == State.MUTED_FOR_TTS) {
+                abandonAssistantAudioFocus()
                 state = State.LISTENING_WAKE_WORD
                 mainHandler.postDelayed({
                     if (state == State.LISTENING_WAKE_WORD) {
@@ -152,6 +162,7 @@ class VoiceAudioArbiter(
             state = State.SWITCHING_TO_COMMAND
 
             onPauseVosk(true)
+            requestAssistantAudioFocus()
             resumeMusicAfterCommand = MediaControlManager.pauseForAssistant(appCtx)
 
             SettingsStore.voiceEngineStatus = AppStrings.tr("Слушаю команду...", "Listening for command...")
@@ -164,6 +175,44 @@ class VoiceAudioArbiter(
                 }
             }, 140L)
         }
+    }
+
+    private fun requestAssistantAudioFocus() {
+        if (hasTransientFocus) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .build()
+                transientFocusRequest = req
+                hasTransientFocus = audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            } else {
+                @Suppress("DEPRECATION")
+                hasTransientFocus = audioManager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            }
+        } catch (_: Exception) { }
+    }
+
+    private fun abandonAssistantAudioFocus() {
+        if (!hasTransientFocus) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                transientFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(null)
+            }
+        } catch (_: Exception) { }
+        hasTransientFocus = false
     }
 
     private fun startSpeechRecognizerSession(continuousFallback: Boolean) {
@@ -197,8 +246,15 @@ class VoiceAudioArbiter(
                 override fun onEndOfSpeech() = Unit
 
                 override fun onError(error: Int) {
-                    consecutiveErrors++
-                    val backoffMs = min(15_000L, 300L * (1L shl consecutiveErrors.coerceAtMost(6)))
+                    val isSilenceTimeout = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    val backoffMs = if (isSilenceTimeout) {
+                        consecutiveErrors = 0
+                        220L
+                    } else {
+                        consecutiveErrors++
+                        min(10_000L, 400L * (1L shl consecutiveErrors.coerceAtMost(5)))
+                    }
                     finishCommandSession(
                         resumeMusic = !continuousFallback,
                         voskResumeDelayMs = backoffMs
@@ -285,10 +341,13 @@ class VoiceAudioArbiter(
         }
     }
 
-    private fun finishCommandSession(resumeMusic: Boolean, voskResumeDelayMs: Long = 250L) {
+    private fun finishCommandSession(resumeMusic: Boolean, voskResumeDelayMs: Long = 220L) {
         mainHandler.post {
             mainHandler.removeCallbacks(commandTimeoutRunnable)
             destroyRecognizer()
+            if (state != State.MUTED_FOR_TTS) {
+                abandonAssistantAudioFocus()
+            }
 
             if (resumeMusic && resumeMusicAfterCommand) {
                 MediaControlManager.resumeAfterAssistant(appCtx)
@@ -305,7 +364,7 @@ class VoiceAudioArbiter(
                             "Listening (${SettingsStore.resolveVoiceLocaleTag()})..."
                         )
                         if (!voskFeedDetected) {
-                            mainHandler.postDelayed(fallbackListenRunnable, 200L)
+                            mainHandler.postDelayed(fallbackListenRunnable, 180L)
                         }
                     }
                 }, voskResumeDelayMs)
@@ -407,6 +466,18 @@ class VoiceAudioArbiter(
         }
 
         return false
+    }
+
+    private fun isInternetAvailable(ctx: Context): Boolean {
+        return try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun normalize(text: String): String {
