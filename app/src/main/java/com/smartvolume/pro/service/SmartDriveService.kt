@@ -605,7 +605,7 @@ class SmartDriveService : Service(), LocationListener {
         try {
             val sc = SettingsStore.overlayScale
             val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
-            val isNight = SettingsStore.isNightActive
+            var isNight = SettingsStore.isNightActive
 
             lastOverlayScale = sc
             lastOverlayOrientation = SettingsStore.overlayOrientation
