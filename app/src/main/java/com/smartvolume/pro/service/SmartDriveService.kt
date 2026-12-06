@@ -90,6 +90,7 @@ class SmartDriveService : Service(), LocationListener {
     private var btnPrevTrack: TextView? = null
     private var btnNextTrack: TextView? = null
     private var lastOverlayScale = 1.0f
+    private var lastOverlayAlpha = 0.92f
     private var lastOverlayOrientation = OverlayOrientation.VERTICAL
     private var lastOverlayAnchor: SnapAnchor? = null
     private var lastOverlayPinned = false
@@ -149,8 +150,7 @@ class SmartDriveService : Service(), LocationListener {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 BluetoothDevice.ACTION_ACL_CONNECTED -> {
-                    val device = extractBluetoothDevice(intent)
-                    onBluetoothDeviceConnected(device)
+                    onBluetoothDeviceConnected(extractBluetoothDevice(intent))
                 }
                 BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED -> {
                     val state = intent.getIntExtra(BluetoothAdapter.EXTRA_CONNECTION_STATE, BluetoothAdapter.STATE_DISCONNECTED)
@@ -162,8 +162,7 @@ class SmartDriveService : Service(), LocationListener {
                     }
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
-                    val device = extractBluetoothDevice(intent)
-                    onBluetoothDeviceDisconnected(device)
+                    onBluetoothDeviceDisconnected(extractBluetoothDevice(intent))
                 }
                 TelephonyManager.ACTION_PHONE_STATE_CHANGED -> {
                     handleCallRouting(intent.getStringExtra(TelephonyManager.EXTRA_STATE))
@@ -238,20 +237,15 @@ class SmartDriveService : Service(), LocationListener {
         registerReceivers()
         startGpsUpdates()
 
+        CarFinderHelper.initBluetoothProxies(this)
         CarFinderHelper.isCarBluetoothActive(this)
 
-        SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(this)
-        val currentVol = VolumeController.readCurrentSystemVolume(this)
-        if (SettingsStore.safeStartEnabled && currentVol > SettingsStore.safeStartVolume) {
-            SettingsStore.baseVolume = SettingsStore.safeStartVolume
-            VolumeController.applyAutoVolumeTick(this, 0)
-            AppLog.i("AUDIO", "Безопасный старт: установлено ${SettingsStore.safeStartVolume}")
-        } else {
-            SettingsStore.baseVolume = currentVol.coerceIn(0, SettingsStore.maxVolumeSteps)
-        }
+        VolumeController.applySafeStartImmediate(this)
 
         if (SettingsStore.overlayEnabled) showFloatingOverlay()
-        if (SettingsStore.voiceAssistantEnabled) {
+        if (SettingsStore.voiceAssistantEnabled &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
             acquireVoiceWakeLock()
             voiceEngine?.start()
             isVoiceEngineStarted = true
@@ -262,6 +256,7 @@ class SmartDriveService : Service(), LocationListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundNotification()
         if (!isGpsListening) {
             startGpsUpdates()
         }
@@ -358,6 +353,15 @@ class SmartDriveService : Service(), LocationListener {
         }
     }
 
+    private fun resolveEffectiveGpsSpeed(now: Long): Float {
+        val elapsedMs = now - lastGpsTime
+        if (lastGpsTime == 0L || elapsedMs >= 10_000L) return 0f
+        if (elapsedMs <= 3000L) return lastGpsSpeed
+        // Плавное затухание скорости в тоннеле в течение 7 секунд после потери спутников
+        val decayFraction = (1f - ((elapsedMs - 3000f) / 7000f)).coerceIn(0f, 1f)
+        return lastGpsSpeed * decayFraction
+    }
+
     private fun updateMainLoop() {
         if (!isGpsListening) {
             startGpsUpdates()
@@ -366,13 +370,14 @@ class SmartDriveService : Service(), LocationListener {
         val now = System.currentTimeMillis()
         val resolvedNight = SettingsStore.resolveIsNight(this)
 
-        val gpsValid = (now - lastGpsTime) < 3500L
+        val gpsFresh = (now - lastGpsTime) < 3000L
+        val gpsTunnelActive = (now - lastGpsTime) < 10_000L && lastGpsTime > 0L
         val canValid = (now - lastCanTime) < 2500L
 
         val calibratedSpeed = when (SettingsStore.speedSourceMode) {
             SpeedSourceMode.GPS_ONLY -> {
-                SettingsStore.activeSpeedSource = if (gpsValid || SettingsStore.lastLatitude != null) "GPS" else "ПОИСК"
-                if (gpsValid) lastGpsSpeed else 0f
+                SettingsStore.activeSpeedSource = if (gpsFresh || SettingsStore.lastLatitude != null) "GPS" else "ПОИСК"
+                resolveEffectiveGpsSpeed(now)
             }
             SpeedSourceMode.CAN_ONLY -> {
                 SettingsStore.activeSpeedSource = if (canValid) "CAN" else "НЕТ CAN"
@@ -383,9 +388,9 @@ class SmartDriveService : Service(), LocationListener {
                     SettingsStore.activeSpeedSource = "CAN"
                     (lastCanSpeed * (1f + SettingsStore.speedCalibrationPercent / 100f)).coerceAtLeast(0f)
                 }
-                gpsValid || SettingsStore.lastLatitude != null -> {
+                gpsTunnelActive || SettingsStore.lastLatitude != null -> {
                     SettingsStore.activeSpeedSource = "GPS"
-                    if (gpsValid) lastGpsSpeed else 0f
+                    resolveEffectiveGpsSpeed(now)
                 }
                 else -> {
                     SettingsStore.activeSpeedSource = "ПОИСК"
@@ -411,6 +416,7 @@ class SmartDriveService : Service(), LocationListener {
             val anchorChanged = lastOverlayAnchor != SettingsStore.overlaySnapAnchor
             val needRebuild = !overlayGuard.isShowing ||
                 abs(lastOverlayScale - SettingsStore.overlayScale) > 0.02f ||
+                abs(lastOverlayAlpha - SettingsStore.overlayAlpha) > 0.02f ||
                 lastOverlayOrientation != SettingsStore.overlayOrientation ||
                 lastOverlayPinned != SettingsStore.overlayPinned ||
                 anchorChanged ||
@@ -467,7 +473,7 @@ class SmartDriveService : Service(), LocationListener {
                 isTrafficMuted = false
             }
 
-            val baseSpeedBoost = if (!canValid && gpsValid) {
+            val baseSpeedBoost = if (!canValid && gpsFresh) {
                 latestGpsFilteredBoost
             } else {
                 SettingsStore.calculateTargetBoost(calibratedSpeed)
@@ -576,6 +582,7 @@ class SmartDriveService : Service(), LocationListener {
             val isNight = SettingsStore.resolveIsNight(this)
 
             lastOverlayScale = sc
+            lastOverlayAlpha = SettingsStore.overlayAlpha
             lastOverlayOrientation = SettingsStore.overlayOrientation
             lastOverlayAnchor = SettingsStore.overlaySnapAnchor
             lastOverlayPinned = SettingsStore.overlayPinned
@@ -590,7 +597,6 @@ class SmartDriveService : Service(), LocationListener {
                     val textColorInt = if (isNight) Color.WHITE else Color.parseColor("#0F172A")
                     val accentColorInt = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
 
-                    // Перехватываем горизонтальные свайпы поверх дочерних кнопок
                     val container = object : LinearLayout(this@SmartDriveService) {
                         private var swipeStartX = 0f
                         private var swipeStartY = 0f
@@ -850,11 +856,14 @@ class SmartDriveService : Service(), LocationListener {
             try {
                 if (serviceTypes != 0) {
                     startForeground(NOTIFICATION_ID, notification, serviceTypes)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
                 } else {
                     startForeground(NOTIFICATION_ID, notification)
                 }
-            } catch (_: Exception) {
-                startForeground(NOTIFICATION_ID, notification)
+            } catch (e: Exception) {
+                AppLog.w("SERVICE", "Fallback startForeground без типов: ${e.message}")
+                runCatching { startForeground(NOTIFICATION_ID, notification) }
             }
         } else {
             startForeground(NOTIFICATION_ID, notification)
