@@ -15,6 +15,7 @@ import com.smartvolume.pro.data.CarFinderHelper
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.network.HotspotController
+import com.smartvolume.pro.service.ProDriveFeaturesManager
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
@@ -93,8 +94,6 @@ class VoiceAudioArbiter(
         val wakeWord = normalizePhrase(SettingsStore.wakeWord).ifBlank { "марчик" }
         val wakeMatch = matchWakeWordPrefix(cleaned, wakeWord)
 
-        // Мгновенная реакция на промежуточный результат (isFinal == false):
-        // как только произнесено имя ассистента — моментально приглушаем музыку
         if (!isFinal) {
             if (wakeMatch.matched || now <= activeCommandWindowUntil) {
                 engageVoiceDucking()
@@ -109,11 +108,9 @@ class VoiceAudioArbiter(
             return
         }
 
-        // Обработка финальной склеенной фразы (isFinal == true)
         val commandText: String? = when {
             wakeMatch.matched -> {
                 if (wakeMatch.remainingCommand.isBlank()) {
-                    // Произнесено только имя — держим приглушение и ждём команду 5 сек
                     engageVoiceDucking()
                     activeCommandWindowUntil = now + 5_000L
                     SettingsStore.lastVoiceHeard = SettingsStore.wakeWord
@@ -146,8 +143,6 @@ class VoiceAudioArbiter(
             return
         }
 
-        // Сначала возвращаем исходную громкость, чтобы команды «громче»/«тише»
-        // применялись к реальному уровню звука, а не к приглушённому
         releaseVoiceDucking(restoreVolume = true)
 
         SettingsStore.lastVoiceHeard = "${SettingsStore.wakeWord} → $commandText"
@@ -156,14 +151,210 @@ class VoiceAudioArbiter(
             "Mic active — waiting for \"${SettingsStore.wakeWord}\""
         )
 
-        val handledOffline = executeOfflineCommand(commandText)
+        val handled = executeCommand(commandText)
         lastExecutedFingerprint = commandText
         lastExecutedAtMs = now
 
-        if (!handledOffline) {
-            AppLog.i("VOICE", "Неизвестная команда, передаю в онлайн-поиск: $commandText")
+        if (!handled && SettingsStore.isOnlineAssistantActive) {
+            AppLog.i("VOICE", "Передаю запрос в PRO онлайн-помощник: $commandText")
             onOnlineQuery(commandText)
         }
+    }
+
+    private fun executeCommand(cmd: String): Boolean {
+        // --- 1. Базовые команды (FREE) ---
+        when {
+            containsAny(
+                cmd,
+                "включи музыку", "воспроизведи музыку", "воспроизвести музыку",
+                "запусти музыку", "играй музыку", "включить музыку",
+                "продолжи", "продолжить", "play", "resume", "start music"
+            ) -> {
+                MediaControlManager.play(appCtx)
+                AppLog.i("VOICE", "Выполнено: Воспроизвести музыку")
+                return true
+            }
+
+            containsAny(
+                cmd,
+                "пауза", "поставь на паузу", "стоп", "останови", "остановить",
+                "выключи музыку", "выключить музыку", "pause", "stop"
+            ) || cmd == "сто" || cmd == "стол" || cmd == "стас" -> {
+                MediaControlManager.pause(appCtx)
+                AppLog.i("VOICE", "Выполнено: Пауза / Стоп")
+                return true
+            }
+
+            containsAny(
+                cmd,
+                "следующий", "дальше", "переключи трек", "следующая песня",
+                "next", "skip"
+            ) -> {
+                MediaControlManager.nextTrack(appCtx)
+                AppLog.i("VOICE", "Выполнено: Следующий трек")
+                return true
+            }
+
+            containsAny(
+                cmd,
+                "предыдущий", "назад", "верни трек", "предыдущая песня",
+                "previous", "prev", "back"
+            ) -> {
+                MediaControlManager.previousTrack(appCtx)
+                AppLog.i("VOICE", "Выполнено: Предыдущий трек")
+                return true
+            }
+
+            containsAny(
+                cmd,
+                "без звука", "выключи звук", "выключить звук", "убери звук",
+                "заглуши", "тишина", "mute"
+            ) -> {
+                if (!SettingsStore.isMuted) {
+                    VolumeController.toggleMute(appCtx)
+                }
+                AppLog.i("VOICE", "Выполнено: Без звука (Mute)")
+                return true
+            }
+
+            containsAny(
+                cmd,
+                "включи звук", "включить звук", "верни звук", "unmute"
+            ) -> {
+                if (SettingsStore.isMuted) {
+                    VolumeController.toggleMute(appCtx)
+                }
+                AppLog.i("VOICE", "Выполнено: Включить звук (Unmute)")
+                return true
+            }
+
+            containsAny(
+                cmd,
+                "громче", "прибавь", "добавь звук", "увеличь громкость",
+                "погромче", "volume up", "louder"
+            ) -> {
+                VolumeController.stepVolume(appCtx, 2, showUi = true)
+                AppLog.i("VOICE", "Выполнено: Громче (+2)")
+                return true
+            }
+
+            containsAny(
+                cmd,
+                "тише", "убавь", "уменьши громкость", "потише",
+                "сделай тише", "volume down", "quieter"
+            ) -> {
+                VolumeController.stepVolume(appCtx, -2, showUi = true)
+                AppLog.i("VOICE", "Выполнено: Тише (-2)")
+                return true
+            }
+
+            containsAny(
+                cmd,
+                "найти автомобиль", "найди автомобиль", "где машина",
+                "найти машину", "найди машину", "где автомобиль",
+                "парковка", "find car", "find my car"
+            ) -> {
+                CarFinderHelper.findMyCar(appCtx)
+                AppLog.i("VOICE", "Выполнено: Поиск автомобиля")
+                return true
+            }
+
+            containsAny(
+                cmd,
+                "точка доступа", "раздай интернет", "раздача интернета",
+                "включи вай фай", "включи wi fi", "раздай вай фай",
+                "hotspot", "tethering"
+            ) -> {
+                HotspotController.triggerHotspotToggle(appCtx)
+                AppLog.i("VOICE", "Выполнено: Точка доступа Wi-Fi")
+                return true
+            }
+        }
+
+        // --- 2. PRO-команды ---
+        if (cmd.contains("лимит") || cmd.startsWith("трасса ")) {
+            if (!SettingsStore.isProActive) {
+                AppLog.w("PRO", "Команда лимитатора доступна в PRO версии")
+                return true
+            }
+            if (cmd.contains("выключ") || cmd.contains("отключ") || cmd.contains("сброс")) {
+                SettingsStore.speedLimiterEnabled = false
+                SettingsStore.save(appCtx)
+                AppLog.i("LIMITER", "Голосовой лимитатор выключен")
+                return true
+            }
+            val parsedSpeed = Regex("\\d+").find(cmd)?.value?.toIntOrNull()
+            if (parsedSpeed != null && parsedSpeed in 20..180) {
+                SettingsStore.speedLimiterEnabled = true
+                SettingsStore.speedLimitKmh = parsedSpeed
+                SettingsStore.save(appCtx)
+                AppLog.i("LIMITER", "Установлен лимит скорости: $parsedSpeed км/ч (+20)")
+                return true
+            }
+        }
+
+        if (cmd.startsWith("поехали ") || cmd.contains("ближайшая заправка") || cmd.contains("навигатор ")) {
+            if (!SettingsStore.isProActive) {
+                AppLog.w("PRO", "Навигация по якорям доступна в PRO версии")
+                return true
+            }
+            val target = cmd.removePrefix("поехали").removePrefix("навигатор").trim()
+            if (ProDriveFeaturesManager.launchNavigationToAnchor(appCtx, target)) {
+                return true
+            }
+        }
+
+        if (cmd.startsWith("заметка ") || cmd.startsWith("запомни точку ")) {
+            if (!SettingsStore.isProActive) {
+                AppLog.w("PRO", "Гео-заметки водителя доступны в PRO версии")
+                return true
+            }
+            val content = cmd.removePrefix("заметка").removePrefix("запомни точку").trim()
+            ProDriveFeaturesManager.saveGeoNote(appCtx, content)
+            return true
+        }
+
+        if (cmd.contains("на радио") || cmd.contains("на музыку") || cmd.contains("карусель")) {
+            if (!SettingsStore.isPlayerCarouselActive) {
+                AppLog.w("PRO", "Карусель плееров доступна в PRO версии")
+                return true
+            }
+            val toRadio = when {
+                cmd.contains("на радио") -> true
+                cmd.contains("на музыку") -> false
+                else -> null
+            }
+            ProDriveFeaturesManager.switchPlayerCarousel(appCtx, toRadio)
+            return true
+        }
+
+        if (cmd.contains("включи запись") || cmd.contains("запиши разговор")) {
+            if (!SettingsStore.isInspectorRecorderActive) {
+                AppLog.w("PRO", "Скрытый диктофон доступен в PRO версии")
+                return true
+            }
+            ProDriveFeaturesManager.startInspectorRecording(appCtx)
+            return true
+        }
+        if (cmd.contains("останови запись") || cmd.contains("стоп запись")) {
+            ProDriveFeaturesManager.stopInspectorRecording()
+            return true
+        }
+
+        if (cmd.contains("запиши инцидент") || cmd.contains("черный ящик")) {
+            if (!SettingsStore.isBlackBoxActive) {
+                AppLog.w("PRO", "Чёрный ящик доступен в PRO версии")
+                return true
+            }
+            ProDriveFeaturesManager.exportBlackBoxIncident(
+                appCtx,
+                reason = "Голосовая команда водителя",
+                shareImmediately = false
+            )
+            return true
+        }
+
+        return false
     }
 
     private fun engageVoiceDucking() {
@@ -282,124 +473,13 @@ class VoiceAudioArbiter(
         }
     }
 
-    private fun executeOfflineCommand(cmd: String): Boolean {
-        return when {
-            containsAny(
-                cmd,
-                "включи музыку", "воспроизведи музыку", "воспроизвести музыку",
-                "запусти музыку", "играй музыку", "включить музыку",
-                "продолжи", "продолжить", "play", "resume", "start music"
-            ) -> {
-                MediaControlManager.play(appCtx)
-                AppLog.i("VOICE", "Выполнено: Воспроизвести музыку")
-                true
-            }
-
-            containsAny(
-                cmd,
-                "пауза", "поставь на паузу", "стоп", "останови", "остановить",
-                "выключи музыку", "выключить музыку", "pause", "stop"
-            ) || cmd == "сто" || cmd == "стол" || cmd == "стас" -> {
-                MediaControlManager.pause(appCtx)
-                AppLog.i("VOICE", "Выполнено: Пауза / Стоп")
-                true
-            }
-
-            containsAny(
-                cmd,
-                "следующий", "дальше", "переключи трек", "следующая песня",
-                "next", "skip"
-            ) -> {
-                MediaControlManager.nextTrack(appCtx)
-                AppLog.i("VOICE", "Выполнено: Следующий трек")
-                true
-            }
-
-            containsAny(
-                cmd,
-                "предыдущий", "назад", "верни трек", "предыдущая песня",
-                "previous", "prev", "back"
-            ) -> {
-                MediaControlManager.previousTrack(appCtx)
-                AppLog.i("VOICE", "Выполнено: Предыдущий трек")
-                true
-            }
-
-            containsAny(
-                cmd,
-                "без звука", "выключи звук", "выключить звук", "убери звук",
-                "заглуши", "тишина", "mute"
-            ) -> {
-                if (!SettingsStore.isMuted) {
-                    VolumeController.toggleMute(appCtx)
-                }
-                AppLog.i("VOICE", "Выполнено: Без звука (Mute)")
-                true
-            }
-
-            containsAny(
-                cmd,
-                "включи звук", "включить звук", "верни звук", "unmute"
-            ) -> {
-                if (SettingsStore.isMuted) {
-                    VolumeController.toggleMute(appCtx)
-                }
-                AppLog.i("VOICE", "Выполнено: Включить звук (Unmute)")
-                true
-            }
-
-            containsAny(
-                cmd,
-                "громче", "прибавь", "добавь звук", "увеличь громкость",
-                "погромче", "volume up", "louder"
-            ) -> {
-                VolumeController.stepVolume(appCtx, 2, showUi = true)
-                AppLog.i("VOICE", "Выполнено: Громче (+2)")
-                true
-            }
-
-            containsAny(
-                cmd,
-                "тише", "убавь", "уменьши громкость", "потише",
-                "сделай тише", "volume down", "quieter"
-            ) -> {
-                VolumeController.stepVolume(appCtx, -2, showUi = true)
-                AppLog.i("VOICE", "Выполнено: Тише (-2)")
-                true
-            }
-
-            containsAny(
-                cmd,
-                "найти автомобиль", "найди автомобиль", "где машина",
-                "найти машину", "найди машину", "где автомобиль",
-                "парковка", "find car", "find my car"
-            ) -> {
-                CarFinderHelper.findMyCar(appCtx)
-                AppLog.i("VOICE", "Выполнено: Поиск автомобиля")
-                true
-            }
-
-            containsAny(
-                cmd,
-                "точка доступа", "раздай интернет", "раздача интернета",
-                "включи вай фай", "включи wi fi", "раздай вай фай",
-                "hotspot", "tethering"
-            ) -> {
-                HotspotController.triggerHotspotToggle(appCtx)
-                AppLog.i("VOICE", "Выполнено: Точка доступа Wi-Fi")
-                true
-            }
-
-            else -> false
-        }
-    }
-
     private fun looksLikeKnownCommand(cmd: String): Boolean {
         if (cmd.isBlank()) return false
         return containsAny(
             cmd,
             "музык", "пауз", "стоп", "останов", "следующ", "предыдущ",
             "громч", "тиш", "звук", "автомобил", "машин", "точк", "интернет",
+            "лимит", "трасс", "поехал", "заправк", "заметк", "радио", "запис", "инцидент",
             "play", "pause", "stop", "next", "previous", "volume", "mute", "hotspot"
         ) || cmd == "сто" || cmd == "стол" || cmd == "стас"
     }
