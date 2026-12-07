@@ -94,6 +94,37 @@ class VoiceAudioArbiter(
         val wakeWord = normalizePhrase(SettingsStore.wakeWord).ifBlank { "марчик" }
         val wakeMatch = matchWakeWordPrefix(cleaned, wakeWord)
 
+        // Режим скрытого диктофона: не приглушаем звук и реагируем ТОЛЬКО на "<Имя ассистента> + остановить запись"
+        if (SettingsStore.isInspectorRecordingNow) {
+            if (!isFinal) return
+
+            if (wakeMatch.matched && wakeMatch.remainingCommand.isBlank()) {
+                activeCommandWindowUntil = now + 5_000L
+                return
+            }
+
+            val phraseToCheck = when {
+                wakeMatch.matched -> cleaned
+                now <= activeCommandWindowUntil -> "$wakeWord $cleaned"
+                else -> ""
+            }
+
+            if (phraseToCheck.isNotBlank() && ProDriveFeaturesManager.isStopRecordingCommand(phraseToCheck, SettingsStore.wakeWord)) {
+                activeCommandWindowUntil = 0L
+                ProDriveFeaturesManager.stopInspectorRecording()
+                SettingsStore.lastVoiceHeard = "${SettingsStore.wakeWord} → остановить запись"
+                SettingsStore.voiceEngineStatus = AppStrings.tr(
+                    "Микрофон активен — жду «${SettingsStore.wakeWord}»",
+                    "Mic active — waiting for \"${SettingsStore.wakeWord}\""
+                )
+                ProDriveFeaturesManager.speakText(
+                    appCtx,
+                    AppStrings.tr("Запись остановлена и сохранена.", "Recording stopped and saved.")
+                )
+            }
+            return
+        }
+
         if (!isFinal) {
             if (wakeMatch.matched || now <= activeCommandWindowUntil) {
                 engageVoiceDucking()
@@ -164,7 +195,7 @@ class VoiceAudioArbiter(
     private fun executeCommand(cmd: String): Boolean {
         // --- 1. Базовые команды (FREE) ---
         when {
-             containsAny(
+            containsAny(
                 cmd,
                 "включи музыку", "воспроизведи музыку", "воспроизвести музыку",
                 "запусти музыку", "играй музыку", "включить музыку",
@@ -337,7 +368,7 @@ class VoiceAudioArbiter(
             ProDriveFeaturesManager.startInspectorRecording(appCtx)
             return true
         }
-        if (cmd.contains("останови запись") || cmd.contains("стоп запись")) {
+        if (cmd.contains("останови запись") || cmd.contains("остановить запись") || cmd.contains("стоп запись")) {
             ProDriveFeaturesManager.stopInspectorRecording()
             return true
         }
@@ -474,7 +505,7 @@ class VoiceAudioArbiter(
         }
     }
 
-        private fun looksLikeKnownCommand(cmd: String): Boolean {
+    private fun looksLikeKnownCommand(cmd: String): Boolean {
         if (cmd.isBlank()) return false
         return containsAny(
             cmd,
@@ -484,7 +515,6 @@ class VoiceAudioArbiter(
             "play", "pause", "stop", "next", "previous", "volume", "mute", "hotspot"
         ) || cmd == "сто" || cmd == "стол" || cmd == "стас"
     }
-
 
     private data class WakeMatch(
         val matched: Boolean,
