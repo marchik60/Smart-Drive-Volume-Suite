@@ -2,6 +2,7 @@ package com.smartvolume.pro.service
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,11 @@ import android.location.Location
 import android.location.LocationManager
 import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.ToneGenerator
 import android.media.audiofx.BassBoost
@@ -19,8 +25,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.speech.tts.TextToSpeech
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.smartvolume.pro.audio.MediaControlManager
@@ -34,6 +42,8 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -90,8 +100,27 @@ object ProDriveFeaturesManager {
     private var lastTelemetrySpeed = 0f
     private var lastAutoIncidentMs = 0L
 
+    // --- Диктофон инспектора (PCM -> AAC MediaMuxer + fallback MediaRecorder) ---
+    private val recorderLock = Any()
     private var mediaRecorder: MediaRecorder? = null
+    private var aacCodec: MediaCodec? = null
+    private var aacMuxer: MediaMuxer? = null
+    private var aacTrackIndex: Int = -1
+    private var aacMuxerStarted: Boolean = false
+    private var aacSamplesWritten: Long = 0L
+
+    @Volatile
+    private var isPcmStreamRecording: Boolean = false
     private var currentRecordingFile: File? = null
+
+    // --- Плеер для прослушивания записей в настройках ---
+    private var recordMediaPlayer: MediaPlayer? = null
+
+    data class InspectorRecordItem(
+        val file: File,
+        val displayDateTime: String,
+        val sizeKb: Long
+    )
 
     private val radarPackages = setOf(
         "com.ivolk.StrelkaGPS",
@@ -112,11 +141,12 @@ object ProDriveFeaturesManager {
     }
 
     // =========================================================================
-    // СБРОС PRO-ЭФФЕКТОВ ПРИ ПЕРЕКЛЮЧЕНИИ НА FREE (ВЫЗЫВАЕТСЯ ИЗ ProLicenseManager)
+    // СБРОС PRO-ЭФФЕКТОВ ПРИ ПЕРЕКЛЮЧЕНИИ НА FREE
     // =========================================================================
     fun onDowngradedToFree() {
         releaseAudioEffects()
         stopInspectorRecording()
+        stopInspectorPlayback()
         valetAnchorLat = null
         valetAnchorLon = null
         SettingsStore.isWeatherIceAlertActive = false
@@ -149,7 +179,6 @@ object ProDriveFeaturesManager {
             }
 
             for (pkg in prioritized) {
-                AppLog.i("TTS", "Пробую резервный движок синтеза речи: $pkg")
                 if (tryInitTtsWithEngine(context, enginePackage = pkg)) return
             }
 
@@ -174,8 +203,7 @@ object ProDriveFeaturesManager {
                         val targetLocale = if (isRussianPreferred()) Locale("ru", "RU") else Locale.US
                         val res = engine.setLanguage(targetLocale)
                         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                            val fallbackRes = engine.setLanguage(Locale.getDefault())
-                            AppLog.w("TTS", "Основной язык TTS недоступен ($res), резервный статус: $fallbackRes")
+                            engine.setLanguage(Locale.getDefault())
                         }
                         engine.setSpeechRate(1.03f)
                         engine.setPitch(1.0f)
@@ -185,7 +213,6 @@ object ProDriveFeaturesManager {
                     AppLog.i("TTS", "Голосовой синтезатор готов (${enginePackage ?: "default"})")
                 } else {
                     ttsReady = false
-                    AppLog.w("TTS", "Инициализация TTS (${enginePackage ?: "default"}) вернула status=$status")
                 }
                 latch.countDown()
             }
@@ -213,6 +240,9 @@ object ProDriveFeaturesManager {
     }
 
     fun speakText(context: Context, text: String) {
+        // Во время скрытой записи не озвучиваем ничего в эфир, чтобы не демаскировать запись
+        if (SettingsStore.isInspectorRecordingNow) return
+
         val clean = sanitizeForSpeech(text)
         if (clean.isEmpty()) return
 
@@ -245,7 +275,6 @@ object ProDriveFeaturesManager {
                     }
                     val code = engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, "sds_utterance_${System.currentTimeMillis()}")
                     if (code != TextToSpeech.SUCCESS) {
-                        AppLog.w("TTS", "engine.speak вернул код $code, пробую через STREAM_MUSIC")
                         val fallbackParams = Bundle().apply {
                             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
                             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
@@ -278,6 +307,7 @@ object ProDriveFeaturesManager {
     // УНИВЕРСАЛЬНЫЙ ОБРАБОТЧИК ЛЮБЫХ ВОПРОСОВ
     // =========================================================================
     fun handleOnlineVoiceQuery(context: Context, rawQuery: String) {
+        if (SettingsStore.isInspectorRecordingNow) return
         val query = rawQuery.trim()
         if (query.isEmpty()) return
         val appCtx = context.applicationContext
@@ -304,28 +334,22 @@ object ProDriveFeaturesManager {
             .replace('ё', 'е')
             .trim()
 
-        // 1. Мгновенные разговорные фразы и справка по функциям
         matchSmallTalkOrHelp(lower)?.let { return it }
 
-        // 2. Время и дата (офлайн)
         if (isTimeOrDateQuery(lower)) {
             return buildTimeDateReply(lower)
         }
 
-        // 3. Голосовой калькулятор (офлайн: цифры и слова)
         tryEvaluateMathQuery(lower)?.let { return it }
 
-        // 4. Актуальный курс валют (ЦБ РФ / ER-API)
         if (isCurrencyQuery(lower)) {
             return buildCurrencyReply(lower)
         }
 
-        // 5. Погода (текущая и на завтра, по городу / GPS / IP)
         if (isWeatherQuery(lower)) {
             return buildWeatherReply(context, query, lower)
         }
 
-        // 6. Любые произвольные вопросы: ИИ-помощник + резервный поиск по Wikipedia
         fetchAiAssistantReply(query)?.let { return it }
         fetchWikipediaSummaryReply(query)?.let { return it }
 
@@ -392,9 +416,6 @@ object ProDriveFeaturesManager {
         }
     }
 
-    // =========================================================================
-    // ГОЛОСОВОЙ КАЛЬКУЛЯТОР (ПОДДЕРЖКА ЦИФР И ПРОПИСНЫХ ЧИСЕЛ)
-    // =========================================================================
     private fun tryEvaluateMathQuery(lower: String): String? {
         val normalized = replaceRussianNumberWords(lower)
             .replace(",", ".")
@@ -437,11 +458,7 @@ object ProDriveFeaturesManager {
         }
 
         val formatted = formatNumberClean(result)
-        return if (isRussianPreferred()) {
-            "Получается $formatted."
-        } else {
-            "The answer is $formatted."
-        }
+        return if (isRussianPreferred()) "Получается $formatted." else "The answer is $formatted."
     }
 
     private fun formatNumberClean(v: Double): String {
@@ -489,9 +506,6 @@ object ProDriveFeaturesManager {
         return out.joinToString(" ")
     }
 
-    // =========================================================================
-    // АКТУАЛЬНЫЙ КУРС ВАЛЮТ (ЦБ РФ + РЕЗЕРВНЫЙ ИСТОЧНИК)
-    // =========================================================================
     private fun isCurrencyQuery(lower: String): Boolean {
         return lower.contains("курс доллар") ||
             lower.contains("курс евро") ||
@@ -524,9 +538,7 @@ object ProDriveFeaturesManager {
                     String.format(Locale.US, "Official CBR rates: 1 USD is %.2f RUB, 1 EUR is %.2f RUB.", usd, eur)
                 }
             }
-        } catch (t: Throwable) {
-            AppLog.w("NET", "Ошибка получения курса ЦБ РФ: ${t.message}")
-        }
+        } catch (_: Throwable) { }
 
         try {
             val raw = httpGetString("https://open.er-api.com/v6/latest/USD")
@@ -564,9 +576,6 @@ object ProDriveFeaturesManager {
         return if (kop > 0) "$rub $rubWord $kop копеек" else "$rub $rubWord"
     }
 
-    // =========================================================================
-    // ПОГОДА (ТЕКУЩАЯ И ПРОГНОЗ НА ЗАВТРА)
-    // =========================================================================
     private fun isWeatherQuery(lower: String): Boolean {
         val keywords = listOf(
             "погод", "температур", "градус", "дожд", "снег", "гололед",
@@ -653,8 +662,7 @@ object ProDriveFeaturesManager {
                 lon = first.getDouble("longitude"),
                 placeLabel = first.optString("name", cityName)
             )
-        } catch (t: Throwable) {
-            AppLog.w("WEATHER", "Геокодирование города '$cityName' не удалось: ${t.message}")
+        } catch (_: Throwable) {
             null
         }
     }
@@ -671,7 +679,6 @@ object ProDriveFeaturesManager {
                     if (!lat.isNaN() && !lon.isNaN()) {
                         SettingsStore.lastLatitude = lat
                         SettingsStore.lastLongitude = lon
-                        AppLog.i("WEATHER", "Координаты определены по IP: $city ($lat, $lon)")
                         return ResolvedGeo(lat, lon, city)
                     }
                 }
@@ -689,7 +696,6 @@ object ProDriveFeaturesManager {
                     if (!lat.isNaN() && !lon.isNaN()) {
                         SettingsStore.lastLatitude = lat
                         SettingsStore.lastLongitude = lon
-                        AppLog.i("WEATHER", "Координаты определены по IP (резерв): $city ($lat, $lon)")
                         return ResolvedGeo(lat, lon, city)
                     }
                 }
@@ -703,7 +709,6 @@ object ProDriveFeaturesManager {
         val explicitCity = extractCityFromWeatherQuery(query)
         val geo = resolveLocationForWeather(context, explicitCity)
         if (geo == null) {
-            AppLog.w("WEATHER", "Не удалось определить координаты ни по GPS, ни по IP")
             return if (isRussianPreferred()) {
                 "Не удалось определить ваше местоположение. Проверьте включённый GPS или интернет."
             } else {
@@ -715,7 +720,6 @@ object ProDriveFeaturesManager {
         fetchOpenMeteoWeather(geo, isTomorrow)?.let { return it }
         fetchWttrWeather(geo)?.let { return it }
 
-        AppLog.e("WEATHER", "Оба погодных сервиса (Open-Meteo и wttr.in) не ответили")
         return if (isRussianPreferred()) {
             "Сервис погоды временно недоступен. Проверьте подключение к интернету."
         } else {
@@ -776,8 +780,7 @@ object ProDriveFeaturesManager {
             } else {
                 "$placePrefix$desc, $temp degrees Celsius, feels like $feelsLike, wind $windMs meters per second."
             }
-        } catch (t: Throwable) {
-            AppLog.w("WEATHER", "Ошибка Open-Meteo: ${t.message}")
+        } catch (_: Throwable) {
             null
         }
     }
@@ -788,8 +791,7 @@ object ProDriveFeaturesManager {
             val url = String.format(Locale.US, "https://wttr.in/%.4f,%.4f?format=j1&lang=%s", geo.lat, geo.lon, lang)
             val raw = httpGetString(url) ?: return null
             val root = JSONObject(raw)
-            val currentArr = root.getJSONArray("current_condition")
-            val cur = currentArr.getJSONObject(0)
+            val cur = root.getJSONArray("current_condition").getJSONObject(0)
             val temp = cur.getString("temp_C").toIntOrNull() ?: return null
             val feels = cur.optString("FeelsLikeC", temp.toString()).toIntOrNull() ?: temp
             val windKmh = cur.optString("windspeedKmph", "0").toDoubleOrNull() ?: 0.0
@@ -810,8 +812,7 @@ object ProDriveFeaturesManager {
             } else {
                 "Currently $desc, $temp degrees Celsius, feels like $feels, wind $windMs meters per second."
             }
-        } catch (t: Throwable) {
-            AppLog.w("WEATHER", "Ошибка резервного wttr.in: ${t.message}")
+        } catch (_: Throwable) {
             null
         }
     }
@@ -865,9 +866,6 @@ object ProDriveFeaturesManager {
         }
     }
 
-    // =========================================================================
-    // УНИВЕРСАЛЬНЫЙ ИИ-ПОМОЩНИК + ПОИСК ПО WIKIPEDIA
-    // =========================================================================
     private fun fetchAiAssistantReply(query: String): String? {
         return try {
             val sysPrompt = if (isRussianPreferred()) {
@@ -908,8 +906,7 @@ object ProDriveFeaturesManager {
                 }
             }
             null
-        } catch (t: Throwable) {
-            AppLog.w("AI", "ИИ-шлюз не ответил, переключаюсь на поиск Wikipedia: ${t.message}")
+        } catch (_: Throwable) {
             null
         }
     }
@@ -951,9 +948,7 @@ object ProDriveFeaturesManager {
                     .take(280)
                 return sanitizeForSpeech(shortAnswer)
             }
-        } catch (t: Throwable) {
-            AppLog.w("WIKI", "Ошибка поиска в Wikipedia: ${t.message}")
-        }
+        } catch (_: Throwable) { }
         return null
     }
 
@@ -969,15 +964,12 @@ object ProDriveFeaturesManager {
                 setRequestProperty("User-Agent", "SmartDriveSuite/2.0 (Android)")
                 setRequestProperty("Accept", "application/json, text/plain")
             }
-            val code = conn.responseCode
-            if (code in 200..299) {
+            if (conn.responseCode in 200..299) {
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             } else {
-                AppLog.w("NET", "HTTP $code для $urlString")
                 null
             }
-        } catch (t: Throwable) {
-            AppLog.w("NET", "Сетевая ошибка ($urlString): ${t.message}")
+        } catch (_: Throwable) {
             null
         } finally {
             runCatching { conn?.disconnect() }
@@ -1001,15 +993,12 @@ object ProDriveFeaturesManager {
             conn.outputStream.use { os ->
                 os.write(jsonBody.toByteArray(Charsets.UTF_8))
             }
-            val code = conn.responseCode
-            if (code in 200..299) {
+            if (conn.responseCode in 200..299) {
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             } else {
-                AppLog.w("NET", "POST HTTP $code для $urlString")
                 null
             }
-        } catch (t: Throwable) {
-            AppLog.w("NET", "POST сетевая ошибка ($urlString): ${t.message}")
+        } catch (_: Throwable) {
             null
         } finally {
             runCatching { conn?.disconnect() }
@@ -1067,6 +1056,7 @@ object ProDriveFeaturesManager {
     // ПРИГЛУШЕНИЕ МУЗЫКИ ПОД АНТИРАДАРЫ
     // =========================================================================
     fun onRadarNotificationDetected(context: Context, packageName: String) {
+        if (SettingsStore.isInspectorRecordingNow) return
         if (!SettingsStore.isProActive || !SettingsStore.radarDuckingEnabled) return
         val pkgLower = packageName.lowercase(Locale.US)
         val isRadarApp = radarPackages.any { it.equals(packageName, ignoreCase = true) } ||
@@ -1096,9 +1086,7 @@ object ProDriveFeaturesManager {
     // =========================================================================
     fun updateDynamicBass(speedKmh: Float) {
         if (!SettingsStore.isProActive || !SettingsStore.dynamicBassEnabled) {
-            if (lastBassStrength > 0) {
-                releaseAudioEffects()
-            }
+            if (lastBassStrength > 0) releaseAudioEffects()
             return
         }
 
@@ -1308,55 +1296,380 @@ object ProDriveFeaturesManager {
     }
 
     // =========================================================================
-    // СКРЫТЫЙ ДИКТОФОН «РАЗГОВОР С ИНСПЕКТОРОМ»
+    // СКРЫТЫЙ ДИКТОФОН «РАЗГОВОР С ИНСПЕКТОРОМ» (БЕЗ КОНФЛИКТА С VOSK)
     // =========================================================================
-    fun startInspectorRecording(context: Context) {
-        if (SettingsStore.isInspectorRecordingNow) return
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            AppLog.w("REC", "Нет разрешения на микрофон для диктофона")
-            return
-        }
-        try {
-            val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir
-            val recDir = File(baseDir, "InspectorRecords").apply { mkdirs() }
+    fun getInspectorRecordsDir(context: Context): File {
+        val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir
+        return File(baseDir, "InspectorRecords").apply { mkdirs() }
+    }
+
+    /**
+     * Проверяет, является ли распознанная фраза командой остановки диктофона
+     * с обязательным упоминанием имени ассистента.
+     */
+    fun isStopRecordingCommand(recognizedText: String, wakeWord: String): Boolean {
+        val clean = recognizedText.lowercase(Locale.getDefault())
+            .replace('ё', 'е')
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (clean.isEmpty()) return false
+
+        val wake = wakeWord.lowercase(Locale.getDefault())
+            .replace('ё', 'е')
+            .trim()
+            .ifBlank { "марчик" }
+
+        // Обязательно должно прозвучать имя ассистента
+        val hasWakeWord = clean.contains(wake) ||
+            (wake == "марчик" && (clean.contains("мальчик") || clean.contains("марш") || clean.contains("марк")))
+        if (!hasWakeWord) return false
+
+        val stopPhrases = listOf(
+            "остановить запись",
+            "останови запись",
+            "остановите запись",
+            "стоп запись",
+            "запись стоп",
+            "прекратить запись",
+            "прекрати запись",
+            "закончить запись",
+            "закончи запись",
+            "завершить запись",
+            "заверши запись",
+            "выключи диктофон",
+            "выключить диктофон",
+            "останови диктофон",
+            "stop recording"
+        )
+        return stopPhrases.any { clean.contains(it) }
+    }
+
+    fun startInspectorRecording(context: Context, preferPcmTap: Boolean = true) {
+        synchronized(recorderLock) {
+            if (SettingsStore.isInspectorRecordingNow) return
+            val appCtx = context.applicationContext
+            appContext = appCtx
+
+            if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                AppLog.w("REC", "Нет разрешения на микрофон для диктофона")
+                return
+            }
+
+            stopInspectorPlayback()
+
+            val recDir = getInspectorRecordsDir(appCtx)
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val outFile = File(recDir, "record_$stamp.m4a")
 
-            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                MediaRecorder(context)
-            } else {
-                @Suppress("DEPRECATION")
-                MediaRecorder()
+            // 1. Основной режим: кодирование PCM-потока из OfflineVoiceEngine (16 кГц моно -> AAC .m4a).
+            // Не захватывает второй микрофон, поэтому распознавание речи продолжает работать без сбоев!
+            if (preferPcmTap && startPcmAacEncoderLocked(outFile)) {
+                currentRecordingFile = outFile
+                isPcmStreamRecording = true
+                SettingsStore.isInspectorRecordingNow = true
+                AppLog.i("REC", "Скрытая запись начата (режим повышенной чувствительности + голосовой стоп): ${outFile.name}")
+                return
             }
-            recorder.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioEncodingBitRate(96_000)
-                setAudioSamplingRate(44_100)
-                setOutputFile(outFile.absolutePath)
-                prepare()
-                start()
+
+            // 2. Резервный режим (если голосовой движок сейчас не запущен): MediaRecorder
+            try {
+                val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    MediaRecorder(appCtx)
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaRecorder()
+                }
+                val audioSrc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    MediaRecorder.AudioSource.UNPROCESSED
+                } else {
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION
+                }
+                recorder.apply {
+                    setAudioSource(audioSrc)
+                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioEncodingBitRate(96_000)
+                    setAudioSamplingRate(44_100)
+                    setOutputFile(outFile.absolutePath)
+                    prepare()
+                    start()
+                }
+                mediaRecorder = recorder
+                currentRecordingFile = outFile
+                isPcmStreamRecording = false
+                SettingsStore.isInspectorRecordingNow = true
+                AppLog.i("REC", "Скрытая запись диктофона начата: ${outFile.name}")
+            } catch (t: Throwable) {
+                SettingsStore.isInspectorRecordingNow = false
+                AppLog.e("REC", "Ошибка запуска диктофона: ${t.message}")
             }
-            mediaRecorder = recorder
-            currentRecordingFile = outFile
-            SettingsStore.isInspectorRecordingNow = true
-            AppLog.i("REC", "Скрытая запись диктофона начата: ${outFile.name}")
+        }
+    }
+
+    private fun startPcmAacEncoderLocked(outFile: File): Boolean {
+        return try {
+            val sampleRate = 16_000
+            val channelCount = 1
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channelCount).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, 64_000)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384)
+            }
+            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+
+            val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            aacCodec = codec
+            aacMuxer = muxer
+            aacTrackIndex = -1
+            aacMuxerStarted = false
+            aacSamplesWritten = 0L
+            true
         } catch (t: Throwable) {
-            SettingsStore.isInspectorRecordingNow = false
-            AppLog.e("REC", "Ошибка запуска диктофона: ${t.message}")
+            AppLog.w("REC", "AAC-энкодер недоступен (${t.message}), переключаюсь на MediaRecorder")
+            releaseAacEncoderLocked(deleteEmptyFile = true)
+            false
+        }
+    }
+
+    /**
+     * Вызывается из цикла чтения AudioRecord в OfflineVoiceEngine.
+     * Записывает усиленный PCM-сигнал в .m4a параллельно с распознаванием речи.
+     */
+    fun feedInspectorPcmChunk(samples: ShortArray, count: Int) {
+        if (!isPcmStreamRecording || count <= 0) return
+        synchronized(recorderLock) {
+            if (!isPcmStreamRecording) return
+            val codec = aacCodec ?: return
+            try {
+                val byteCount = count * 2
+                val inputIndex = codec.dequeueInputBuffer(10_000L)
+                if (inputIndex >= 0) {
+                    val inputBuf = codec.getInputBuffer(inputIndex)
+                    if (inputBuf != null) {
+                        inputBuf.clear()
+                        val orderBuf = inputBuf.order(ByteOrder.LITTLE_ENDIAN)
+                        val maxSamples = minOf(count, orderBuf.remaining() / 2)
+                        for (i in 0 until maxSamples) {
+                            orderBuf.putShort(samples[i])
+                        }
+                        val ptsUs = (aacSamplesWritten * 1_000_000L) / 16_000L
+                        aacSamplesWritten += maxSamples
+                        codec.queueInputBuffer(inputIndex, 0, maxSamples * 2, ptsUs, 0)
+                    }
+                }
+                drainAacEncoderLocked(endOfStream = false)
+            } catch (t: Throwable) {
+                AppLog.w("REC", "Ошибка записи аудио-фрейма: ${t.message}")
+            }
+        }
+    }
+
+    private fun drainAacEncoderLocked(endOfStream: Boolean) {
+        val codec = aacCodec ?: return
+        val muxer = aacMuxer ?: return
+        val bufferInfo = MediaCodec.BufferInfo()
+
+        while (true) {
+            val outIndex = codec.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 0L)
+            when {
+                outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                    if (!endOfStream) break
+                }
+                outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    if (!aacMuxerStarted) {
+                        aacTrackIndex = muxer.addTrack(codec.outputFormat)
+                        muxer.start()
+                        aacMuxerStarted = true
+                    }
+                }
+                outIndex >= 0 -> {
+                    val encodedData: ByteBuffer? = codec.getOutputBuffer(outIndex)
+                    if (encodedData != null && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && bufferInfo.size > 0 && aacMuxerStarted) {
+                        encodedData.position(bufferInfo.offset)
+                        encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                        muxer.writeSampleData(aacTrackIndex, encodedData, bufferInfo)
+                    }
+                    codec.releaseOutputBuffer(outIndex, false)
+                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private fun releaseAacEncoderLocked(deleteEmptyFile: Boolean) {
+        try {
+            val codec = aacCodec
+            if (codec != null) {
+                val inIdx = runCatching { codec.dequeueInputBuffer(10_000L) }.getOrDefault(-1)
+                if (inIdx >= 0) {
+                    val ptsUs = (aacSamplesWritten * 1_000_000L) / 16_000L
+                    runCatching { codec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM) }
+                }
+                runCatching { drainAacEncoderLocked(endOfStream = true) }
+                runCatching { codec.stop() }
+                runCatching { codec.release() }
+            }
+        } catch (_: Throwable) { }
+
+        try {
+            if (aacMuxerStarted) {
+                runCatching { aacMuxer?.stop() }
+            }
+            runCatching { aacMuxer?.release() }
+        } catch (_: Throwable) { }
+
+        aacCodec = null
+        aacMuxer = null
+        aacTrackIndex = -1
+        aacMuxerStarted = false
+        isPcmStreamRecording = false
+
+        val f = currentRecordingFile
+        if (deleteEmptyFile && f != null && f.exists() && f.length() < 1024L) {
+            runCatching { f.delete() }
         }
     }
 
     fun stopInspectorRecording() {
-        if (!SettingsStore.isInspectorRecordingNow && mediaRecorder == null) return
+        synchronized(recorderLock) {
+            if (!SettingsStore.isInspectorRecordingNow && mediaRecorder == null && aacCodec == null) return
+
+            if (isPcmStreamRecording || aacCodec != null) {
+                releaseAacEncoderLocked(deleteEmptyFile = true)
+            }
+
+            if (mediaRecorder != null) {
+                runCatching { mediaRecorder?.stop() }
+                runCatching { mediaRecorder?.release() }
+                mediaRecorder = null
+            }
+
+            SettingsStore.isInspectorRecordingNow = false
+            SettingsStore.inspectorRecordsVersion++
+            AppLog.i("REC", "Запись диктофона остановлена и сохранена: ${currentRecordingFile?.name ?: "OK"}")
+        }
+    }
+
+    // =========================================================================
+    // СПИСОК ПОСЛЕДНИХ ЗАПИСЕЙ, ПЛЕЕР, УДАЛЕНИЕ И ОТКРЫТИЕ ПАПКИ В НАСТРОЙКАХ
+    // =========================================================================
+    fun getLastInspectorRecordings(context: Context, limit: Int = 3): List<InspectorRecordItem> {
+        val dir = getInspectorRecordsDir(context)
+        val displayFmt = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault())
+        val parseFmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+
+        val files = dir.listFiles { f ->
+            f.isFile && (f.extension.equals("m4a", ignoreCase = true) || f.extension.equals("mp4", ignoreCase = true) || f.extension.equals("wav", ignoreCase = true)) && f.length() > 512L
+        }?.sortedByDescending { it.lastModified() }?.take(limit).orEmpty()
+
+        return files.map { file ->
+            val rawStamp = file.nameWithoutExtension.removePrefix("record_")
+            val parsedDate = runCatching { parseFmt.parse(rawStamp) }.getOrNull() ?: Date(file.lastModified())
+            InspectorRecordItem(
+                file = file,
+                displayDateTime = displayFmt.format(parsedDate),
+                sizeKb = (file.length() / 1024L).coerceAtLeast(1L)
+            )
+        }
+    }
+
+    fun togglePlayInspectorRecording(context: Context, file: File) {
+        val path = file.absolutePath
+        if (SettingsStore.playingInspectorRecordPath == path) {
+            stopInspectorPlayback()
+            return
+        }
+
+        stopInspectorPlayback()
+        if (!file.exists()) {
+            SettingsStore.inspectorRecordsVersion++
+            return
+        }
+
         try {
-            mediaRecorder?.stop()
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                setDataSource(path)
+                setOnCompletionListener {
+                    stopInspectorPlayback()
+                }
+                setOnErrorListener { _, _, _ ->
+                    stopInspectorPlayback()
+                    true
+                }
+                prepare()
+                start()
+            }
+            recordMediaPlayer = mp
+            SettingsStore.playingInspectorRecordPath = path
+            AppLog.i("REC", "Воспроизведение записи: ${file.name}")
+        } catch (t: Throwable) {
+            stopInspectorPlayback()
+            AppLog.e("REC", "Ошибка воспроизведения записи: ${t.message}")
+        }
+    }
+
+    fun stopInspectorPlayback() {
+        runCatching {
+            if (recordMediaPlayer?.isPlaying == true) {
+                recordMediaPlayer?.stop()
+            }
+            recordMediaPlayer?.release()
+        }
+        recordMediaPlayer = null
+        SettingsStore.playingInspectorRecordPath = null
+    }
+
+    fun deleteInspectorRecording(context: Context, file: File) {
+        if (SettingsStore.playingInspectorRecordPath == file.absolutePath) {
+            stopInspectorPlayback()
+        }
+        if (file.exists() && file.delete()) {
+            AppLog.i("REC", "Запись удалена: ${file.name}")
+        }
+        SettingsStore.inspectorRecordsVersion++
+    }
+
+    fun openInspectorRecordsFolder(context: Context) {
+        val dir = getInspectorRecordsDir(context)
+        try {
+            // Попытка 1: открыть папку через DocumentsUI (ExternalStorageProvider)
+            val docId = "primary:Android/data/${context.packageName}/files/Music/InspectorRecords"
+            val docUri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", docId)
+            val docIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(docIntent)
+            return
         } catch (_: Throwable) { }
-        runCatching { mediaRecorder?.release() }
-        mediaRecorder = null
-        SettingsStore.isInspectorRecordingNow = false
-        AppLog.i("REC", "Запись диктофона остановлена и сохранена: ${currentRecordingFile?.name ?: "OK"}")
+
+        try {
+            // Попытка 2: открыть через FileProvider
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dir)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "*/*")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Папка с записями").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "Папка: ${dir.absolutePath}", Toast.LENGTH_LONG).show()
+        } catch (t: Throwable) {
+            Toast.makeText(context, "Папка: ${dir.absolutePath}", Toast.LENGTH_LONG).show()
+            AppLog.w("REC", "Не удалось открыть проводник: ${t.message}")
+        }
     }
 
     // =========================================================================
@@ -1437,7 +1750,7 @@ object ProDriveFeaturesManager {
 
     fun shareNotesToTelegram(context: Context) {
         if (SettingsStore.geoNotes.isEmpty()) return
-        val body = SettingsStore.geoNotes.joinToString("\n") { it.toString() }
+        val body = SettingsStore.geoNotes.toList().joinToString("\n") { it.toString() }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, "Smart Drive Suite — Гео-заметки:\n\n$body")
