@@ -37,6 +37,12 @@ class VoiceAudioArbiter(
     private var activeCommandWindowUntil = 0L
 
     @Volatile
+    private var pendingClarificationPrefix: String = ""
+
+    @Volatile
+    private var clarificationAttemptCount: Int = 0
+
+    @Volatile
     private var lastExecutedFingerprint = ""
 
     @Volatile
@@ -69,11 +75,15 @@ class VoiceAudioArbiter(
     fun start() {
         isActive = true
         activeCommandWindowUntil = 0L
+        pendingClarificationPrefix = ""
+        clarificationAttemptCount = 0
     }
 
     fun stop() {
         isActive = false
         activeCommandWindowUntil = 0L
+        pendingClarificationPrefix = ""
+        clarificationAttemptCount = 0
         releaseVoiceDucking(restoreVolume = true)
     }
 
@@ -84,7 +94,31 @@ class VoiceAudioArbiter(
         onPauseVosk(paused)
     }
 
-    fun onVoskHypothesis(rawText: String, isFinal: Boolean) {
+    /**
+     * Открывает окно ожидания ответа водителя после уточняющего вопроса ассистента.
+     */
+    fun openClarificationWindow(contextPrefix: String, delayAfterSpeechMs: Long) {
+        if (!isActive || !SettingsStore.voiceAssistantEnabled) return
+        pendingClarificationPrefix = normalizePhrase(contextPrefix)
+        clarificationAttemptCount++
+        mainHandler.postDelayed({
+            if (!isActive || !SettingsStore.voiceAssistantEnabled) return@postDelayed
+            activeCommandWindowUntil = System.currentTimeMillis() + 8_000L
+            SettingsStore.voiceEngineStatus = AppStrings.tr(
+                "Жду уточнение (8 сек)...",
+                "Waiting for clarification (8s)..."
+            )
+        }, delayAfterSpeechMs.coerceIn(400L, 6_000L))
+    }
+
+    fun onVoskHypothesis(
+        rawText: String,
+        isFinal: Boolean,
+        minConfidence: Float = 1.0f,
+        avgConfidence: Float = 1.0f,
+        lowestConfidenceWord: String = "",
+        confidentPrefix: String = ""
+    ) {
         if (!isActive || !SettingsStore.voiceAssistantEnabled) return
 
         val cleaned = normalizePhrase(rawText)
@@ -139,7 +173,9 @@ class VoiceAudioArbiter(
             return
         }
 
-        val commandText: String? = when {
+        val isFollowUpReply = !wakeMatch.matched && now <= activeCommandWindowUntil
+
+        val extractedCommand: String? = when {
             wakeMatch.matched -> {
                 if (wakeMatch.remainingCommand.isBlank()) {
                     engageVoiceDucking()
@@ -153,43 +189,115 @@ class VoiceAudioArbiter(
                     return
                 } else {
                     activeCommandWindowUntil = 0L
+                    clarificationAttemptCount = 0
                     wakeMatch.remainingCommand
                 }
             }
-            now <= activeCommandWindowUntil -> {
+            isFollowUpReply -> {
                 activeCommandWindowUntil = 0L
-                cleaned
+                val prefix = pendingClarificationPrefix
+                pendingClarificationPrefix = ""
+                if (prefix.isNotBlank() && !cleaned.startsWith(prefix)) {
+                    "$prefix $cleaned".trim()
+                } else {
+                    cleaned
+                }
             }
             else -> {
+                pendingClarificationPrefix = ""
+                clarificationAttemptCount = 0
                 releaseVoiceDucking(restoreVolume = true)
                 AppLog.i("VOICE", "Пропущено (нет имени «$wakeWord»): $cleaned")
                 null
             }
         }
 
-        if (commandText.isNullOrBlank()) return
+        if (extractedCommand.isNullOrBlank()) return
 
-        if (commandText == lastExecutedFingerprint && (now - lastExecutedAtMs) < 1_500L) {
+        if (extractedCommand == lastExecutedFingerprint && (now - lastExecutedAtMs) < 1_500L) {
             releaseVoiceDucking(restoreVolume = true)
             return
         }
 
         releaseVoiceDucking(restoreVolume = true)
 
-        SettingsStore.lastVoiceHeard = "${SettingsStore.wakeWord} → $commandText"
+        SettingsStore.lastVoiceHeard = "${SettingsStore.wakeWord} → $extractedCommand"
         SettingsStore.voiceEngineStatus = AppStrings.tr(
             "Микрофон активен — жду «${SettingsStore.wakeWord}»",
             "Mic active — waiting for \"${SettingsStore.wakeWord}\""
         )
 
-        val handled = executeCommand(commandText)
-        lastExecutedFingerprint = commandText
+        // 1. Сначала проверяем локальные автокоманды (они устойчивы даже при среднем conf)
+        val handledLocally = executeCommand(extractedCommand)
+        lastExecutedFingerprint = extractedCommand
         lastExecutedAtMs = now
 
-        if (!handled && SettingsStore.isOnlineAssistantActive) {
-            AppLog.i("VOICE", "Передаю запрос в PRO онлайн-помощник: $commandText")
-            onOnlineQuery(commandText)
+        if (handledLocally) {
+            pendingClarificationPrefix = ""
+            clarificationAttemptCount = 0
+            return
         }
+
+        // 2. Проверка неполных запросов (например, сказали только «достопримечательности» или «погода в»)
+        if (isIncompleteQuery(extractedCommand) && clarificationAttemptCount < 1) {
+            val question = AppStrings.tr(
+                "Уточните, пожалуйста, о каком городе или объекте идёт речь?",
+                "Could you please clarify which city or place you mean?"
+            )
+            AppLog.i("VOICE", "Неполный запрос («$extractedCommand»), запрашиваю уточнение")
+            ProDriveFeaturesManager.speakClarification(appCtx, question, contextPrefix = extractedCommand)
+            return
+        }
+
+        // 3. Проверка искажения слов при распознавании Vosk (низкий confidence)
+        val isLowConfidence = (minConfidence < 0.54f || avgConfidence < 0.64f)
+        if (isLowConfidence && clarificationAttemptCount < 1) {
+            val safePrefix = cleanPrefixFromWakeWord(confidentPrefix, wakeWord)
+            val question = if (lowestConfidenceWord.length >= 3) {
+                AppStrings.tr(
+                    "Не совсем расслышал слово «$lowestConfidenceWord». Повторите, пожалуйста, чуть чётче.",
+                    "I didn't quite catch the word \"$lowestConfidenceWord\". Please repeat it clearly."
+                )
+            } else {
+                AppStrings.tr(
+                    "Не удалось чётко разобрать фразу. Повторите, пожалуйста.",
+                    "I couldn't hear that clearly. Please repeat."
+                )
+            }
+            AppLog.i("VOICE", "Низкая уверенность Vosk (min=$minConfidence, word='$lowestConfidenceWord'), переспрашиваю")
+            ProDriveFeaturesManager.speakClarification(appCtx, question, contextPrefix = safePrefix)
+            return
+        }
+
+        // 4. Передаём в PRO онлайн-помощник (там также сработает семантическая проверка ИИ)
+        if (SettingsStore.isOnlineAssistantActive) {
+            AppLog.i("VOICE", "Передаю запрос в PRO онлайн-помощник: $extractedCommand")
+            onOnlineQuery(extractedCommand)
+        }
+    }
+
+    private fun isIncompleteQuery(cmd: String): Boolean {
+        val incompleteSet = setOf(
+            "достопримечательности",
+            "погода",
+            "погода в",
+            "прогноз",
+            "прогноз в",
+            "курс",
+            "что такое",
+            "кто такой",
+            "расскажи про",
+            "расскажи о",
+            "поехали",
+            "навигатор"
+        )
+        return cmd in incompleteSet
+    }
+
+    private fun cleanPrefixFromWakeWord(prefix: String, wakeWord: String): String {
+        val norm = normalizePhrase(prefix)
+        val match = matchWakeWordPrefix(norm, wakeWord)
+        return if (match.matched) match.remainingCommand else norm
     }
 
     private fun executeCommand(cmd: String): Boolean {
@@ -650,6 +758,10 @@ object VoiceSessionBridge {
     fun setBusy(busy: Boolean) {
         busyFlag = busy
         arbiter?.setPaused(busyFlag || speakingFlag)
+    }
+
+    fun openClarificationWindow(contextPrefix: String, speechDurationMs: Long) {
+        arbiter?.openClarificationWindow(contextPrefix, speechDurationMs)
     }
 
     fun pauseListening() {
