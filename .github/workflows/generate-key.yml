@@ -1,0 +1,35 @@
+name: Generate Release Keystore
+
+on:
+  workflow_dispatch:
+
+jobs:
+  generate-key:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Generate JKS and Base64
+        run: |
+          keytool -genkeypair -v \
+            -keystore smartdrive-release.jks \
+            -alias smartdrive \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass SmartDrive2026 \
+            -keypass SmartDrive2026 \
+            -dname "CN=SmartDriveSuite, O=SmartDrive, C=RU"
+          base64 -w 0 smartdrive-release.jks > KEYSTORE_BASE64.txt
+
+      - name: Upload Keystore Files
+        uses: actions/upload-artifact@v4
+        with:
+          name: smartdrive-keystore
+          path: |
+            smartdrive-release.jks
+            KEYSTORE_BASE64.txt
