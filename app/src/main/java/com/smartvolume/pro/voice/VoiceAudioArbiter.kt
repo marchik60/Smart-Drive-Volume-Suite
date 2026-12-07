@@ -1,21 +1,6 @@
 package com.smartvolume.pro.voice
 
-import android.Manifest
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
-import android.os.Build
-import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
-import androidx.core.content.ContextCompat
 import com.smartvolume.pro.audio.MediaControlManager
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
@@ -24,456 +9,317 @@ import com.smartvolume.pro.data.CarFinderHelper
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.network.HotspotController
 import java.util.Locale
-
-object VoiceSessionBridge {
-    @Volatile
-    var arbiter: VoiceAudioArbiter? = null
-
-    fun onVoskHypothesis(text: String, isFinal: Boolean) {
-        arbiter?.onVoskHypothesis(text, isFinal)
-    }
-
-    fun setAssistantSpeaking(speaking: Boolean) {
-        arbiter?.setAssistantSpeaking(speaking)
-    }
-
-    fun triggerManualCommand() {
-        arbiter?.triggerManualCommand()
-    }
-}
+import kotlin.math.abs
+import kotlin.math.min
 
 class VoiceAudioArbiter(
     private val context: Context,
     private val onPauseVosk: (Boolean) -> Unit = {},
-    private val onOnlineQuery: ((String) -> Unit)? = null
+    private val onOnlineQuery: (String) -> Unit = {}
 ) {
-    enum class State {
-        STOPPED,
-        MUTED_FOR_TTS,
-        LISTENING_WAKE_WORD,
-        SWITCHING_TO_COMMAND,
-        LISTENING_COMMAND
-    }
-
     private val appCtx = context.applicationContext
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     @Volatile
-    var state: State = State.STOPPED
-        private set
+    private var isActive = false
 
-    private var speechRecognizer: SpeechRecognizer? = null
-    private var transientFocusRequest: AudioFocusRequest? = null
-    private var hasTransientFocus = false
-    private var lastCommandSig = ""
-    private var lastCommandAtMs = 0L
-    private var resumeMusicAfterCommand = false
+    @Volatile
+    private var activeCommandWindowUntil = 0L
 
-    private val commandTimeoutRunnable = Runnable {
-        if (state == State.LISTENING_COMMAND || state == State.SWITCHING_TO_COMMAND) {
-            AppLog.w("VOICE", "Таймаут ожидания голосовой команды")
-            finishCommandSession(resumeMusic = true)
-        }
-    }
+    @Volatile
+    private var lastExecutedFingerprint = ""
+
+    @Volatile
+    private var lastExecutedAtMs = 0L
 
     fun start() {
-        mainHandler.post {
-            if (state != State.STOPPED) return@post
-            state = State.LISTENING_WAKE_WORD
-            // Запускаем только тихий офлайн-поток Vosk без захвата AudioFocus — музыка не прерывается
-            onPauseVosk(false)
-            SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Жду слово «${SettingsStore.wakeWord}» (${SettingsStore.resolveVoiceLocaleTag()})",
-                "Waiting for \"${SettingsStore.wakeWord}\" (${SettingsStore.resolveVoiceLocaleTag()})"
-            )
-        }
+        isActive = true
+        activeCommandWindowUntil = 0L
     }
 
     fun stop() {
-        mainHandler.post {
-            state = State.STOPPED
-            mainHandler.removeCallbacks(commandTimeoutRunnable)
-            onPauseVosk(true)
-            abandonAssistantAudioFocus()
-            destroyRecognizer()
-            SettingsStore.voiceEngineStatus = AppStrings.tr("Остановлен", "Stopped")
-        }
-    }
-
-    fun triggerManualCommand() {
-        mainHandler.post {
-            if (state == State.STOPPED) {
-                state = State.LISTENING_WAKE_WORD
-            }
-            if (state == State.LISTENING_WAKE_WORD) {
-                activateCommandCapture()
-            }
-        }
-    }
-
-    fun setAssistantSpeaking(speaking: Boolean) {
-        mainHandler.post {
-            if (state == State.STOPPED) return@post
-            if (speaking) {
-                state = State.MUTED_FOR_TTS
-                mainHandler.removeCallbacks(commandTimeoutRunnable)
-                onPauseVosk(true)
-                destroyRecognizer()
-                SettingsStore.voiceEngineStatus = AppStrings.tr("Озвучиваю ответ...", "Speaking response...")
-            } else if (state == State.MUTED_FOR_TTS) {
-                abandonAssistantAudioFocus()
-                state = State.LISTENING_WAKE_WORD
-                mainHandler.postDelayed({
-                    if (state == State.LISTENING_WAKE_WORD) {
-                        onPauseVosk(false)
-                        SettingsStore.voiceEngineStatus = AppStrings.tr(
-                            "Жду слово «${SettingsStore.wakeWord}» (${SettingsStore.resolveVoiceLocaleTag()})",
-                            "Waiting for \"${SettingsStore.wakeWord}\" (${SettingsStore.resolveVoiceLocaleTag()})"
-                        )
-                    }
-                }, 350L)
-            }
-        }
+        isActive = false
+        activeCommandWindowUntil = 0L
     }
 
     fun onVoskHypothesis(rawText: String, isFinal: Boolean) {
-        val normalized = normalize(rawText)
-        if (normalized.isBlank() || state != State.LISTENING_WAKE_WORD) return
+        if (!isActive || !SettingsStore.voiceAssistantEnabled) return
 
-        val tailCommand = extractTailAfterWakeWord(normalized) ?: return
-        SettingsStore.lastVoiceHeard = rawText.trim()
+        val cleaned = normalizePhrase(rawText)
+        if (cleaned.isBlank()) return
 
-        // Быстрые офлайн-команды (громче/тише/пауза/дальше) срабатывают сразу без запуска SpeechRecognizer
-        if (tailCommand.isNotEmpty() && executeOfflineCommand(tailCommand, isPartial = !isFinal)) {
-            return
-        }
+        // Промежуточные гипотезы обрабатываем только после финальной склейки фразы,
+        // чтобы не обрезать длинные команды вроде «техно включи музыку» на полуслове
+        if (!isFinal) return
 
-        // Захватываем AudioFocus и открываем распознавание длинной фразы только после финального распознавания имени
-        if (isFinal) {
-            activateCommandCapture()
-        }
-    }
+        val now = System.currentTimeMillis()
+        val wakeWord = normalizePhrase(SettingsStore.wakeWord).ifBlank { "марчик" }
+        val wakeMatch = matchWakeWordPrefix(cleaned, wakeWord)
 
-    private fun activateCommandCapture() {
-        mainHandler.post {
-            if (state != State.LISTENING_WAKE_WORD) return@post
-            state = State.SWITCHING_TO_COMMAND
-
-            onPauseVosk(true)
-            requestAssistantAudioFocus()
-            resumeMusicAfterCommand = MediaControlManager.pauseForAssistant(appCtx)
-
-            SettingsStore.voiceEngineStatus = AppStrings.tr("Слушаю команду...", "Listening for command...")
-            mainHandler.removeCallbacks(commandTimeoutRunnable)
-            mainHandler.postDelayed(commandTimeoutRunnable, 6000L)
-
-            mainHandler.postDelayed({
-                if (state == State.SWITCHING_TO_COMMAND) {
-                    startCommandSpeechRecognizer()
-                }
-            }, 140L)
-        }
-    }
-
-    private fun requestAssistantAudioFocus() {
-        if (hasTransientFocus) return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
+        val commandText: String? = when {
+            wakeMatch.matched -> {
+                if (wakeMatch.remainingCommand.isBlank()) {
+                    // Произнесено только имя — открываем окно ожидания команды на 6 секунд
+                    activeCommandWindowUntil = now + 6_000L
+                    SettingsStore.lastVoiceHeard = SettingsStore.wakeWord
+                    SettingsStore.voiceEngineStatus = AppStrings.tr(
+                        "Слушаю команду (6 сек)...",
+                        "Listening for command (6s)..."
                     )
-                    .build()
-                transientFocusRequest = req
-                hasTransientFocus = audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-            } else {
-                @Suppress("DEPRECATION")
-                hasTransientFocus = audioManager.requestAudioFocus(
-                    null,
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
-                ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                    AppLog.i("VOICE", "Активация по имени («$cleaned») — жду команду 6 сек")
+                    return
+                } else {
+                    activeCommandWindowUntil = 0L
+                    wakeMatch.remainingCommand
+                }
             }
-        } catch (_: Throwable) { }
-    }
-
-    private fun abandonAssistantAudioFocus() {
-        if (!hasTransientFocus) return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                transientFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.abandonAudioFocus(null)
+            now <= activeCommandWindowUntil -> {
+                activeCommandWindowUntil = 0L
+                cleaned
             }
-        } catch (_: Throwable) { }
-        hasTransientFocus = false
-    }
+            else -> {
+                AppLog.i("VOICE", "Пропущено (нет имени «$wakeWord»): $cleaned")
+                null
+            }
+        }
 
-    private fun startCommandSpeechRecognizer() {
-        if (!SpeechRecognizer.isRecognitionAvailable(appCtx)) {
-            SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Нет системного сервиса распознавания речи",
-                "Speech recognition service unavailable"
-            )
-            finishCommandSession(resumeMusic = true)
+        if (commandText.isNullOrBlank()) return
+
+        // Защита от повторного срабатывания на ту же фразу в течение 1.5 сек
+        if (commandText == lastExecutedFingerprint && (now - lastExecutedAtMs) < 1_500L) {
             return
         }
 
-        if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            SettingsStore.voiceEngineStatus = AppStrings.tr("Нет разрешения на микрофон", "Microphone permission required")
-            finishCommandSession(resumeMusic = true)
-            return
-        }
+        SettingsStore.lastVoiceHeard = "${SettingsStore.wakeWord} → $commandText"
+        SettingsStore.voiceEngineStatus = AppStrings.tr(
+            "Микрофон активен — жду «${SettingsStore.wakeWord}»",
+            "Mic active — waiting for \"${SettingsStore.wakeWord}\""
+        )
 
-        destroyRecognizer()
-        state = State.LISTENING_COMMAND
-
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appCtx).apply {
-            setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) = Unit
-                override fun onBeginningOfSpeech() = Unit
-                override fun onRmsChanged(rmsdB: Float) = Unit
-                override fun onBufferReceived(buffer: ByteArray?) = Unit
-                override fun onEndOfSpeech() = Unit
-
-                override fun onError(error: Int) {
-                    finishCommandSession(resumeMusic = true)
-                }
-
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                    val first = list.firstOrNull()?.trim().orEmpty()
-                    if (first.isNotEmpty()) {
-                        SettingsStore.lastVoiceHeard = first
-                        val clean = stripWakeWordIfPresent(normalize(first))
-                        if (clean.isNotEmpty() && executeOfflineCommand(clean, isPartial = true)) {
-                            finishCommandSession(resumeMusic = false)
-                        }
-                    }
-                }
-
-                override fun onResults(results: Bundle?) {
-                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                    val bestRaw = matches.firstOrNull()?.trim().orEmpty()
-                    if (bestRaw.isNotEmpty()) {
-                        SettingsStore.lastVoiceHeard = bestRaw
-                    }
-
-                    var handledOffline = false
-                    var keepPaused = false
-
-                    for (m in matches) {
-                        val clean = stripWakeWordIfPresent(normalize(m))
-                        if (clean.isEmpty()) continue
-                        if (executeOfflineCommand(clean, isPartial = false)) {
-                            handledOffline = true
-                            keepPaused = isMediaControlCommand(clean)
-                            break
-                        }
-                    }
-
-                    var onlineDispatched = false
-                    if (!handledOffline && bestRaw.isNotEmpty() && isInternetAvailable(appCtx)) {
-                        val query = stripWakeWordIfPresent(bestRaw)
-                        if (query.isNotBlank() && onOnlineQuery != null) {
-                            onlineDispatched = true
-                            resumeMusicAfterCommand = false
-                            onOnlineQuery.invoke(query)
-                        }
-                    }
-
-                    finishCommandSession(resumeMusic = !keepPaused && !onlineDispatched)
-                }
-
-                override fun onEvent(eventType: Int, params: Bundle?) = Unit
-            })
-        }
-
-        val langTag = SettingsStore.resolveVoiceLocaleTag()
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appCtx.packageName)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
-        }
-
-        try {
-            speechRecognizer?.startListening(intent)
-        } catch (e: Throwable) {
-            AppLog.e("VOICE", "Ошибка запуска SpeechRecognizer: ${e.message}")
-            finishCommandSession(resumeMusic = true)
+        val handledOffline = executeOfflineCommand(commandText)
+        if (handledOffline) {
+            lastExecutedFingerprint = commandText
+            lastExecutedAtMs = now
+        } else {
+            lastExecutedFingerprint = commandText
+            lastExecutedAtMs = now
+            AppLog.i("VOICE", "Неизвестная команда, передаю в онлайн-поиск: $commandText")
+            onOnlineQuery(commandText)
         }
     }
 
-    private fun finishCommandSession(resumeMusic: Boolean) {
-        mainHandler.post {
-            mainHandler.removeCallbacks(commandTimeoutRunnable)
-            destroyRecognizer()
-            if (state != State.MUTED_FOR_TTS) {
-                abandonAssistantAudioFocus()
+    private fun executeOfflineCommand(cmd: String): Boolean {
+        return when {
+            // 1. Воспроизведение музыки
+            containsAny(
+                cmd,
+                "включи музыку", "воспроизведи музыку", "воспроизвести музыку",
+                "запусти музыку", "играй музыку", "включить музыку",
+                "продолжи", "продолжить", "play", "resume", "start music"
+            ) -> {
+                MediaControlManager.play(appCtx)
+                AppLog.i("VOICE", "Выполнено: Воспроизвести музыку")
+                true
             }
 
-            if (resumeMusic && resumeMusicAfterCommand) {
-                MediaControlManager.resumeAfterAssistant(appCtx)
+            // 2. Пауза / Стоп
+            containsAny(
+                cmd,
+                "пауза", "поставь на паузу", "стоп", "останови", "остановить",
+                "выключи музыку", "pause", "stop"
+            ) -> {
+                MediaControlManager.pause(appCtx)
+                AppLog.i("VOICE", "Выполнено: Пауза")
+                true
             }
-            resumeMusicAfterCommand = false
 
-            if (state != State.STOPPED && state != State.MUTED_FOR_TTS) {
-                state = State.LISTENING_WAKE_WORD
-                mainHandler.postDelayed({
-                    if (state == State.LISTENING_WAKE_WORD) {
-                        onPauseVosk(false)
-                        SettingsStore.voiceEngineStatus = AppStrings.tr(
-                            "Жду слово «${SettingsStore.wakeWord}» (${SettingsStore.resolveVoiceLocaleTag()})",
-                            "Waiting for \"${SettingsStore.wakeWord}\" (${SettingsStore.resolveVoiceLocaleTag()})"
-                        )
-                    }
-                }, 220L)
+            // 3. Следующий трек
+            containsAny(
+                cmd,
+                "следующий", "дальше", "переключи трек", "следующая песня",
+                "next", "skip"
+            ) -> {
+                MediaControlManager.nextTrack(appCtx)
+                AppLog.i("VOICE", "Выполнено: Следующий трек")
+                true
+            }
+
+            // 4. Предыдущий трек
+            containsAny(
+                cmd,
+                "предыдущий", "назад", "верни трек", "предыдущая песня",
+                "previous", "prev", "back"
+            ) -> {
+                MediaControlManager.previousTrack(appCtx)
+                AppLog.i("VOICE", "Выполнено: Предыдущий трек")
+                true
+            }
+
+            // 5. Выключить звук (Mute)
+            containsAny(
+                cmd,
+                "без звука", "выключи звук", "выключить звук", "убери звук",
+                "заглуши", "тишина", "mute"
+            ) -> {
+                if (!SettingsStore.isMuted) {
+                    VolumeController.toggleMute(appCtx)
+                }
+                AppLog.i("VOICE", "Выполнено: Без звука (Mute)")
+                true
+            }
+
+            // 6. Включить звук (Unmute)
+            containsAny(
+                cmd,
+                "включи звук", "включить звук", "верни звук", "unmute"
+            ) -> {
+                if (SettingsStore.isMuted) {
+                    VolumeController.toggleMute(appCtx)
+                }
+                AppLog.i("VOICE", "Выполнено: Включить звук (Unmute)")
+                true
+            }
+
+            // 7. Громче
+            containsAny(
+                cmd,
+                "громче", "прибавь", "добавь звук", "увеличь громкость",
+                "погромче", "volume up", "louder"
+            ) -> {
+                VolumeController.stepVolume(appCtx, 2, showUi = true)
+                AppLog.i("VOICE", "Выполнено: Громче (+2)")
+                true
+            }
+
+            // 8. Тише
+            containsAny(
+                cmd,
+                "тише", "убавь", "уменьши громкость", "потише",
+                "сделай тише", "volume down", "quieter"
+            ) -> {
+                VolumeController.stepVolume(appCtx, -2, showUi = true)
+                AppLog.i("VOICE", "Выполнено: Тише (-2)")
+                true
+            }
+
+            // 9. Поиск автомобиля
+            containsAny(
+                cmd,
+                "найти автомобиль", "найди автомобиль", "где машина",
+                "найти машину", "найди машину", "где автомобиль",
+                "парковка", "find car", "find my car"
+            ) -> {
+                CarFinderHelper.findMyCar(appCtx)
+                AppLog.i("VOICE", "Выполнено: Поиск автомобиля")
+                true
+            }
+
+            // 10. Точка доступа Wi-Fi
+            containsAny(
+                cmd,
+                "точка доступа", "раздай интернет", "раздача интернета",
+                "включи вай фай", "включи wi fi", "раздай вай фай",
+                "hotspot", "tethering"
+            ) -> {
+                HotspotController.triggerHotspotToggle(appCtx)
+                AppLog.i("VOICE", "Выполнено: Точка доступа Wi-Fi")
+                true
+            }
+
+            else -> false
+        }
+    }
+
+    private data class WakeMatch(
+        val matched: Boolean,
+        val remainingCommand: String
+    )
+
+    /**
+     * Проверяет, начинается ли фраза с имени ассистента (включая случаи,
+     * когда Vosk разбивает слово на 2-3 слога, например «техно» -> «те окна» / «те к на»).
+     */
+    private fun matchWakeWordPrefix(phrase: String, wakeWord: String): WakeMatch {
+        val tokens = phrase.split(" ").filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return WakeMatch(false, "")
+
+        val wakeCompact = wakeWord.replace(" ", "")
+        val wakeSkeleton = phoneticSkeleton(wakeCompact)
+        val maxPrefixTokens = min(3, tokens.size)
+
+        for (count in maxPrefixTokens downTo 1) {
+            val candidateCompact = tokens.take(count).joinToString("")
+            if (isWakeWordMatch(candidateCompact, wakeCompact, wakeSkeleton)) {
+                val rest = tokens.drop(count).joinToString(" ").trim()
+                return WakeMatch(true, rest)
             }
         }
+        return WakeMatch(false, phrase)
     }
 
-    private fun destroyRecognizer() {
-        try {
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-        } catch (_: Throwable) { }
-        speechRecognizer = null
+    private fun isWakeWordMatch(candidate: String, wake: String, wakeSkeleton: String): Boolean {
+        if (candidate == wake) return true
+        if (abs(candidate.length - wake.length) > 2) return false
+
+        val candSkeleton = phoneticSkeleton(candidate)
+        if (candSkeleton.length >= 3 && candSkeleton == wakeSkeleton) {
+            return true
+        }
+
+        val maxDist = if (wake.length >= 6) 2 else 1
+        return levenshtein(candidate, wake) <= maxDist
     }
 
-    private fun isDuplicate(sig: String): Boolean {
-        val now = SystemClock.elapsedRealtime()
-        if (sig == lastCommandSig && now - lastCommandAtMs < 1500L) return true
-        lastCommandSig = sig
-        lastCommandAtMs = now
-        return false
+    private fun phoneticSkeleton(word: String): String {
+        val sb = StringBuilder()
+        for (ch in word) {
+            when (ch) {
+                'а', 'о', 'у', 'ы', 'э', 'е', 'ё', 'и', 'ю', 'я', 'ь', 'ъ' -> Unit
+                'х', 'к', 'г' -> sb.append('к')
+                'б', 'п' -> sb.append('п')
+                'в', 'ф' -> sb.append('ф')
+                'д', 'т' -> sb.append('т')
+                'з', 'с', 'ц' -> sb.append('с')
+                'ж', 'ш', 'щ', 'ч' -> sb.append('ш')
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
-    private fun isMediaControlCommand(cmd: String): Boolean {
-        return cmd.contains("стоп") || cmd.contains("пауза") || cmd.contains("останови") ||
-            cmd.contains("stop") || cmd.contains("pause") ||
-            cmd.contains("воспроизвед") || cmd.contains("включи музыку") || cmd.contains("play")
+    private fun levenshtein(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+
+        val prev = IntArray(b.length + 1) { it }
+        val curr = IntArray(b.length + 1)
+
+        for (i in 1..a.length) {
+            curr[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                curr[j] = min(
+                    min(curr[j - 1] + 1, prev[j] + 1),
+                    prev[j - 1] + cost
+                )
+            }
+            for (j in 0..b.length) {
+                prev[j] = curr[j]
+            }
+        }
+        return prev[b.length]
     }
 
-    private fun executeOfflineCommand(cmd: String, isPartial: Boolean): Boolean {
-        if (cmd == "стоп" || cmd == "пауза" || cmd == "stop" || cmd == "pause" ||
-            cmd.contains("останови") || cmd.contains("выключи музыку")
-        ) {
-            if (isDuplicate("STOP")) return true
-            resumeMusicAfterCommand = false
-            MediaControlManager.pause(appCtx)
-            SettingsStore.voiceEngineStatus = AppStrings.tr("Команда: Пауза", "Command: Pause")
-            return true
-        }
-
-        if (cmd.contains("воспроизвед") || cmd.contains("включи музыку") || cmd.contains("запусти музыку") ||
-            cmd == "играй" || cmd == "play" || cmd.contains("play music") || cmd.contains("resume")
-        ) {
-            if (isDuplicate("PLAY")) return true
-            resumeMusicAfterCommand = false
-            MediaControlManager.play(appCtx)
-            SettingsStore.voiceEngineStatus = AppStrings.tr("Команда: Воспроизведение", "Command: Play")
-            return true
-        }
-
-        if (isPartial) return false
-
-        if (cmd.contains("громче") || cmd.contains("прибав") || cmd.contains("volume up")) {
-            if (isDuplicate("VOL_UP")) return true
-            VolumeController.stepVolume(appCtx, 2, showUi = true)
-            return true
-        }
-
-        if (cmd.contains("тише") || cmd.contains("убав") || cmd.contains("volume down")) {
-            if (isDuplicate("VOL_DOWN")) return true
-            VolumeController.stepVolume(appCtx, -2, showUi = true)
-            return true
-        }
-
-        if (cmd.contains("без звука") || cmd.contains("выключи звук") || cmd == "mute") {
-            if (isDuplicate("MUTE")) return true
-            if (!SettingsStore.isMuted) VolumeController.toggleMute(appCtx)
-            return true
-        }
-
-        if (cmd.contains("включи звук") || cmd.contains("верни звук") || cmd == "unmute") {
-            if (isDuplicate("UNMUTE")) return true
-            if (SettingsStore.isMuted) VolumeController.toggleMute(appCtx)
-            return true
-        }
-
-        if (cmd.contains("следующ") || cmd.contains("дальше") || cmd.contains("next")) {
-            if (isDuplicate("NEXT")) return true
-            MediaControlManager.nextTrack(appCtx)
-            return true
-        }
-
-        if (cmd.contains("предыдущ") || cmd.contains("назад") || cmd.contains("previous")) {
-            if (isDuplicate("PREV")) return true
-            MediaControlManager.previousTrack(appCtx)
-            return true
-        }
-
-        if (cmd.contains("найти авто") || cmd.contains("найди машин") || cmd.contains("где машин") || cmd.contains("find car")) {
-            if (isDuplicate("FIND_CAR")) return true
-            CarFinderHelper.findMyCar(appCtx)
-            return true
-        }
-
-        if (cmd.contains("точка доступа") || cmd.contains("раздай интернет") || cmd.contains("hotspot")) {
-            if (isDuplicate("HOTSPOT")) return true
-            HotspotController.triggerHotspotToggle(appCtx, true)
-            return true
-        }
-
-        return false
+    private fun containsAny(text: String, vararg patterns: String): Boolean {
+        return patterns.any { text.contains(it) }
     }
 
-    private fun normalize(text: String): String {
-        return text.lowercase(Locale.getDefault())
+    private fun normalizePhrase(text: String): String {
+        return text
+            .lowercase(Locale.ROOT)
             .replace('ё', 'е')
             .replace(Regex("[^a-zа-я0-9\\s]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-    }
-
-    private fun wakeAliases(): List<String> {
-        val custom = normalize(SettingsStore.wakeWord)
-        return buildList {
-            if (custom.isNotBlank()) add(custom)
-            if (custom.isBlank() || custom.contains("марчик")) {
-                addAll(listOf("марчик", "марчег", "marchik"))
-            }
-        }.distinct()
-    }
-
-    private fun extractTailAfterWakeWord(normalized: String): String? {
-        if (!SettingsStore.voiceRequireWakeWord) return normalized
-        for (wake in wakeAliases()) {
-            if (normalized == wake) return ""
-            if (normalized.startsWith("$wake ")) return normalized.removePrefix(wake).trim()
-            val idx = normalized.indexOf(" $wake ")
-            if (idx >= 0) return normalized.substring(idx + wake.length + 2).trim()
-        }
-        return null
-    }
-
-    private fun stripWakeWordIfPresent(text: String): String {
-        var result = text.trim()
-        for (wake in wakeAliases()) {
-            if (result.equals(wake, ignoreCase = true)) return ""
-            if (result.lowercase(Locale.getDefault()).startsWith("$wake ")) {
-                result = result.substring(wake.length).trim()
-            }
-        }
-        return result
     }
 }
