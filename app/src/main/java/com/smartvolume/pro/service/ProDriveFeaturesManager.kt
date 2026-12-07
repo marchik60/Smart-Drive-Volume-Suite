@@ -112,6 +112,24 @@ object ProDriveFeaturesManager {
     }
 
     // =========================================================================
+    // СБРОС PRO-ЭФФЕКТОВ ПРИ ПЕРЕКЛЮЧЕНИИ НА FREE (ВЫЗЫВАЕТСЯ ИЗ ProLicenseManager)
+    // =========================================================================
+    fun onDowngradedToFree() {
+        releaseAudioEffects()
+        stopInspectorRecording()
+        valetAnchorLat = null
+        valetAnchorLon = null
+        SettingsStore.isWeatherIceAlertActive = false
+        SettingsStore.weatherWarningText = ""
+        AppLog.i("PRO", "Активные PRO-модули остановлены при переходе на FREE")
+    }
+
+    fun onDowngradedToFree(context: Context) {
+        appContext = context.applicationContext
+        onDowngradedToFree()
+    }
+
+    // =========================================================================
     // СИНТЕЗАТОР РЕЧИ (TTS) С АВТОПОДБОРОМ ДВИЖКА И ЯЗЫКА
     // =========================================================================
     private fun ensureTtsInitialized(context: Context) {
@@ -119,10 +137,8 @@ object ProDriveFeaturesManager {
         synchronized(this) {
             if (ttsEngine != null && ttsReady) return
 
-            // 1. Пробуем системный движок по умолчанию
             if (tryInitTtsWithEngine(context, enginePackage = null)) return
 
-            // 2. Если по умолчанию не запустился — перебираем установленные движки (Google TTS и др.)
             val probe = runCatching { TextToSpeech(context.applicationContext) { } }.getOrNull()
             val installedEngines = runCatching { probe?.engines?.map { it.name }.orEmpty() }.getOrDefault(emptyList())
             runCatching { probe?.shutdown() }
@@ -254,7 +270,7 @@ object ProDriveFeaturesManager {
             .trim()
     }
 
-    // Алиасы для совместимости с вызовами из OfflineVoiceEngine
+    // Алиасы для совместимости с вызовами из OfflineVoiceEngine / VoiceAudioArbiter
     fun processOnlineVoiceQuery(context: Context, rawQuery: String) = handleOnlineVoiceQuery(context, rawQuery)
     fun answerOnlineQuery(context: Context, rawQuery: String) = handleOnlineVoiceQuery(context, rawQuery)
 
@@ -333,7 +349,7 @@ object ProDriveFeaturesManager {
         if (lower.contains("как дела") || lower.contains("как ты") || lower.contains("how are you")) {
             return if (ru) "Всё отлично, слежу за скоростью и звуком. Куда держим путь?" else "Doing great, monitoring speed and audio. Where are we heading?"
         }
-        if (lower.startsWith("спасибо") || lower.startsWith("благодар") || lower.startsWith("thank")) {
+        if (lower.startsWith("спасибо") || lower.startsWith("благодар") || lower.contains("thank")) {
             return if (ru) "Всегда рад помочь! Счастливого пути." else "You are welcome! Drive safely."
         }
         if (lower.contains("кто ты") || lower.contains("как тебя зовут") || lower.contains("who are you")) {
@@ -386,7 +402,6 @@ object ProDriveFeaturesManager {
             .replace("÷", "/")
             .replace("х", "*")
 
-        // Вариант 1: Процент от числа ("20 процентов от 3500" / "15% от 2000")
         val pctRegex = Regex("""(-?\d+(?:\.\d+)?)\s*(?:%|процент\w*)\s*(?:от|из|of)\s*(-?\d+(?:\.\d+)?)""")
         pctRegex.find(normalized)?.let { m ->
             val pct = m.groupValues[1].toDoubleOrNull() ?: return null
@@ -400,7 +415,6 @@ object ProDriveFeaturesManager {
             }
         }
 
-        // Вариант 2: Бинарная операция A (+|-|*|/) B
         val exprRegex = Regex(
             """(-?\d+(?:\.\d+)?)\s*(плюс|\+|минус|-|умножить\s+на|умножить|\*|разделить\s+на|поделить\s+на|делить\s+на|/)\s*(-?\d+(?:\.\d+)?)"""
         )
@@ -514,7 +528,6 @@ object ProDriveFeaturesManager {
             AppLog.w("NET", "Ошибка получения курса ЦБ РФ: ${t.message}")
         }
 
-        // Резервный источник: open.er-api.com
         try {
             val raw = httpGetString("https://open.er-api.com/v6/latest/USD")
             if (!raw.isNullOrBlank()) {
@@ -1247,39 +1260,47 @@ object ProDriveFeaturesManager {
         if (decelKmhPerSec > 24f && (now - lastAutoIncidentMs) > 60_000L) {
             lastAutoIncidentMs = now
             AppLog.w("BLACKBOX", "Обнаружено резкое торможение (-${decelKmhPerSec.roundToInt()} км/ч/с)! Сохраняю трек.")
-            exportBlackBoxIncident(context)
+            exportBlackBoxIncident(context, reason = "hard_braking", shareImmediately = false)
         }
     }
 
-    fun exportBlackBoxIncident(context: Context) {
+    fun exportBlackBoxIncident(
+        context: Context,
+        reason: String = "manual",
+        shareImmediately: Boolean = true
+    ) {
         ioExecutor.execute {
             try {
                 val snapshot = synchronized(telemetryBuffer) { telemetryBuffer.toList() }
                 val dir = File(context.cacheDir, "blackbox").apply { mkdirs() }
                 val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                val file = File(dir, "incident_$stamp.csv")
+                val safeReason = reason.replace(Regex("""[^a-zA-Z0-9_\-]"""), "_").take(24).ifBlank { "manual" }
+                val file = File(dir, "incident_${safeReason}_$stamp.csv")
                 val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
                 file.bufferedWriter(Charsets.UTF_8).use { out ->
-                    out.appendLine("Time,Speed_kmh,Latitude,Longitude")
+                    out.appendLine("Time,Speed_kmh,Latitude,Longitude,Reason")
                     for (pt in snapshot) {
                         out.appendLine(
-                            "${timeFmt.format(Date(pt.timestampMs))},${String.format(Locale.US, "%.1f", pt.speedKmh)},${pt.lat ?: ""},${pt.lon ?: ""}"
+                            "${timeFmt.format(Date(pt.timestampMs))},${String.format(Locale.US, "%.1f", pt.speedKmh)},${pt.lat ?: ""},${pt.lon ?: ""},$safeReason"
                         )
                     }
                 }
 
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/csv"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_SUBJECT, "Smart Drive Suite BlackBox $stamp")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                AppLog.i("BLACKBOX", "Трек Чёрного ящика сохранён (${snapshot.size} точек, причина: $reason)")
+
+                if (shareImmediately) {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/csv"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "Smart Drive Suite BlackBox ($reason) $stamp")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "BlackBox Export").apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
                 }
-                context.startActivity(Intent.createChooser(shareIntent, "BlackBox Export").apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                })
-                AppLog.i("BLACKBOX", "Трек Чёрного ящика выгружен (${snapshot.size} точек)")
             } catch (t: Throwable) {
                 AppLog.e("BLACKBOX", "Ошибка выгрузки Чёрного ящика: ${t.message}")
             }
@@ -1388,6 +1409,14 @@ object ProDriveFeaturesManager {
         }
     }
 
+    fun saveGeoNote(context: Context, noteText: String) = addGeoNote(context, noteText)
+
+    fun saveGeoNote(context: Context, noteText: String, lat: Double?, lon: Double?) {
+        if (lat != null) SettingsStore.lastLatitude = lat
+        if (lon != null) SettingsStore.lastLongitude = lon
+        addGeoNote(context, noteText)
+    }
+
     fun addGeoNote(context: Context, noteText: String) {
         val text = noteText.trim()
         if (text.isEmpty()) return
@@ -1437,6 +1466,24 @@ object ProDriveFeaturesManager {
             onRestartGps()
         }
         lastWatchdogCheckMs = now
+    }
+
+    fun switchPlayerCarousel(context: Context) {
+        switchRadioMusicCarousel(context, preferRadio = null)
+    }
+
+    fun switchPlayerCarousel(context: Context, preferRadio: Boolean?) {
+        switchRadioMusicCarousel(context, preferRadio = preferRadio)
+    }
+
+    fun switchPlayerCarousel(context: Context, target: String) {
+        val lower = target.lowercase(Locale.getDefault())
+        val preferRadio = when {
+            lower.contains("radio") || lower.contains("радио") -> true
+            lower.contains("music") || lower.contains("музык") -> false
+            else -> null
+        }
+        switchRadioMusicCarousel(context, preferRadio = preferRadio)
     }
 
     fun switchRadioMusicCarousel(context: Context, preferRadio: Boolean? = null) {
