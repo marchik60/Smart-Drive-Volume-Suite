@@ -25,8 +25,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.core.content.ContextCompat
@@ -59,6 +62,10 @@ import org.json.JSONObject
 object ProDriveFeaturesManager {
 
     private val ioExecutor = Executors.newCachedThreadPool()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val releaseSpeakingFallback = Runnable {
+        VoiceSessionBridge.setSpeaking(false)
+    }
 
     @Volatile
     private var appContext: Context? = null
@@ -208,6 +215,27 @@ object ProDriveFeaturesManager {
                         }
                         engine.setSpeechRate(1.03f)
                         engine.setPitch(1.0f)
+                        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                VoiceSessionBridge.setSpeaking(true)
+                            }
+
+                            override fun onDone(utteranceId: String?) {
+                                mainHandler.removeCallbacks(releaseSpeakingFallback)
+                                VoiceSessionBridge.setSpeaking(false)
+                            }
+
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                mainHandler.removeCallbacks(releaseSpeakingFallback)
+                                VoiceSessionBridge.setSpeaking(false)
+                            }
+
+                            override fun onError(utteranceId: String?, errorCode: Int) {
+                                mainHandler.removeCallbacks(releaseSpeakingFallback)
+                                VoiceSessionBridge.setSpeaking(false)
+                            }
+                        })
                     }
                     ttsReady = true
                     initSuccess = true
@@ -264,6 +292,12 @@ object ProDriveFeaturesManager {
                     return@execute
                 }
 
+                // Кратковременно ставим микрофон на паузу на время фразы + аварийный таймер сброса
+                val maxSpeechGuardMs = (clean.length * 75L + 1200L).coerceIn(1500L, 18_000L)
+                VoiceSessionBridge.setSpeaking(true)
+                mainHandler.removeCallbacks(releaseSpeakingFallback)
+                mainHandler.postDelayed(releaseSpeakingFallback, maxSpeechGuardMs)
+
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     engine.setAudioAttributes(
                         AudioAttributes.Builder()
@@ -280,13 +314,19 @@ object ProDriveFeaturesManager {
                             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
                             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
                         }
-                        engine.speak(clean, TextToSpeech.QUEUE_FLUSH, fallbackParams, "sds_fb_${System.currentTimeMillis()}")
+                        val fbCode = engine.speak(clean, TextToSpeech.QUEUE_FLUSH, fallbackParams, "sds_fb_${System.currentTimeMillis()}")
+                        if (fbCode != TextToSpeech.SUCCESS) {
+                            mainHandler.removeCallbacks(releaseSpeakingFallback)
+                            VoiceSessionBridge.setSpeaking(false)
+                        }
                     }
                 } else {
                     @Suppress("DEPRECATION")
                     engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null)
                 }
             } catch (t: Throwable) {
+                mainHandler.removeCallbacks(releaseSpeakingFallback)
+                VoiceSessionBridge.setSpeaking(false)
                 AppLog.e("TTS", "Сбой озвучивания: ${t.message}")
             }
         }
@@ -607,8 +647,8 @@ object ProDriveFeaturesManager {
 
     private fun extractCityFromWeatherQuery(query: String): String? {
         val patterns = listOf(
-            Regex("""(?:погода|прогноз|температура)(?:\s+на\s+\S+)?\s+(?:в|во|по)\s+([а-яА-ЯёЁa-zA-Z\-]{3,}(?:\s+[а-яА-ЯёЁa-zA-Z\-]{3,})?)""", RegexOption.IGNORE_CASE),
-            Regex("""(?:weather|forecast)\s+(?:in|for)\s+([a-zA-Z\-]{3,}(?:\s+[a-zA-Z\-]{3,})?)""", RegexOption.IGNORE_CASE)
+            Regex("""(?:погода|прогноз|температура)(?:\s+на\s+\S+)?\s+(?:в|во|по)\s+([а-яА-ЯёЁa-zA-Z\-]{3,}(?:\s+[а-яА-ЯёЁa-zA-Z\-]{2,}){0,2})""", RegexOption.IGNORE_CASE),
+            Regex("""(?:weather|forecast)\s+(?:in|for)\s+([a-zA-Z\-]{3,}(?:\s+[a-zA-Z\-]{2,}){0,2})""", RegexOption.IGNORE_CASE)
         )
         for (regex in patterns) {
             val match = regex.find(query) ?: continue
@@ -667,45 +707,72 @@ object ProDriveFeaturesManager {
         return resolveLocationByIp()
     }
 
+    private fun normalizeRussianWordStem(word: String): List<String> {
+        val w = word.trim()
+        if (w.length < 4) return listOf(w)
+        val out = LinkedHashSet<String>()
+        out.add(w)
+
+        val lower = w.lowercase(Locale.ROOT)
+        when {
+            lower.endsWith("ем") || lower.endsWith("ом") -> {
+                val base2 = w.dropLast(2)
+                if (base2.length >= 3) {
+                    out.add(base2 + "ий")
+                    out.add(base2 + "ый")
+                    out.add(base2 + "ое")
+                    out.add(base2)
+                    out.add(base2 + "о")
+                }
+            }
+            lower.endsWith("ой") || lower.endsWith("ей") -> {
+                val base2 = w.dropLast(2)
+                if (base2.length >= 3) {
+                    out.add(base2 + "ая")
+                    out.add(base2 + "яя")
+                    out.add(base2 + "а")
+                    out.add(base2 + "я")
+                }
+            }
+            lower.endsWith("е") || lower.endsWith("у") || lower.endsWith("ю") -> {
+                val stem = w.dropLast(1)
+                out.add(stem)
+                out.add(stem + "а")
+                out.add(stem + "о")
+                out.add(stem + "ь")
+            }
+            lower.endsWith("и") -> {
+                val stem = w.dropLast(1)
+                out.add(stem)
+                out.add(stem + "ь")
+                out.add(stem + "а")
+                out.add(stem + "я")
+            }
+        }
+        return out.toList()
+    }
+
     private fun buildCityLookupCandidates(cityName: String): List<String> {
         val trimmed = cityName.trim()
         if (trimmed.length < 4) return listOf(trimmed)
         val candidates = LinkedHashSet<String>()
         candidates.add(trimmed)
 
-        // Нормализация русских падежных окончаний ("в Воронеже" -> "Воронеж", "в Москве" -> "Москва", "в Казани" -> "Казань")
-        if (!trimmed.contains(' ') && trimmed.any { it in 'а'..'я' || it in 'А'..'Я' }) {
-            val last = trimmed.last().lowercaseChar()
-            val stem = trimmed.dropLast(1)
-            when (last) {
-                'е', 'у', 'ю' -> {
-                    candidates.add(stem)
-                    candidates.add(stem + "а")
-                    candidates.add(stem + "о")
-                    candidates.add(stem + "ь")
-                }
-                'и' -> {
-                    candidates.add(stem)
-                    candidates.add(stem + "ь")
-                    candidates.add(stem + "а")
-                    candidates.add(stem + "я")
-                }
-                'й' -> {
-                    if (trimmed.endsWith("ой", ignoreCase = true) || trimmed.endsWith("ей", ignoreCase = true)) {
-                        val base2 = trimmed.dropLast(2)
-                        if (base2.length >= 3) {
-                            candidates.add(base2 + "а")
-                            candidates.add(base2 + "я")
-                        }
-                    }
+        val words = trimmed.split(Regex("""\s+""")).filter { it.isNotBlank() }
+        if (words.size == 1) {
+            candidates.addAll(normalizeRussianWordStem(words[0]))
+        } else if (words.size == 2) {
+            val firstVariants = normalizeRussianWordStem(words[0]).take(3)
+            val secondVariants = normalizeRussianWordStem(words[1]).take(4)
+            for (f in firstVariants) {
+                for (s in secondVariants) {
+                    candidates.add("$f $s")
                 }
             }
-            if (trimmed.endsWith("ом", ignoreCase = true) || trimmed.endsWith("ем", ignoreCase = true)) {
-                val base2 = trimmed.dropLast(2)
-                if (base2.length >= 3) {
-                    candidates.add(base2)
-                    candidates.add(base2 + "о")
-                }
+        } else if (words.size == 3 && words[1].equals("на", ignoreCase = true)) {
+            for (f in normalizeRussianWordStem(words[0]).take(3)) {
+                candidates.add("$f-на-${words[2]}")
+                candidates.add("$f на ${words[2]}")
             }
         }
         return candidates.toList()
@@ -1388,10 +1455,6 @@ object ProDriveFeaturesManager {
         return File(baseDir, "InspectorRecords").apply { mkdirs() }
     }
 
-    /**
-     * Проверяет, является ли распознанная фраза командой остановки диктофона
-     * с обязательным упоминанием имени ассистента.
-     */
     fun isStopRecordingCommand(recognizedText: String, wakeWord: String): Boolean {
         val clean = recognizedText.lowercase(Locale.getDefault())
             .replace('ё', 'е')
@@ -1405,7 +1468,6 @@ object ProDriveFeaturesManager {
             .trim()
             .ifBlank { "марчик" }
 
-        // Обязательно должно прозвучать имя ассистента
         val hasWakeWord = clean.contains(wake) ||
             (wake == "марчик" && (clean.contains("мальчик") || clean.contains("марш") || clean.contains("марк")))
         if (!hasWakeWord) return false
@@ -1447,8 +1509,6 @@ object ProDriveFeaturesManager {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val outFile = File(recDir, "record_$stamp.m4a")
 
-            // 1. Основной режим: кодирование PCM-потока из OfflineVoiceEngine (16 кГц моно -> AAC .m4a).
-            // Не захватывает второй микрофон, поэтому распознавание речи продолжает работать без сбоев!
             if (preferPcmTap && startPcmAacEncoderLocked(outFile)) {
                 currentRecordingFile = outFile
                 isPcmStreamRecording = true
@@ -1457,7 +1517,6 @@ object ProDriveFeaturesManager {
                 return
             }
 
-            // 2. Резервный режим (если голосовой движок сейчас не запущен): MediaRecorder
             try {
                 val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     MediaRecorder(appCtx)
@@ -1519,10 +1578,6 @@ object ProDriveFeaturesManager {
         }
     }
 
-    /**
-     * Вызывается из цикла чтения AudioRecord в OfflineVoiceEngine.
-     * Записывает усиленный PCM-сигнал в .m4a параллельно с распознаванием речи.
-     */
     fun feedInspectorPcmChunk(samples: ShortArray, count: Int) {
         if (!isPcmStreamRecording || count <= 0) return
         synchronized(recorderLock) {
@@ -1727,7 +1782,6 @@ object ProDriveFeaturesManager {
     fun openInspectorRecordsFolder(context: Context) {
         val dir = getInspectorRecordsDir(context)
         try {
-            // Попытка 1: открыть папку через DocumentsUI (ExternalStorageProvider)
             val docId = "primary:Android/data/${context.packageName}/files/Music/InspectorRecords"
             val docUri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", docId)
             val docIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -1739,7 +1793,6 @@ object ProDriveFeaturesManager {
         } catch (_: Throwable) { }
 
         try {
-            // Попытка 2: открыть через FileProvider
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dir)
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "*/*")
