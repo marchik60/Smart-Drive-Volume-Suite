@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -79,7 +81,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,6 +99,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.smartvolume.pro.audio.MediaControlManager
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLanguage
+import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.CarFinderHelper
 import com.smartvolume.pro.data.HardwareInfo
@@ -146,6 +152,12 @@ fun MainScreen(
     var hasBtConnectPermission by remember {
         mutableStateOf(HotspotController.hasBluetoothPermission(context))
     }
+    var hasMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
 
     LaunchedEffect(Unit) {
         delay(1300L)
@@ -160,6 +172,16 @@ fun MainScreen(
                 hasMediaNotificationAccess = MediaControlManager.isNotificationListenerEnabled(context)
                 hasWriteSettingsPermission = Settings.System.canWrite(context)
                 hasBtConnectPermission = HotspotController.hasBluetoothPermission(context)
+
+                val nowHasMic = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (nowHasMic && !hasMicPermission && SettingsStore.voiceAssistantEnabled) {
+                    restartDriveService(context, reloadVoice = true)
+                }
+                hasMicPermission = nowHasMic
+
                 if (!HardwareInfo.isHeadUnit()) {
                     runCatching { CarFinderHelper.isCarBluetoothActive(context) }
                 }
@@ -181,7 +203,10 @@ fun MainScreen(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         hasBtConnectPermission = HotspotController.hasBluetoothPermission(context)
-        restartDriveService(context)
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        hasMicPermission = micGranted
+        restartDriveService(context, reloadVoice = micGranted && SettingsStore.voiceAssistantEnabled)
 
         val fineGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -196,7 +221,7 @@ fun MainScreen(
         }
     }
 
-    val requestAllPermissions = {
+    val requestAllPermissions: () -> Unit = {
         onRequestPermissions()
         runCatching {
             val needed = buildList {
@@ -219,16 +244,26 @@ fun MainScreen(
             }
             if (needed.isNotEmpty()) {
                 permissionsLauncher.launch(needed.toTypedArray())
-            } else if (!HardwareInfo.isHeadUnit() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val hasBg = ContextCompat.checkSelfPermission(
+            } else {
+                hasMicPermission = ContextCompat.checkSelfPermission(
                     context,
-                    Manifest.permission.ACCESS_BACKGROUND_LOCATION
+                    Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
-                if (!hasBg) {
-                    bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                if (hasMicPermission && SettingsStore.voiceAssistantEnabled) {
+                    restartDriveService(context, reloadVoice = true)
+                }
+                if (!HardwareInfo.isHeadUnit() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val hasBg = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.ACCESS_BACKGROUND_LOCATION
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!hasBg) {
+                        bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                    }
                 }
             }
         }
+        Unit
     }
 
     LaunchedEffect(openSettingsRequestId) {
@@ -463,6 +498,7 @@ fun MainScreen(
                                     fg = accentBlue
                                 ) {
                                     VolumeController.stepVolume(context, -1, showUi = true)
+                                    Unit
                                 }
 
                                 Surface(
@@ -471,7 +507,10 @@ fun MainScreen(
                                     modifier = Modifier
                                         .size(44.dp)
                                         .clip(CircleShape)
-                                        .clickable { VolumeController.toggleMute(context) }
+                                        .clickable {
+                                            VolumeController.toggleMute(context)
+                                            Unit
+                                        }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
@@ -489,6 +528,7 @@ fun MainScreen(
                                     fg = accentBlue
                                 ) {
                                     VolumeController.stepVolume(context, 1, showUi = true)
+                                    Unit
                                 }
                             }
                         }
@@ -615,7 +655,10 @@ fun MainScreen(
                     Spacer(Modifier.height(10.dp))
 
                     Button(
-                        onClick = { CarFinderHelper.findMyCar(context) },
+                        onClick = {
+                            CarFinderHelper.findMyCar(context)
+                            Unit
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = accentBlue)
@@ -747,10 +790,14 @@ fun MainScreen(
                         }
                         Switch(
                             checked = SettingsStore.voiceAssistantEnabled,
-                            onCheckedChange = {
-                                SettingsStore.voiceAssistantEnabled = it
+                            onCheckedChange = { enabled ->
+                                SettingsStore.voiceAssistantEnabled = enabled
                                 SettingsStore.save(context)
-                                restartDriveService(context)
+                                if (enabled && !hasMicPermission) {
+                                    requestAllPermissions()
+                                } else {
+                                    restartDriveService(context, reloadVoice = enabled)
+                                }
                             }
                         )
                     }
@@ -789,7 +836,10 @@ fun MainScreen(
                                 }
                             }
                             OutlinedButton(
-                                onClick = { HotspotController.triggerHotspotToggle(context) },
+                                onClick = {
+                                    HotspotController.triggerHotspotToggle(context)
+                                    Unit
+                                },
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
@@ -879,6 +929,7 @@ fun MainScreen(
             hasMediaNotificationAccess = hasMediaNotificationAccess,
             hasWriteSettingsPermission = hasWriteSettingsPermission,
             hasBtConnectPermission = hasBtConnectPermission,
+            hasMicPermission = hasMicPermission,
             onRequestAllPermissions = requestAllPermissions,
             onDismiss = { showSettingsDialog = false },
             cardBg = cardBg,
@@ -900,6 +951,7 @@ private fun SettingsModalDialog(
     hasMediaNotificationAccess: Boolean,
     hasWriteSettingsPermission: Boolean,
     hasBtConnectPermission: Boolean,
+    hasMicPermission: Boolean,
     onRequestAllPermissions: () -> Unit,
     onDismiss: () -> Unit,
     cardBg: Color,
@@ -909,6 +961,8 @@ private fun SettingsModalDialog(
     accentBlue: Color,
     accentGreen: Color
 ) {
+    val clipboard = LocalClipboardManager.current
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -951,7 +1005,8 @@ private fun SettingsModalDialog(
                     AppStrings.tr("Окно", "Overlay"),
                     AppStrings.tr("Голос", "Voice"),
                     AppStrings.tr("Авто и Wi-Fi", "Car & Wi-Fi"),
-                    AppStrings.tr("Pro и ID", "Pro & ID")
+                    AppStrings.tr("Pro и ID", "Pro & ID"),
+                    AppStrings.tr("Лог", "Log")
                 )
 
                 Row(
@@ -1240,10 +1295,72 @@ private fun SettingsModalDialog(
                                 checked = SettingsStore.voiceAssistantEnabled,
                                 textPrimary = textPrimary,
                                 textSecondary = textSecondary
-                            ) {
-                                SettingsStore.voiceAssistantEnabled = it
+                            ) { enabled ->
+                                SettingsStore.voiceAssistantEnabled = enabled
                                 SettingsStore.save(context)
-                                restartDriveService(context)
+                                if (enabled && !hasMicPermission) {
+                                    onRequestAllPermissions()
+                                } else {
+                                    restartDriveService(context, reloadVoice = enabled)
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = cardBorder.copy(alpha = 0.25f),
+                                border = BorderStroke(1.dp, cardBorder)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = AppStrings.tr(
+                                            "Статус микрофона: ${SettingsStore.voiceEngineStatus}",
+                                            "Microphone status: ${SettingsStore.voiceEngineStatus}"
+                                        ),
+                                        color = textPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    if (SettingsStore.lastVoiceHeard.isNotBlank()) {
+                                        Text(
+                                            text = AppStrings.tr(
+                                                "Услышано: «${SettingsStore.lastVoiceHeard}»",
+                                                "Heard: \"${SettingsStore.lastVoiceHeard}\""
+                                            ),
+                                            color = accentBlue,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val granted = ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.RECORD_AUDIO
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                            if (!granted) {
+                                                onRequestAllPermissions()
+                                            } else {
+                                                SettingsStore.voiceAssistantEnabled = true
+                                                SettingsStore.save(context)
+                                                restartDriveService(context, reloadVoice = true)
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = if (hasMicPermission) {
+                                                AppStrings.tr("Перезапустить микрофон", "Restart Microphone")
+                                            } else {
+                                                AppStrings.tr("Разрешить и включить микрофон", "Grant & Enable Microphone")
+                                            },
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
                             }
 
                             Text(
@@ -1273,27 +1390,20 @@ private fun SettingsModalDialog(
                                 }
                             }
 
-                            SettingSwitchRow(
-                                title = AppStrings.tr("Активация по имени (Wake-Word)", "Require Wake-Word"),
-                                subtitle = AppStrings.tr(
-                                    "Выполнять команды только после имени «${SettingsStore.wakeWord}»",
-                                    "Trigger only after saying \"${SettingsStore.wakeWord}\""
-                                ),
-                                checked = SettingsStore.voiceRequireWakeWord,
-                                textPrimary = textPrimary,
-                                textSecondary = textSecondary
-                            ) {
-                                SettingsStore.voiceRequireWakeWord = it
-                                SettingsStore.save(context)
-                            }
-
                             OutlinedTextField(
                                 value = SettingsStore.wakeWord,
                                 onValueChange = {
                                     SettingsStore.wakeWord = it
                                     SettingsStore.save(context)
                                 },
-                                label = { Text(AppStrings.tr("Имя ассистента", "Assistant Wake Name")) },
+                                label = {
+                                    Text(
+                                        AppStrings.tr(
+                                            "Имя ассистента (активация всегда по имени)",
+                                            "Assistant Wake Name (always required)"
+                                        )
+                                    )
+                                },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -1307,6 +1417,7 @@ private fun SettingsModalDialog(
                                             }
                                         )
                                     } catch (_: Exception) { }
+                                    Unit
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -1461,6 +1572,7 @@ private fun SettingsModalDialog(
                                             }
                                         )
                                     } catch (_: Exception) { }
+                                    Unit
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -1589,6 +1701,7 @@ private fun SettingsModalDialog(
                                             }
                                             context.startActivity(intent)
                                         } catch (_: Exception) { }
+                                        Unit
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
@@ -1613,6 +1726,7 @@ private fun SettingsModalDialog(
                                         }
                                         context.startActivity(intent)
                                     } catch (_: Exception) { }
+                                    Unit
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -1620,6 +1734,84 @@ private fun SettingsModalDialog(
                                     text = AppStrings.tr("Настройки приложения в Android", "App System Settings"),
                                     fontSize = 12.sp
                                 )
+                            }
+                        }
+
+                        5 -> {
+                            val logItems = AppLog.entries
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(AppLog.exportText()))
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = AppStrings.tr(
+                                            "Копировать (${logItems.size})",
+                                            "Copy (${logItems.size})"
+                                        ),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { AppLog.clear() },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = AppStrings.tr("Очистить", "Clear"),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFF070D19),
+                                border = BorderStroke(1.dp, cardBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(340.dp)
+                            ) {
+                                if (logItems.isEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(16.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = AppStrings.tr("Журнал событий пуст", "Event log is empty"),
+                                            color = Color(0xFF94A3B8),
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        items(logItems.asReversed()) { entry ->
+                                            val lineColor = when {
+                                                entry.contains("[ERR/") -> Color(0xFFF87171)
+                                                entry.contains("[WARN/") -> Color(0xFFFBBF24)
+                                                else -> Color(0xFFE2E8F0)
+                                            }
+                                            Text(
+                                                text = entry,
+                                                color = lineColor,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 11.sp,
+                                                lineHeight = 15.sp
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
