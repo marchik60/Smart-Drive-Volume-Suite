@@ -44,6 +44,11 @@ object SettingsStore {
     private const val PREFS_NAME = "smart_drive_suite_prefs"
     private val diskWriter = Executors.newSingleThreadExecutor()
 
+    var isInspectorRecordingNow by mutableStateOf(false)
+    var playingInspectorRecordPath by mutableStateOf<String?>(null)
+    var inspectorRecordsVersion by mutableIntStateOf(0)
+
+
     // --- Статус лицензии и режим тестировщика ---
     var licensedPlan by mutableStateOf(LicensePlan.FREE)
     var savedLicenseKey by mutableStateOf("")
