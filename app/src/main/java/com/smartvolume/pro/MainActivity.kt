@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.ScreenOrientationMode
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.service.SmartDriveService
@@ -22,7 +23,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        SettingsStore.load(this)
+
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                AppLog.e("CRASH", "Неперехваченная ошибка: ${throwable.message}", throwable)
+                getSharedPreferences("smart_drive_crash", MODE_PRIVATE)
+                    .edit()
+                    .putString("last_crash", throwable.stackTraceToString().take(3500))
+                    .commit()
+            }
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
+
+        runCatching { SettingsStore.load(this) }
         if (intent?.getBooleanExtra("OPEN_SETTINGS", false) == true) {
             openSettingsRequestId = 1
         }
@@ -32,16 +46,19 @@ class MainActivity : ComponentActivity() {
         setContent {
             val oriMode = SettingsStore.screenOrientationMode
             LaunchedEffect(oriMode) {
-                requestedOrientation = when (oriMode) {
-                    ScreenOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                    ScreenOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    ScreenOrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                runCatching {
+                    requestedOrientation = when (oriMode) {
+                        ScreenOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        ScreenOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        ScreenOrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    }
                 }
             }
 
             MainScreen(
                 openSettingsRequestId = openSettingsRequestId,
-                onRequestPermissions = { startDriveService() }
+                onRequestPermissions = { startDriveService() },
+                onExitApp = { exitApplication() }
             )
         }
     }
@@ -62,6 +79,17 @@ class MainActivity : ComponentActivity() {
             } else {
                 startService(serviceIntent)
             }
-        } catch (_: Exception) { }
+        } catch (_: Throwable) { }
+    }
+
+    private fun exitApplication() {
+        try {
+            val stopIntent = Intent(this, SmartDriveService::class.java).apply {
+                action = SmartDriveService.ACTION_STOP_SERVICE
+            }
+            startService(stopIntent)
+            stopService(Intent(this, SmartDriveService::class.java))
+        } catch (_: Throwable) { }
+        finishAffinity()
     }
 }
