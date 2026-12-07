@@ -82,6 +82,7 @@ class SmartDriveService : Service(), LocationListener {
     private var latestGpsFilteredBoost = 0
     private var lastCanTime = 0L
     private var lastCanSpeed = 0f
+    private var lastActiveMovementTime = System.currentTimeMillis()
 
     private var hasDrivenSinceStart = false
     private var stoppedSince = 0L
@@ -196,6 +197,7 @@ class SmartDriveService : Service(), LocationListener {
         val devAddr = try { device?.address } catch (_: Throwable) { null }
         if (!CarFinderHelper.matchesConfiguredCarDevice(devName, devAddr)) return
 
+        lastActiveMovementTime = System.currentTimeMillis()
         if (!SettingsStore.isCarConnected) {
             SettingsStore.isCarConnected = true
             AppLog.i("BT", "Соединение с авто установлено: ${devName ?: devAddr ?: "Bluetooth"}")
@@ -203,11 +205,6 @@ class SmartDriveService : Service(), LocationListener {
         if (SettingsStore.autoHotspotOnBt && !HardwareInfo.isHeadUnit()) {
             AppLog.i("HOTSPOT", "Автозапуск раздачи Wi-Fi по Bluetooth...")
             HotspotController.triggerHotspotToggle(this, true)
-            handler.postDelayed({
-                if (!SettingsStore.isHotspotActive) {
-                    HotspotController.triggerHotspotToggle(this, true)
-                }
-            }, 1800L)
         }
     }
 
@@ -323,7 +320,16 @@ class SmartDriveService : Service(), LocationListener {
                     SettingsStore.voiceEngineStatus = AppStrings.tr("Нет разрешения на микрофон!", "Microphone permission denied!")
                     return
                 }
-                acquireVoiceWakeLock()
+
+                // На смартфоне не держим WakeLock, если авто не подключено по BT и нет движения более 10 минут
+                val idleMs = System.currentTimeMillis() - lastActiveMovementTime
+                val shouldHoldWakeLock = HardwareInfo.isHeadUnit() || SettingsStore.isCarConnected || idleMs < 600_000L
+                if (shouldHoldWakeLock) {
+                    acquireVoiceWakeLock()
+                } else {
+                    releaseVoiceWakeLock()
+                }
+
                 if (forceRestart && isVoiceEngineStarted) {
                     engine.stop()
                     isVoiceEngineStarted = false
@@ -484,6 +490,9 @@ class SmartDriveService : Service(), LocationListener {
         }
 
         SettingsStore.currentSpeedKmh = calibratedSpeed
+        if (calibratedSpeed >= 5f) {
+            lastActiveMovementTime = now
+        }
         if (calibratedSpeed >= 12f) {
             hasDrivenSinceStart = true
         }
@@ -641,16 +650,21 @@ class SmartDriveService : Service(), LocationListener {
         val h = dm.heightPixels
 
         val anchor = SettingsStore.overlaySnapAnchor
-            ?: return SettingsStore.overlayX.coerceIn(0, (w - 120).coerceAtLeast(0)) to
-                SettingsStore.overlayY.coerceIn(0, (h - 120).coerceAtLeast(0))
+        if (anchor == null) {
+            val clampedX = SettingsStore.overlayX.coerceIn(0, (w - 110).coerceAtLeast(0))
+            val clampedY = SettingsStore.overlayY.coerceIn(0, (h - 110).coerceAtLeast(0))
+            SettingsStore.overlayX = clampedX
+            SettingsStore.overlayY = clampedY
+            return clampedX to clampedY
+        }
 
         val (x, y) = when (anchor) {
-            SnapAnchor.LEFT -> 12 to SettingsStore.overlayY.coerceIn(80, (h - 320).coerceAtLeast(80))
-            SnapAnchor.CENTER_V -> ((w / 2) - 70) to SettingsStore.overlayY.coerceIn(80, (h - 320).coerceAtLeast(80))
-            SnapAnchor.RIGHT -> (w - 150).coerceAtLeast(12) to SettingsStore.overlayY.coerceIn(80, (h - 320).coerceAtLeast(80))
-            SnapAnchor.TOP -> SettingsStore.overlayX.coerceIn(24, (w - 420).coerceAtLeast(24)) to 70
-            SnapAnchor.CENTER_H -> SettingsStore.overlayX.coerceIn(24, (w - 420).coerceAtLeast(24)) to ((h / 2) - 70)
-            SnapAnchor.BOTTOM -> SettingsStore.overlayX.coerceIn(24, (w - 420).coerceAtLeast(24)) to (h - 180).coerceAtLeast(70)
+            SnapAnchor.LEFT -> 12 to SettingsStore.overlayY.coerceIn(60, (h - 280).coerceAtLeast(60))
+            SnapAnchor.CENTER_V -> ((w / 2) - 70) to SettingsStore.overlayY.coerceIn(60, (h - 280).coerceAtLeast(60))
+            SnapAnchor.RIGHT -> (w - 140).coerceAtLeast(12) to SettingsStore.overlayY.coerceIn(60, (h - 280).coerceAtLeast(60))
+            SnapAnchor.TOP -> SettingsStore.overlayX.coerceIn(24, (w - 380).coerceAtLeast(24)) to 60
+            SnapAnchor.CENTER_H -> SettingsStore.overlayX.coerceIn(24, (w - 380).coerceAtLeast(24)) to ((h / 2) - 70)
+            SnapAnchor.BOTTOM -> SettingsStore.overlayX.coerceIn(24, (w - 380).coerceAtLeast(24)) to (h - 160).coerceAtLeast(60)
         }
         SettingsStore.overlayX = x
         SettingsStore.overlayY = y
@@ -934,8 +948,6 @@ class SmartDriveService : Service(), LocationListener {
         }
         val notification = buildNotification()
 
-        // На Android 14+ (API 34+) указываем типы FGS при наличии разрешений;
-        // на Android 10..13 (включая магнитолы Teyes CC3) вызываем стандартный startForeground
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val allowBgSensitiveTypes = !fromBoot || Settings.canDrawOverlays(this)
             var serviceTypes = 0
