@@ -117,6 +117,7 @@ import com.smartvolume.pro.data.SpeedSourceMode
 import com.smartvolume.pro.data.ThemeScheduleMode
 import com.smartvolume.pro.data.VoiceLanguage
 import com.smartvolume.pro.network.HotspotController
+import com.smartvolume.pro.service.MediaNotificationListener
 import com.smartvolume.pro.service.ProDriveFeaturesManager
 import com.smartvolume.pro.service.SmartDriveService
 import java.util.Locale
@@ -132,6 +133,7 @@ fun MainScreen(
     openSettingsOnLaunch: Boolean = false
 ) {
     val context = LocalContext.current
+    var mainUiRevision by remember { mutableIntStateOf(0) }
     val isNight = SettingsStore.isNightActive
 
     val bgPrimary = if (isNight) Color(0xFF070D19) else Color(0xFFF1F5F9)
@@ -144,15 +146,17 @@ fun MainScreen(
     val accentAmber = if (isNight) Color(0xFFFBBF24) else Color(0xFFD97706)
     val accentRed = if (isNight) Color(0xFFF87171) else Color(0xFFDC2626)
 
-    var showSplash by remember { mutableStateOf(true) }
-    var showSettingsDialog by remember {
-        mutableStateOf(openSettingsRequestId > 0 || openSettingsOnLaunch)
-    }
+    val openedDirectlyToSettings = openSettingsRequestId > 0 || openSettingsOnLaunch
+    var showSplash by remember { mutableStateOf(!openedDirectlyToSettings) }
+    var showSettingsDialog by remember { mutableStateOf(openedDirectlyToSettings) }
     var selectedTab by remember { mutableIntStateOf(0) }
 
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasMediaNotificationAccess by remember {
-        mutableStateOf(MediaControlManager.isNotificationListenerEnabled(context))
+        mutableStateOf(
+            MediaNotificationListener.isConnected ||
+                MediaControlManager.isNotificationListenerEnabled(context)
+        )
     }
     var hasWriteSettingsPermission by remember { mutableStateOf(Settings.System.canWrite(context)) }
     var hasBtConnectPermission by remember {
@@ -166,8 +170,10 @@ fun MainScreen(
     }
 
     LaunchedEffect(Unit) {
-        delay(1300L)
-        showSplash = false
+        if (showSplash) {
+            delay(1300L)
+            showSplash = false
+        }
     }
 
     DisposableEffect(context) {
@@ -175,7 +181,8 @@ fun MainScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPermission = Settings.canDrawOverlays(context)
-                hasMediaNotificationAccess = MediaControlManager.isNotificationListenerEnabled(context)
+                hasMediaNotificationAccess = MediaNotificationListener.isConnected ||
+                    MediaControlManager.isNotificationListenerEnabled(context)
                 hasWriteSettingsPermission = Settings.System.canWrite(context)
                 hasBtConnectPermission = HotspotController.hasBluetoothPermission(context)
 
@@ -191,18 +198,13 @@ fun MainScreen(
                 if (!HardwareInfo.isHeadUnit()) {
                     runCatching { CarFinderHelper.isCarBluetoothActive(context) }
                 }
+                mainUiRevision++
             }
         }
         lifecycleOwner?.lifecycle?.addObserver(observer)
         onDispose {
             lifecycleOwner?.lifecycle?.removeObserver(observer)
         }
-    }
-
-    val bgLocationLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) {
-        restartDriveService(context)
     }
 
     val permissionsLauncher = rememberLauncherForActivityResult(
@@ -213,18 +215,7 @@ fun MainScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         hasMicPermission = micGranted
         restartDriveService(context, reloadVoice = micGranted && SettingsStore.voiceAssistantEnabled)
-
-        val fineGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (fineGranted && !HardwareInfo.isHeadUnit() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val hasBg = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACCESS_BACKGROUND_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!hasBg) {
-                runCatching { bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) }
-            }
-        }
+        mainUiRevision++
     }
 
     val requestAllPermissions: () -> Unit = {
@@ -276,6 +267,8 @@ fun MainScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        // Привязываем перерисовку экрана к mainUiRevision
+        val revisionTick = mainUiRevision
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = bgPrimary
@@ -318,7 +311,7 @@ fun MainScreen(
                                 }
                             ) {
                                 Text(
-                                    text = if (SettingsStore.isProActive) "PRO" else "FREE",
+                                    text = if (SettingsStore.isProActive || revisionTick < 0) "PRO" else "FREE",
                                     color = if (SettingsStore.isProActive) accentAmber else textSecondary,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -342,6 +335,7 @@ fun MainScreen(
                                         AppLanguage.EN -> AppLanguage.AUTO
                                     }
                                     SettingsStore.save(context)
+                                    mainUiRevision++
                                 }
                             ) {
                                 Text(
@@ -497,6 +491,7 @@ fun MainScreen(
                                 onCheckedChange = {
                                     SettingsStore.isEnabled = it
                                     SettingsStore.save(context)
+                                    mainUiRevision++
                                 }
                             )
                         }
@@ -550,7 +545,7 @@ fun MainScreen(
                                     fg = accentBlue
                                 ) {
                                     VolumeController.stepVolume(context, -1, showUi = true)
-                                    Unit
+                                    mainUiRevision++
                                 }
 
                                 Surface(
@@ -561,7 +556,7 @@ fun MainScreen(
                                         .clip(CircleShape)
                                         .clickable {
                                             VolumeController.toggleMute(context)
-                                            Unit
+                                            mainUiRevision++
                                         }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
@@ -580,7 +575,7 @@ fun MainScreen(
                                     fg = accentBlue
                                 ) {
                                     VolumeController.stepVolume(context, 1, showUi = true)
-                                    Unit
+                                    mainUiRevision++
                                 }
                             }
                         }
@@ -636,6 +631,7 @@ fun MainScreen(
                                     } else {
                                         SettingsStore.applyPreset(mode)
                                         SettingsStore.save(context)
+                                        mainUiRevision++
                                     }
                                 }
                             ) {
@@ -705,7 +701,7 @@ fun MainScreen(
                     Button(
                         onClick = {
                             CarFinderHelper.findMyCar(context)
-                            Unit
+                            mainUiRevision++
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
@@ -784,6 +780,7 @@ fun MainScreen(
                                 }
                                 SettingsStore.overlayEnabled = enabled
                                 SettingsStore.save(context)
+                                mainUiRevision++
                             }
                         )
                     }
@@ -840,6 +837,7 @@ fun MainScreen(
                             onCheckedChange = { enabled ->
                                 SettingsStore.voiceAssistantEnabled = enabled
                                 SettingsStore.save(context)
+                                mainUiRevision++
                                 if (enabled && !hasMicPermission) {
                                     requestAllPermissions()
                                 } else {
@@ -885,7 +883,7 @@ fun MainScreen(
                             OutlinedButton(
                                 onClick = {
                                     HotspotController.triggerHotspotToggle(context)
-                                    Unit
+                                    mainUiRevision++
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
@@ -977,7 +975,10 @@ fun MainScreen(
             hasBtConnectPermission = hasBtConnectPermission,
             hasMicPermission = hasMicPermission,
             onRequestAllPermissions = requestAllPermissions,
-            onDismiss = { showSettingsDialog = false },
+            onDismiss = {
+                mainUiRevision++
+                showSettingsDialog = false
+            },
             cardBg = cardBg,
             cardBorder = cardBorder,
             textPrimary = textPrimary,
@@ -1010,7 +1011,8 @@ private fun SettingsModalDialog(
     accentAmber: Color
 ) {
     val clipboard = LocalClipboardManager.current
-    val isPro = SettingsStore.isProActive
+    var dialogUiRevision by remember { mutableIntStateOf(0) }
+    val isPro = SettingsStore.isProActive || dialogUiRevision < 0
 
     var freeNoticeMessage by remember { mutableStateOf("") }
     var licenseInput by remember { mutableStateOf(SettingsStore.savedLicenseKey) }
@@ -1028,6 +1030,7 @@ private fun SettingsModalDialog(
             } else {
                 AppStrings.tr("Ошибка чтения файла настроек.", "Failed to read backup file.")
             }
+            dialogUiRevision++
         }
     }
 
@@ -1035,11 +1038,13 @@ private fun SettingsModalDialog(
         if (SettingsStore.isProActive) {
             freeNoticeMessage = ""
             action()
+            dialogUiRevision++
         } else {
             freeNoticeMessage = AppStrings.tr(
                 "У Вас FREE версия. Эта функция доступна в PRO — активируйте её во вкладке PRO / ID.",
                 "You have the FREE version. This feature requires PRO — activate it in the PRO / ID tab."
             )
+            dialogUiRevision++
         }
     }
 
@@ -1207,6 +1212,7 @@ private fun SettingsModalDialog(
                                         onClick = {
                                             SettingsStore.applyPreset(mode)
                                             SettingsStore.save(context)
+                                            dialogUiRevision++
                                         },
                                         label = { Text(label) }
                                     )
@@ -1219,6 +1225,7 @@ private fun SettingsModalDialog(
                                 context = context,
                                 isPro = isPro,
                                 onProBlocked = { requireProOrWarn {} },
+                                onCurveModified = { dialogUiRevision++ },
                                 cardBorder = cardBorder,
                                 textPrimary = textPrimary,
                                 textSecondary = textSecondary,
@@ -1286,6 +1293,7 @@ private fun SettingsModalDialog(
                                 ) {
                                     SettingsStore.safeStartVolume = it.roundToInt()
                                     SettingsStore.save(context)
+                                    dialogUiRevision++
                                 }
                             }
 
@@ -1385,6 +1393,7 @@ private fun SettingsModalDialog(
                             ) { enabled ->
                                 SettingsStore.voiceAssistantEnabled = enabled
                                 SettingsStore.save(context)
+                                dialogUiRevision++
                                 if (enabled && !hasMicPermission) {
                                     onRequestAllPermissions()
                                 } else {
@@ -1397,6 +1406,7 @@ private fun SettingsModalDialog(
                                 onValueChange = {
                                     SettingsStore.wakeWord = it
                                     SettingsStore.save(context)
+                                    dialogUiRevision++
                                 },
                                 label = {
                                     Text(
@@ -1424,6 +1434,7 @@ private fun SettingsModalDialog(
                                         onClick = {
                                             SettingsStore.voiceLanguage = langMode
                                             SettingsStore.save(context)
+                                            dialogUiRevision++
                                             restartDriveService(context, reloadVoice = true)
                                         },
                                         label = { Text(label) }
@@ -1442,6 +1453,7 @@ private fun SettingsModalDialog(
                                     } else {
                                         SettingsStore.voiceAssistantEnabled = true
                                         SettingsStore.save(context)
+                                        dialogUiRevision++
                                         restartDriveService(context, reloadVoice = true)
                                     }
                                 },
@@ -1576,16 +1588,39 @@ private fun SettingsModalDialog(
                                                 .horizontalScroll(rememberScrollState()),
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            SettingsStore.navAnchors.forEach { anchor ->
-                                                FilterChip(
-                                                    selected = isPro,
-                                                    onClick = {
-                                                        requireProOrWarn {
-                                                            ProDriveFeaturesManager.launchNavigationToAnchor(context, anchor.name)
-                                                        }
-                                                    },
-                                                    label = { Text("📍 ${anchor.name}", fontSize = 11.sp) }
-                                                )
+                                            SettingsStore.navAnchors.toList().forEach { anchor ->
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    FilterChip(
+                                                        selected = isPro,
+                                                        onClick = {
+                                                            requireProOrWarn {
+                                                                ProDriveFeaturesManager.launchNavigationToAnchor(context, anchor.name)
+                                                            }
+                                                        },
+                                                        label = { Text("📍 ${anchor.name}", fontSize = 11.sp) }
+                                                    )
+                                                    IconButton(
+                                                        onClick = {
+                                                            requireProOrWarn {
+                                                                SettingsStore.navAnchors.removeAll {
+                                                                    it.name.equals(anchor.name, ignoreCase = true)
+                                                                }
+                                                                SettingsStore.save(context)
+                                                            }
+                                                        },
+                                                        modifier = Modifier.size(24.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Close,
+                                                            contentDescription = "Delete Anchor",
+                                                            tint = textSecondary,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1628,6 +1663,7 @@ private fun SettingsModalDialog(
                                 }
                                 SettingsStore.overlayEnabled = it
                                 SettingsStore.save(context)
+                                dialogUiRevision++
                             }
 
                             Text(
@@ -1642,6 +1678,7 @@ private fun SettingsModalDialog(
                                     onClick = {
                                         SettingsStore.overlayOrientation = OverlayOrientation.VERTICAL
                                         SettingsStore.save(context)
+                                        dialogUiRevision++
                                     },
                                     label = { Text(AppStrings.tr("Вертикально", "Vertical")) }
                                 )
@@ -1650,6 +1687,7 @@ private fun SettingsModalDialog(
                                     onClick = {
                                         SettingsStore.overlayOrientation = OverlayOrientation.HORIZONTAL
                                         SettingsStore.save(context)
+                                        dialogUiRevision++
                                     },
                                     label = { Text(AppStrings.tr("Горизонтально", "Horizontal")) }
                                 )
@@ -1784,6 +1822,7 @@ private fun SettingsModalDialog(
                             ) {
                                 SettingsStore.autoParkingSaveEnabled = it
                                 SettingsStore.save(context)
+                                dialogUiRevision++
                             }
 
                             OutlinedTextField(
@@ -1792,6 +1831,7 @@ private fun SettingsModalDialog(
                                     SettingsStore.carBluetoothName = it
                                     if (it.isBlank()) SettingsStore.targetCarBtAddress = ""
                                     SettingsStore.save(context)
+                                    dialogUiRevision++
                                 },
                                 label = { Text(AppStrings.tr("Имя Bluetooth авто (фильтр)", "Car Bluetooth Name Filter")) },
                                 singleLine = true,
@@ -1820,6 +1860,7 @@ private fun SettingsModalDialog(
                                                 SettingsStore.carBluetoothName = name
                                                 SettingsStore.save(context)
                                                 CarFinderHelper.isCarBluetoothActive(context)
+                                                dialogUiRevision++
                                             },
                                             label = { Text(name, fontSize = 11.sp) }
                                         )
@@ -1972,6 +2013,7 @@ private fun SettingsModalDialog(
                                             onClick = {
                                                 SettingsStore.speedLimitKmh = lim
                                                 SettingsStore.save(context)
+                                                dialogUiRevision++
                                             },
                                             label = { Text("$lim км/ч", fontSize = 11.sp) }
                                         )
@@ -2024,6 +2066,7 @@ private fun SettingsModalDialog(
                                             if (it.length <= 6) {
                                                 SettingsStore.valetPinCode = it
                                                 SettingsStore.save(context)
+                                                dialogUiRevision++
                                             }
                                         },
                                         label = { Text(AppStrings.tr("PIN-код для режима «Автомойка»", "Valet Guard PIN Code")) },
@@ -2092,6 +2135,7 @@ private fun SettingsModalDialog(
                                         } else {
                                             ProDriveFeaturesManager.startInspectorRecording(context)
                                         }
+                                        dialogUiRevision++
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
@@ -2175,6 +2219,7 @@ private fun SettingsModalDialog(
                                         onClick = {
                                             SettingsStore.themeScheduleMode = mode
                                             SettingsStore.save(context)
+                                            dialogUiRevision++
                                         },
                                         label = { Text(label) }
                                     )
@@ -2191,6 +2236,7 @@ private fun SettingsModalDialog(
                                 ) {
                                     SettingsStore.manualDarkTheme = it
                                     SettingsStore.save(context)
+                                    dialogUiRevision++
                                 }
                             }
 
@@ -2211,6 +2257,7 @@ private fun SettingsModalDialog(
                                         onClick = {
                                             SettingsStore.screenOrientationMode = ori
                                             SettingsStore.save(context)
+                                            dialogUiRevision++
                                         },
                                         label = { Text(label) }
                                     )
@@ -2229,6 +2276,7 @@ private fun SettingsModalDialog(
                             ) {
                                 SettingsStore.autoStartOnBoot = it
                                 SettingsStore.save(context)
+                                dialogUiRevision++
                             }
 
                             DividerLine(cardBorder)
@@ -2342,6 +2390,7 @@ private fun SettingsModalDialog(
                                             selected = !SettingsStore.testerForceProMode,
                                             onClick = {
                                                 ProLicenseManager.setTesterProMode(context, enabled = false)
+                                                dialogUiRevision++
                                             },
                                             label = {
                                                 Text(
@@ -2355,6 +2404,7 @@ private fun SettingsModalDialog(
                                             selected = SettingsStore.testerForceProMode,
                                             onClick = {
                                                 ProLicenseManager.setTesterProMode(context, enabled = true)
+                                                dialogUiRevision++
                                             },
                                             label = {
                                                 Text(
@@ -2474,6 +2524,7 @@ private fun SettingsModalDialog(
                                             "Invalid key for ID $deviceId"
                                         )
                                     }
+                                    dialogUiRevision++
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = ButtonDefaults.buttonColors(containerColor = accentAmber)
@@ -2519,7 +2570,10 @@ private fun SettingsModalDialog(
                                     )
                                 }
                                 OutlinedButton(
-                                    onClick = { AppLog.clear() },
+                                    onClick = {
+                                        AppLog.clear()
+                                        dialogUiRevision++
+                                    },
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text(
@@ -2713,6 +2767,7 @@ private fun InteractiveSpeedCurveEditor(
     context: Context,
     isPro: Boolean,
     onProBlocked: () -> Unit,
+    onCurveModified: () -> Unit,
     cardBorder: Color,
     textPrimary: Color,
     textSecondary: Color,
@@ -2872,6 +2927,7 @@ private fun InteractiveSpeedCurveEditor(
                                     }
                                     SettingsStore.activePreset = PresetMode.CUSTOM
                                     SettingsStore.save(context)
+                                    onCurveModified()
                                 }
                             )
                         }
@@ -2988,10 +3044,20 @@ private fun InteractiveSpeedCurveEditor(
                         fontSize = 11.sp
                     )
                     SmallStepChip("−5") {
-                        if (!isPro) onProBlocked() else adjustSelectedPoint(context, selectedNode, -5, 0)
+                        if (!isPro) {
+                            onProBlocked()
+                        } else {
+                            adjustSelectedPoint(context, selectedNode, -5, 0)
+                            onCurveModified()
+                        }
                     }
                     SmallStepChip("+5") {
-                        if (!isPro) onProBlocked() else adjustSelectedPoint(context, selectedNode, 5, 0)
+                        if (!isPro) {
+                            onProBlocked()
+                        } else {
+                            adjustSelectedPoint(context, selectedNode, 5, 0)
+                            onCurveModified()
+                        }
                     }
                 }
 
@@ -3005,10 +3071,20 @@ private fun InteractiveSpeedCurveEditor(
                         fontSize = 11.sp
                     )
                     SmallStepChip("−1") {
-                        if (!isPro) onProBlocked() else adjustSelectedPoint(context, selectedNode, 0, -1)
+                        if (!isPro) {
+                            onProBlocked()
+                        } else {
+                            adjustSelectedPoint(context, selectedNode, 0, -1)
+                            onCurveModified()
+                        }
                     }
                     SmallStepChip("+1") {
-                        if (!isPro) onProBlocked() else adjustSelectedPoint(context, selectedNode, 0, 1)
+                        if (!isPro) {
+                            onProBlocked()
+                        } else {
+                            adjustSelectedPoint(context, selectedNode, 0, 1)
+                            onCurveModified()
+                        }
                     }
                 }
             }
