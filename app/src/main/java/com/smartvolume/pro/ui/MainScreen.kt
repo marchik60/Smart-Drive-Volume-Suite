@@ -44,8 +44,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WifiTethering
@@ -101,10 +103,13 @@ import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLanguage
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
+import com.smartvolume.pro.data.BackupManager
 import com.smartvolume.pro.data.CarFinderHelper
 import com.smartvolume.pro.data.HardwareInfo
+import com.smartvolume.pro.data.NavAnchorPoint
 import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.PresetMode
+import com.smartvolume.pro.data.ProLicenseManager
 import com.smartvolume.pro.data.ScreenOrientationMode
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.SnapAnchor
@@ -112,6 +117,7 @@ import com.smartvolume.pro.data.SpeedSourceMode
 import com.smartvolume.pro.data.ThemeScheduleMode
 import com.smartvolume.pro.data.VoiceLanguage
 import com.smartvolume.pro.network.HotspotController
+import com.smartvolume.pro.service.ProDriveFeaturesManager
 import com.smartvolume.pro.service.SmartDriveService
 import java.util.Locale
 import kotlin.math.hypot
@@ -252,15 +258,6 @@ fun MainScreen(
                 if (hasMicPermission && SettingsStore.voiceAssistantEnabled) {
                     restartDriveService(context, reloadVoice = true)
                 }
-                if (!HardwareInfo.isHeadUnit() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val hasBg = ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.ACCESS_BACKGROUND_LOCATION
-                    ) == PackageManager.PERMISSION_GRANTED
-                    if (!hasBg) {
-                        bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-                    }
-                }
             }
         }
         Unit
@@ -291,21 +288,41 @@ fun MainScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Верхняя панель: заголовок, язык, Настройки, Выход
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Smart Drive Suite v. 2.0",
-                            color = textPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Smart Drive Suite",
+                                color = textPrimary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (SettingsStore.isProActive) accentAmber.copy(alpha = 0.22f) else cardBorder,
+                                modifier = Modifier.clickable {
+                                    selectedTab = 6
+                                    showSettingsDialog = true
+                                }
+                            ) {
+                                Text(
+                                    text = if (SettingsStore.isProActive) "PRO" else "FREE",
+                                    color = if (SettingsStore.isProActive) accentAmber else textSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = "${SettingsStore.audioControlMethod.name} • 0..${SettingsStore.maxVolumeSteps}",
                             color = accentBlue,
@@ -336,7 +353,7 @@ fun MainScreen(
                                 color = textPrimary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
                             )
                         }
 
@@ -373,7 +390,7 @@ fun MainScreen(
                             modifier = Modifier.clickable { onExitApp() }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -394,7 +411,23 @@ fun MainScreen(
                     }
                 }
 
-                // Карточка спидометра, громкости и профилей звука
+                if (SettingsStore.isWeatherIceAlertActive && SettingsStore.weatherWarningText.length > 6) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = accentAmber.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "❄️ ${SettingsStore.weatherWarningText}",
+                            color = accentAmber,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
                 DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -536,7 +569,6 @@ fun MainScreen(
 
                     DividerLine(cardBorder)
 
-                    // Быстрое переключение профилей звука прямо на главном экране
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -568,7 +600,7 @@ fun MainScreen(
                             PresetMode.CITY to AppStrings.tr("Город", "City"),
                             PresetMode.HIGHWAY to AppStrings.tr("Трасса", "Highway"),
                             PresetMode.QUIET to AppStrings.tr("Комфорт", "Quiet"),
-                            PresetMode.CUSTOM to AppStrings.tr("Свой", "Custom")
+                            PresetMode.CUSTOM to AppStrings.tr("Свой (PRO)", "Custom (PRO)")
                         ).forEach { (mode, label) ->
                             val selected = SettingsStore.activePreset == mode
                             Surface(
@@ -580,8 +612,6 @@ fun MainScreen(
                                 ),
                                 modifier = Modifier.clickable {
                                     if (mode == PresetMode.CUSTOM) {
-                                        SettingsStore.activePreset = PresetMode.CUSTOM
-                                        SettingsStore.save(context)
                                         selectedTab = 0
                                         showSettingsDialog = true
                                     } else {
@@ -602,7 +632,6 @@ fun MainScreen(
                     }
                 }
 
-                // Карточка поиска автомобиля
                 DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -692,8 +721,8 @@ fun MainScreen(
                             )
                         }
                         else -> AppStrings.tr(
-                            "При подключении по Bluetooth координаты определяются автоматически",
-                            "Coordinates are saved automatically when connected via Bluetooth"
+                            "При отключении Bluetooth авто координаты сохраняются автоматически",
+                            "Coordinates are saved automatically when car Bluetooth disconnects"
                         )
                     }
 
@@ -705,7 +734,6 @@ fun MainScreen(
                     )
                 }
 
-                // Карточка быстрых модулей
                 DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -762,8 +790,8 @@ fun MainScreen(
                             Column {
                                 Text(
                                     text = AppStrings.tr(
-                                        "Голосовой помощник (${SettingsStore.resolveVoiceLocaleTag()})",
-                                        "Voice Assistant (${SettingsStore.resolveVoiceLocaleTag()})"
+                                        "Голосовой помощник («${SettingsStore.wakeWord}»)",
+                                        "Voice Assistant (\"${SettingsStore.wakeWord}\")"
                                     ),
                                     color = textPrimary,
                                     fontSize = 14.sp,
@@ -857,7 +885,6 @@ fun MainScreen(
             }
         }
 
-        // Стартовая заставка при запуске (пропускается нажатием)
         AnimatedVisibility(
             visible = showSplash,
             enter = fadeIn(),
@@ -937,7 +964,8 @@ fun MainScreen(
             textPrimary = textPrimary,
             textSecondary = textSecondary,
             accentBlue = accentBlue,
-            accentGreen = accentGreen
+            accentGreen = accentGreen,
+            accentAmber = accentAmber
         )
     }
 }
@@ -959,9 +987,42 @@ private fun SettingsModalDialog(
     textPrimary: Color,
     textSecondary: Color,
     accentBlue: Color,
-    accentGreen: Color
+    accentGreen: Color,
+    accentAmber: Color
 ) {
     val clipboard = LocalClipboardManager.current
+    val isPro = SettingsStore.isProActive
+
+    var freeNoticeMessage by remember { mutableStateOf("") }
+    var licenseInput by remember { mutableStateOf(SettingsStore.savedLicenseKey) }
+    var licenseFeedback by remember { mutableStateOf("") }
+    var newAnchorName by remember { mutableStateOf("") }
+    var valetUnlockPinInput by remember { mutableStateOf("") }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val ok = BackupManager.importBackupFromUri(context, uri)
+            freeNoticeMessage = if (ok) {
+                AppStrings.tr("Профиль настроек успешно загружен из файла!", "Settings backup imported successfully!")
+            } else {
+                AppStrings.tr("Ошибка чтения файла настроек.", "Failed to read backup file.")
+            }
+        }
+    }
+
+    fun requireProOrWarn(action: () -> Unit) {
+        if (SettingsStore.isProActive) {
+            freeNoticeMessage = ""
+            action()
+        } else {
+            freeNoticeMessage = AppStrings.tr(
+                "У Вас FREE версия. Эта функция доступна в PRO — активируйте её во вкладке PRO / ID.",
+                "You have the FREE version. This feature requires PRO — activate it in the PRO / ID tab."
+            )
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -985,12 +1046,30 @@ private fun SettingsModalDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = AppStrings.tr("Настройки Smart Drive Suite", "Smart Drive Suite Settings"),
-                        color = textPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = AppStrings.tr("Настройки", "Settings"),
+                            color = textPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isPro) accentAmber.copy(alpha = 0.22f) else cardBorder
+                        ) {
+                            Text(
+                                text = if (isPro) "PRO" else "FREE",
+                                color = if (isPro) accentAmber else textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
                     IconButton(onClick = onDismiss) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -1002,10 +1081,12 @@ private fun SettingsModalDialog(
 
                 val tabs = listOf(
                     AppStrings.tr("Звук", "Audio"),
-                    AppStrings.tr("Окно", "Overlay"),
                     AppStrings.tr("Голос", "Voice"),
+                    AppStrings.tr("Окно", "Overlay"),
                     AppStrings.tr("Авто и Wi-Fi", "Car & Wi-Fi"),
-                    AppStrings.tr("Pro и ID", "Pro & ID"),
+                    AppStrings.tr("Безопасность", "Safety"),
+                    AppStrings.tr("Система", "System"),
+                    "PRO / ID",
                     AppStrings.tr("Лог", "Log")
                 )
 
@@ -1016,15 +1097,63 @@ private fun SettingsModalDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     tabs.forEachIndexed { idx, title ->
+                        val isProTab = idx == 6
                         FilterChip(
                             selected = selectedTab == idx,
-                            onClick = { onSelectTab(idx) },
-                            label = { Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                            onClick = {
+                                freeNoticeMessage = ""
+                                onSelectTab(idx)
+                            },
+                            label = {
+                                Text(
+                                    text = title,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isProTab) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    color = if (isProTab && selectedTab != idx) accentAmber else Color.Unspecified
+                                )
+                            }
                         )
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                if (freeNoticeMessage.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = accentAmber.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = freeNoticeMessage,
+                                color = textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            if (!isPro && selectedTab != 6) {
+                                OutlinedButton(
+                                    onClick = {
+                                        freeNoticeMessage = ""
+                                        onSelectTab(6)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("PRO / ID", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
 
                 Column(
                     modifier = Modifier
@@ -1033,9 +1162,12 @@ private fun SettingsModalDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     when (selectedTab) {
+                        // ==========================================
+                        // 0. ЗВУК (FREE сверху -> [ PRO ] -> PRO снизу)
+                        // ==========================================
                         0 -> {
                             Text(
-                                text = AppStrings.tr("Профиль кривой скорости", "Speed Curve Preset"),
+                                text = AppStrings.tr("Базовые профили автогромкости", "Base Speed Volume Presets"),
                                 color = textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp
@@ -1049,8 +1181,7 @@ private fun SettingsModalDialog(
                                 listOf(
                                     PresetMode.CITY to AppStrings.tr("Город", "City"),
                                     PresetMode.HIGHWAY to AppStrings.tr("Трасса", "Highway"),
-                                    PresetMode.QUIET to AppStrings.tr("Комфорт", "Quiet"),
-                                    PresetMode.CUSTOM to AppStrings.tr("Свой", "Custom")
+                                    PresetMode.QUIET to AppStrings.tr("Комфорт", "Quiet")
                                 ).forEach { (mode, label) ->
                                     FilterChip(
                                         selected = SettingsStore.activePreset == mode,
@@ -1063,9 +1194,12 @@ private fun SettingsModalDialog(
                                 }
                             }
 
-                            // Интерактивный график настройки кривой громкости от скорости
+                            ProSectionDivider(accentAmber = accentAmber)
+
                             InteractiveSpeedCurveEditor(
                                 context = context,
+                                isPro = isPro,
+                                onProBlocked = { requireProOrWarn {} },
                                 cardBorder = cardBorder,
                                 textPrimary = textPrimary,
                                 textSecondary = textSecondary,
@@ -1081,9 +1215,11 @@ private fun SettingsModalDialog(
                                 value = SettingsStore.smoothingSeconds.toFloat(),
                                 range = 1f..6f,
                                 textColor = textPrimary
-                            ) {
-                                SettingsStore.smoothingSeconds = it.roundToInt()
-                                SettingsStore.save(context)
+                            ) { v ->
+                                requireProOrWarn {
+                                    SettingsStore.smoothingSeconds = v.roundToInt()
+                                    SettingsStore.save(context)
+                                }
                             }
 
                             SettingSlider(
@@ -1094,26 +1230,32 @@ private fun SettingsModalDialog(
                                 value = SettingsStore.speedCalibrationPercent.toFloat(),
                                 range = -20f..20f,
                                 textColor = textPrimary
-                            ) {
-                                SettingsStore.speedCalibrationPercent = it.roundToInt()
-                                SettingsStore.save(context)
+                            ) { v ->
+                                requireProOrWarn {
+                                    SettingsStore.speedCalibrationPercent = v.roundToInt()
+                                    SettingsStore.save(context)
+                                }
                             }
 
-                            SettingSwitchRow(
+                            ProSwitchRow(
                                 title = AppStrings.tr("Безопасный старт", "Safe Start Volume"),
                                 subtitle = AppStrings.tr(
                                     "Ограничивать громкость при запуске до ${SettingsStore.safeStartVolume}",
                                     "Limit startup volume to ${SettingsStore.safeStartVolume}"
                                 ),
-                                checked = SettingsStore.safeStartEnabled,
+                                checked = isPro && SettingsStore.safeStartEnabled,
+                                isPro = isPro,
                                 textPrimary = textPrimary,
-                                textSecondary = textSecondary
-                            ) {
-                                SettingsStore.safeStartEnabled = it
-                                SettingsStore.save(context)
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.safeStartEnabled = desired
+                                    SettingsStore.save(context)
+                                }
                             }
 
-                            if (SettingsStore.safeStartEnabled) {
+                            if (isPro && SettingsStore.safeStartEnabled) {
                                 SettingSlider(
                                     label = AppStrings.tr(
                                         "Уровень безопасного старта: ${SettingsStore.safeStartVolume}",
@@ -1128,25 +1270,65 @@ private fun SettingsModalDialog(
                                 }
                             }
 
-                            SettingSwitchRow(
+                            ProSwitchRow(
                                 title = AppStrings.tr("Умный светофор", "Traffic Light Mute"),
                                 subtitle = AppStrings.tr(
                                     "Приглушать звук на −2 при остановке в пути дольше 5 сек",
                                     "Lower volume by −2 when stopped in traffic for >5 sec"
                                 ),
-                                checked = SettingsStore.trafficLightMuteEnabled,
+                                checked = isPro && SettingsStore.trafficLightMuteEnabled,
+                                isPro = isPro,
                                 textPrimary = textPrimary,
-                                textSecondary = textSecondary
-                            ) {
-                                SettingsStore.trafficLightMuteEnabled = it
-                                SettingsStore.save(context)
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.trafficLightMuteEnabled = desired
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("Адаптивный бас (Dynamic Loudness / EQ)", "Dynamic Bass & Loudness"),
+                                subtitle = AppStrings.tr(
+                                    "Подъём низких частот (+2…4 дБ на 60–120 Гц) на скорости 90–120 км/ч",
+                                    "Boost low frequencies (+2..4 dB) at highway speeds"
+                                ),
+                                checked = isPro && SettingsStore.dynamicBassEnabled,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.dynamicBassEnabled = desired
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("Приглушение под антирадары", "Radar Detector Ducking"),
+                                subtitle = AppStrings.tr(
+                                    "Снижать музыку на 3 сек при оповещении Стрелка, HudSpeed, Mapcam",
+                                    "Lower music for 3s on Strelka, HudSpeed, Mapcam alerts"
+                                ),
+                                checked = isPro && SettingsStore.radarDuckingEnabled,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.radarDuckingEnabled = desired
+                                    SettingsStore.save(context)
+                                }
                             }
 
                             Text(
                                 text = AppStrings.tr("Источник скорости", "Speed Source"),
                                 color = textPrimary,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
+                                fontSize = 13.sp
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1158,10 +1340,12 @@ private fun SettingsModalDialog(
                                     SpeedSourceMode.CAN_ONLY to "CAN"
                                 ).forEach { (src, label) ->
                                     FilterChip(
-                                        selected = SettingsStore.speedSourceMode == src,
+                                        selected = isPro && SettingsStore.speedSourceMode == src,
                                         onClick = {
-                                            SettingsStore.speedSourceMode = src
-                                            SettingsStore.save(context)
+                                            requireProOrWarn {
+                                                SettingsStore.speedSourceMode = src
+                                                SettingsStore.save(context)
+                                            }
                                         },
                                         label = { Text(label) }
                                     )
@@ -1169,7 +1353,250 @@ private fun SettingsModalDialog(
                             }
                         }
 
+                        // ==========================================
+                        // 1. ГОЛОС (FREE сверху -> [ PRO ] -> PRO снизу)
+                        // ==========================================
                         1 -> {
+                            SettingSwitchRow(
+                                title = AppStrings.tr("Включить голосового помощника", "Enable Voice Assistant"),
+                                subtitle = AppStrings.tr("Офлайн-распознавание команд без интернета", "Offline voice command recognition"),
+                                checked = SettingsStore.voiceAssistantEnabled,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary
+                            ) { enabled ->
+                                SettingsStore.voiceAssistantEnabled = enabled
+                                SettingsStore.save(context)
+                                if (enabled && !hasMicPermission) {
+                                    onRequestAllPermissions()
+                                } else {
+                                    restartDriveService(context, reloadVoice = enabled)
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = SettingsStore.wakeWord,
+                                onValueChange = {
+                                    SettingsStore.wakeWord = it
+                                    SettingsStore.save(context)
+                                },
+                                label = {
+                                    Text(
+                                        AppStrings.tr(
+                                            "Собственное имя ассистента (Марчик, Техно, Джарвис...)",
+                                            "Custom Assistant Wake Name"
+                                        )
+                                    )
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    VoiceLanguage.SYSTEM to AppStrings.tr("Система", "System"),
+                                    VoiceLanguage.RU to "Русский",
+                                    VoiceLanguage.EN to "English"
+                                ).forEach { (langMode, label) ->
+                                    FilterChip(
+                                        selected = SettingsStore.voiceLanguage == langMode,
+                                        onClick = {
+                                            SettingsStore.voiceLanguage = langMode
+                                            SettingsStore.save(context)
+                                            restartDriveService(context, reloadVoice = true)
+                                        },
+                                        label = { Text(label) }
+                                    )
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (!granted) {
+                                        onRequestAllPermissions()
+                                    } else {
+                                        SettingsStore.voiceAssistantEnabled = true
+                                        SettingsStore.save(context)
+                                        restartDriveService(context, reloadVoice = true)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (hasMicPermission) {
+                                        AppStrings.tr("Перезапустить микрофон (${SettingsStore.voiceEngineStatus})", "Restart Mic")
+                                    } else {
+                                        AppStrings.tr("Разрешить и включить микрофон", "Grant & Enable Microphone")
+                                    },
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                        )
+                                    }
+                                    Unit
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (hasMediaNotificationAccess) {
+                                        AppStrings.tr("Управление плеерами (MediaSession): ВКЛ", "MediaSession Control: ON")
+                                    } else {
+                                        AppStrings.tr("Разрешить управление плеерами (Яндекс Музыка)", "Grant MediaSession Access")
+                                    },
+                                    fontSize = 12.sp
+                                )
+                            }
+
+                            ProSectionDivider(accentAmber = accentAmber)
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("Онлайн-помощник с озвучкой (TTS)", "Online Voice Assistant (TTS)"),
+                                subtitle = AppStrings.tr(
+                                    "Ответы на произвольные вопросы, погода и поиск фактов голосом",
+                                    "Answers to general questions, weather & search via TTS"
+                                ),
+                                checked = isPro && SettingsStore.onlineAssistantEnabled,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.onlineAssistantEnabled = desired
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("«Карусель плееров» (Радио ↔ Музыка)", "Player Carousel (Radio ↔ Music)"),
+                                subtitle = AppStrings.tr(
+                                    "Команда «Переключи на радио / на музыку» для ГУ FYT/Teyes",
+                                    "Say \"Switch to radio / music\" on FYT/Teyes head units"
+                                ),
+                                checked = isPro && SettingsStore.playerCarouselEnabled,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.playerCarouselEnabled = desired
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = cardBorder.copy(alpha = 0.25f),
+                                border = BorderStroke(1.dp, cardBorder)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = AppStrings.tr(
+                                            "Голосовые «якоря» навигатора («Поехали домой / на дачу»)",
+                                            "Voice Navigation Anchors (\"Go home / work\")"
+                                        ),
+                                        color = textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = newAnchorName,
+                                            onValueChange = { newAnchorName = it },
+                                            label = { Text(AppStrings.tr("Название (Домой, Работа...)", "Name (Home, Work...)")) },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                requireProOrWarn {
+                                                    val lat = SettingsStore.lastLatitude
+                                                    val lon = SettingsStore.lastLongitude
+                                                    val name = newAnchorName.trim()
+                                                    if (name.isNotBlank() && lat != null && lon != null) {
+                                                        SettingsStore.navAnchors.removeAll { it.name.equals(name, ignoreCase = true) }
+                                                        SettingsStore.navAnchors.add(NavAnchorPoint(name, lat, lon))
+                                                        SettingsStore.save(context)
+                                                        newAnchorName = ""
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Text(AppStrings.tr("Сохранить GPS", "Save GPS"), fontSize = 11.sp)
+                                        }
+                                    }
+
+                                    if (SettingsStore.navAnchors.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            SettingsStore.navAnchors.forEach { anchor ->
+                                                FilterChip(
+                                                    selected = isPro,
+                                                    onClick = {
+                                                        requireProOrWarn {
+                                                            ProDriveFeaturesManager.launchNavigationToAnchor(context, anchor.name)
+                                                        }
+                                                    },
+                                                    label = { Text("📍 ${anchor.name}", fontSize = 11.sp) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (SettingsStore.geoNotes.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        requireProOrWarn {
+                                            ProDriveFeaturesManager.shareNotesToTelegram(context)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = AppStrings.tr(
+                                            "Отправить гео-заметки в Telegram (${SettingsStore.geoNotes.size})",
+                                            "Share Geo-Notes to Telegram (${SettingsStore.geoNotes.size})"
+                                        ),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        // ==========================================
+                        // 2. ОКНО УПРАВЛЕНИЯ (FREE сверху -> [ PRO ] -> PRO снизу)
+                        // ==========================================
+                        2 -> {
                             SettingSwitchRow(
                                 title = AppStrings.tr("Включить окно управления", "Enable Control Window"),
                                 subtitle = AppStrings.tr("Плавающая панель управления звуком и треками", "Floating volume & media bar"),
@@ -1209,6 +1636,41 @@ private fun SettingsModalDialog(
                                 )
                             }
 
+                            ProSectionDivider(accentAmber = accentAmber)
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("Бегущая строка текущего трека", "Scrolling Track Marquee"),
+                                subtitle = AppStrings.tr(
+                                    "Показывать исполнителя и название песни в плавающей панели",
+                                    "Show current track & artist in floating bar"
+                                ),
+                                checked = isPro && SettingsStore.overlayTrackMarqueeEnabled,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.overlayTrackMarqueeEnabled = desired
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("Свайпы для переключения треков", "Swipe to Skip Tracks"),
+                                subtitle = AppStrings.tr("Свайп влево/вправо по окну управления", "Swipe left/right on floating bar"),
+                                checked = isPro && SettingsStore.overlaySwipesEnabled,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.overlaySwipesEnabled = desired
+                                    SettingsStore.save(context)
+                                }
+                            }
+
                             SettingSlider(
                                 label = AppStrings.tr(
                                     "Масштаб окна: ${(SettingsStore.overlayScale * 100).roundToInt()}%",
@@ -1217,9 +1679,11 @@ private fun SettingsModalDialog(
                                 value = SettingsStore.overlayScale,
                                 range = 0.7f..1.5f,
                                 textColor = textPrimary
-                            ) {
-                                SettingsStore.overlayScale = it
-                                SettingsStore.save(context)
+                            ) { v ->
+                                requireProOrWarn {
+                                    SettingsStore.overlayScale = v
+                                    SettingsStore.save(context)
+                                }
                             }
 
                             SettingSlider(
@@ -1230,38 +1694,33 @@ private fun SettingsModalDialog(
                                 value = SettingsStore.overlayAlpha,
                                 range = 0.4f..1.0f,
                                 textColor = textPrimary
-                            ) {
-                                SettingsStore.overlayAlpha = it
-                                SettingsStore.save(context)
+                            ) { v ->
+                                requireProOrWarn {
+                                    SettingsStore.overlayAlpha = v
+                                    SettingsStore.save(context)
+                                }
                             }
 
-                            SettingSwitchRow(
-                                title = AppStrings.tr("Свайпы для переключения треков", "Swipe to Skip Tracks"),
-                                subtitle = AppStrings.tr("Свайп влево/вправо по окну управления", "Swipe left/right on floating bar"),
-                                checked = SettingsStore.overlaySwipesEnabled,
-                                textPrimary = textPrimary,
-                                textSecondary = textSecondary
-                            ) {
-                                SettingsStore.overlaySwipesEnabled = it
-                                SettingsStore.save(context)
-                            }
-
-                            SettingSwitchRow(
+                            ProSwitchRow(
                                 title = AppStrings.tr("Закрепить позицию окна", "Pin Window Position"),
                                 subtitle = AppStrings.tr("Заблокировать случайное перетаскивание", "Lock accidental dragging"),
-                                checked = SettingsStore.overlayPinned,
+                                checked = isPro && SettingsStore.overlayPinned,
+                                isPro = isPro,
                                 textPrimary = textPrimary,
-                                textSecondary = textSecondary
-                            ) {
-                                SettingsStore.overlayPinned = it
-                                SettingsStore.save(context)
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.overlayPinned = desired
+                                    SettingsStore.save(context)
+                                }
                             }
 
                             Text(
-                                text = AppStrings.tr("Привязка к краю экрана", "Screen Edge Snap"),
+                                text = AppStrings.tr("Магнитная привязка к краю экрана", "Screen Edge Snap"),
                                 color = textPrimary,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
+                                fontSize = 13.sp
                             )
                             Row(
                                 modifier = Modifier
@@ -1277,243 +1736,34 @@ private fun SettingsModalDialog(
                                     SnapAnchor.BOTTOM to AppStrings.tr("Снизу", "Bottom")
                                 ).forEach { (anchor, label) ->
                                     FilterChip(
-                                        selected = SettingsStore.overlaySnapAnchor == anchor,
+                                        selected = isPro && SettingsStore.overlaySnapAnchor == anchor,
                                         onClick = {
-                                            SettingsStore.overlaySnapAnchor = anchor
-                                            SettingsStore.save(context)
-                                        },
-                                        label = { Text(label) }
-                                    )
-                                }
-                            }
-                        }
-
-                        2 -> {
-                            SettingSwitchRow(
-                                title = AppStrings.tr("Включить голосового помощника", "Enable Voice Assistant"),
-                                subtitle = AppStrings.tr("Офлайн-распознавание команд без интернета", "Offline voice command recognition"),
-                                checked = SettingsStore.voiceAssistantEnabled,
-                                textPrimary = textPrimary,
-                                textSecondary = textSecondary
-                            ) { enabled ->
-                                SettingsStore.voiceAssistantEnabled = enabled
-                                SettingsStore.save(context)
-                                if (enabled && !hasMicPermission) {
-                                    onRequestAllPermissions()
-                                } else {
-                                    restartDriveService(context, reloadVoice = enabled)
-                                }
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = cardBorder.copy(alpha = 0.25f),
-                                border = BorderStroke(1.dp, cardBorder)
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = AppStrings.tr(
-                                            "Статус микрофона: ${SettingsStore.voiceEngineStatus}",
-                                            "Microphone status: ${SettingsStore.voiceEngineStatus}"
-                                        ),
-                                        color = textPrimary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    if (SettingsStore.lastVoiceHeard.isNotBlank()) {
-                                        Text(
-                                            text = AppStrings.tr(
-                                                "Услышано: «${SettingsStore.lastVoiceHeard}»",
-                                                "Heard: \"${SettingsStore.lastVoiceHeard}\""
-                                            ),
-                                            color = accentBlue,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            val granted = ContextCompat.checkSelfPermission(
-                                                context,
-                                                Manifest.permission.RECORD_AUDIO
-                                            ) == PackageManager.PERMISSION_GRANTED
-                                            if (!granted) {
-                                                onRequestAllPermissions()
-                                            } else {
-                                                SettingsStore.voiceAssistantEnabled = true
+                                            requireProOrWarn {
+                                                SettingsStore.overlaySnapAnchor = anchor
                                                 SettingsStore.save(context)
-                                                restartDriveService(context, reloadVoice = true)
                                             }
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = if (hasMicPermission) {
-                                                AppStrings.tr("Перезапустить микрофон", "Restart Microphone")
-                                            } else {
-                                                AppStrings.tr("Разрешить и включить микрофон", "Grant & Enable Microphone")
-                                            },
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                }
-                            }
-
-                            Text(
-                                text = AppStrings.tr("Язык голосового ассистента", "Voice Assistant Language"),
-                                color = textPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                listOf(
-                                    VoiceLanguage.SYSTEM to AppStrings.tr("Система", "System"),
-                                    VoiceLanguage.RU to "Русский",
-                                    VoiceLanguage.EN to "English"
-                                ).forEach { (langMode, label) ->
-                                    FilterChip(
-                                        selected = SettingsStore.voiceLanguage == langMode,
-                                        onClick = {
-                                            SettingsStore.voiceLanguage = langMode
-                                            SettingsStore.save(context)
-                                            restartDriveService(context, reloadVoice = true)
                                         },
                                         label = { Text(label) }
                                     )
                                 }
                             }
-
-                            OutlinedTextField(
-                                value = SettingsStore.wakeWord,
-                                onValueChange = {
-                                    SettingsStore.wakeWord = it
-                                    SettingsStore.save(context)
-                                },
-                                label = {
-                                    Text(
-                                        AppStrings.tr(
-                                            "Имя ассистента (активация всегда по имени)",
-                                            "Assistant Wake Name (always required)"
-                                        )
-                                    )
-                                },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-
-                            OutlinedButton(
-                                onClick = {
-                                    try {
-                                        context.startActivity(
-                                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            }
-                                        )
-                                    } catch (_: Exception) { }
-                                    Unit
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = if (hasMediaNotificationAccess) {
-                                        AppStrings.tr(
-                                            "Управление Яндекс Музыкой (MediaSession): ВКЛ",
-                                            "Yandex Music MediaSession Control: ON"
-                                        )
-                                    } else {
-                                        AppStrings.tr(
-                                            "Разрешить управление плеерами (Яндекс Музыка)",
-                                            "Grant MediaSession Player Access"
-                                        )
-                                    },
-                                    fontSize = 12.sp
-                                )
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = accentBlue.copy(alpha = 0.08f),
-                                border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.25f))
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = AppStrings.tr("Поддерживаемые команды:", "Supported Voice Commands:"),
-                                        color = accentBlue,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp
-                                    )
-                                    Text(
-                                        text = AppStrings.tr(
-                                            "• «Воспроизведи музыку» / «Включи музыку» / «Play»\n" +
-                                                "• «Стоп» / «Пауза» / «Останови» / «Stop»\n" +
-                                                "• «Громче» / «Тише» / «Без звука» / «Включи звук»\n" +
-                                                "• «Следующий трек» / «Предыдущий трек»\n" +
-                                                "• «Найти автомобиль» / «Где машина»\n" +
-                                                "• «Точка доступа» / «Раздай интернет»",
-                                            "• \"Play music\" / \"Resume\" / \"Play\"\n" +
-                                                "• \"Stop\" / \"Pause\"\n" +
-                                                "• \"Volume up\" / \"Volume down\" / \"Mute\" / \"Unmute\"\n" +
-                                                "• \"Next track\" / \"Previous track\"\n" +
-                                                "• \"Find car\"\n" +
-                                                "• \"Hotspot\""
-                                        ),
-                                        color = textPrimary,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            }
                         }
 
+                        // ==========================================
+                        // 3. АВТО И WI-FI (FREE сверху -> [ PRO ] -> PRO снизу)
+                        // ==========================================
                         3 -> {
                             SettingSwitchRow(
-                                title = AppStrings.tr("Авто-раздача Wi-Fi по Bluetooth", "Auto Hotspot on Bluetooth"),
+                                title = AppStrings.tr("Авто-фиксация парковки по Bluetooth", "Auto-Save Parking on BT Disconnect"),
                                 subtitle = AppStrings.tr(
-                                    "Включать точку доступа при подключении телефона к магнитоле",
-                                    "Start Wi-Fi hotspot when phone connects to car Bluetooth"
+                                    "Запоминать координаты и время стоянки при отключении от магнитолы",
+                                    "Save parking coordinates & time when disconnecting from car BT"
                                 ),
-                                checked = SettingsStore.autoHotspotOnBt,
+                                checked = SettingsStore.autoParkingSaveEnabled,
                                 textPrimary = textPrimary,
                                 textSecondary = textSecondary
                             ) {
-                                SettingsStore.autoHotspotOnBt = it
-                                SettingsStore.save(context)
-                            }
-
-                            SettingSwitchRow(
-                                title = AppStrings.tr("Авто-раздача при скорости > 20 км/ч", "Auto Hotspot at > 20 km/h"),
-                                subtitle = AppStrings.tr(
-                                    "Резервный запуск раздачи Wi-Fi в начале движения",
-                                    "Backup hotspot trigger when driving starts"
-                                ),
-                                checked = SettingsStore.autoHotspotOnSpeed20,
-                                textPrimary = textPrimary,
-                                textSecondary = textSecondary
-                            ) {
-                                SettingsStore.autoHotspotOnSpeed20 = it
-                                SettingsStore.save(context)
-                            }
-
-                            SettingSwitchRow(
-                                title = AppStrings.tr("Звонки в гарнитуру (Split Audio)", "Route Calls to Headset"),
-                                subtitle = AppStrings.tr(
-                                    "Переводить вызовы на Bluetooth-гарнитуру отдельно от музыки",
-                                    "Keep phone calls on Bluetooth headset separate from media"
-                                ),
-                                checked = SettingsStore.splitAudioRoutingEnabled,
-                                textPrimary = textPrimary,
-                                textSecondary = textSecondary
-                            ) {
-                                SettingsStore.splitAudioRoutingEnabled = it
+                                SettingsStore.autoParkingSaveEnabled = it
                                 SettingsStore.save(context)
                             }
 
@@ -1537,11 +1787,6 @@ private fun SettingsModalDialog(
                                 HotspotController.getPairedBluetoothDevices(context)
                             }
                             if (pairedDevices.isNotEmpty()) {
-                                Text(
-                                    text = AppStrings.tr("Сопряжённые устройства Bluetooth:", "Paired Bluetooth Devices:"),
-                                    color = textSecondary,
-                                    fontSize = 12.sp
-                                )
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1563,44 +1808,332 @@ private fun SettingsModalDialog(
                                 }
                             }
 
+                            ProSectionDivider(accentAmber = accentAmber)
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("Авто-раздача Wi-Fi по Bluetooth", "Auto Hotspot on Bluetooth"),
+                                subtitle = AppStrings.tr(
+                                    "Включать точку доступа при подключении телефона к магнитоле",
+                                    "Start Wi-Fi hotspot when phone connects to car Bluetooth"
+                                ),
+                                checked = isPro && SettingsStore.autoHotspotOnBt,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.autoHotspotOnBt = desired
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("Авто-раздача при скорости > 20 км/ч", "Auto Hotspot at > 20 km/h"),
+                                subtitle = AppStrings.tr(
+                                    "Резервный запуск раздачи Wi-Fi в начале движения",
+                                    "Backup hotspot trigger when driving starts"
+                                ),
+                                checked = isPro && SettingsStore.autoHotspotOnSpeed20,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.autoHotspotOnSpeed20 = desired
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("Звонки в гарнитуру (Split Audio)", "Route Calls to Headset"),
+                                subtitle = AppStrings.tr(
+                                    "Переводить вызовы на Bluetooth-гарнитуру отдельно от музыки",
+                                    "Keep phone calls on Bluetooth headset separate from media"
+                                ),
+                                checked = isPro && SettingsStore.splitAudioRoutingEnabled,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.splitAudioRoutingEnabled = desired
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("Авто-доктор магнитолы (Watchdog после сна)", "Head Unit Sleep Watchdog"),
+                                subtitle = AppStrings.tr(
+                                    "Проверка GPS, BT и автоперезапуск плеера после выхода ГУ из сна",
+                                    "Verify GPS/BT & restart player after head unit deep sleep"
+                                ),
+                                checked = isPro && SettingsStore.headUnitWatchdogEnabled,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.headUnitWatchdogEnabled = desired
+                                    SettingsStore.save(context)
+                                }
+                            }
+
                             OutlinedButton(
                                 onClick = {
-                                    try {
+                                    runCatching {
                                         context.startActivity(
                                             Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                             }
                                         )
-                                    } catch (_: Exception) { }
+                                    }
                                     Unit
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
                                     text = AppStrings.tr(
-                                        "Открыть Спец. возможности (для авто-точки доступа)",
-                                        "Open Accessibility Settings (for auto-hotspot)"
+                                        "Спец. возможности Android (для авто-точки доступа)",
+                                        "Android Accessibility (for auto-hotspot)"
                                     ),
                                     fontSize = 12.sp
                                 )
                             }
                         }
 
+                        // ==========================================
+                        // 4. БЕЗОПАСНОСТЬ (FREE сверху -> [ PRO ] -> PRO снизу)
+                        // ==========================================
                         4 -> {
-                            Text(
-                                text = "Smart Drive Suite v. 2.0",
-                                color = textPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = HardwareInfo.getPlatformSummary(context),
-                                color = textSecondary,
-                                fontSize = 13.sp
-                            )
+                            OutlinedButton(
+                                onClick = {
+                                    CarFinderHelper.findMyCar(context)
+                                    Unit
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = AppStrings.tr("Открыть сохранённую точку парковки на карте", "Open Parked Location on Map"),
+                                    fontSize = 12.sp
+                                )
+                            }
 
-                            DividerLine(cardBorder)
+                            ProSectionDivider(accentAmber = accentAmber)
 
+                            ProSwitchRow(
+                                title = AppStrings.tr("Голосовой «Лимитатор» (+20 км/ч)", "Voice Speed Limiter (+20 km/h)"),
+                                subtitle = AppStrings.tr(
+                                    "Команда «Лимит ${SettingsStore.speedLimitKmh}»: сигнал при подходе к порогу штрафа",
+                                    "Say \"Limit ${SettingsStore.speedLimitKmh}\": alert near fine threshold"
+                                ),
+                                checked = isPro && SettingsStore.speedLimiterEnabled,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.speedLimiterEnabled = desired
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            if (isPro && SettingsStore.speedLimiterEnabled) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(40, 60, 90, 110).forEach { lim ->
+                                        FilterChip(
+                                            selected = SettingsStore.speedLimitKmh == lim,
+                                            onClick = {
+                                                SettingsStore.speedLimitKmh = lim
+                                                SettingsStore.save(context)
+                                            },
+                                            label = { Text("$lim км/ч", fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("Режим «Автомойка / Сервис» (Valet Guard)", "Valet Guard Mode"),
+                                subtitle = AppStrings.tr(
+                                    "Потолок громкости = 5, защита PIN-кодом и тревога при выезде > 300 м",
+                                    "Cap volume at 5, PIN lock & alert if car moves > 300m"
+                                ),
+                                checked = isPro && SettingsStore.valetModeEnabled,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    if (!desired && SettingsStore.valetModeEnabled) {
+                                        if (valetUnlockPinInput == SettingsStore.valetPinCode) {
+                                            valetUnlockPinInput = ""
+                                            ProDriveFeaturesManager.toggleValetMode(context, false)
+                                        } else {
+                                            freeNoticeMessage = AppStrings.tr(
+                                                "Введите PIN-код Valet Guard ниже для отключения режима.",
+                                                "Enter Valet Guard PIN below to disable."
+                                            )
+                                        }
+                                    } else {
+                                        ProDriveFeaturesManager.toggleValetMode(context, desired)
+                                    }
+                                }
+                            }
+
+                            if (isPro) {
+                                if (SettingsStore.valetModeEnabled) {
+                                    OutlinedTextField(
+                                        value = valetUnlockPinInput,
+                                        onValueChange = { valetUnlockPinInput = it },
+                                        label = { Text(AppStrings.tr("Введите PIN для отключения Valet Guard", "Enter PIN to unlock Valet Guard")) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                } else {
+                                    OutlinedTextField(
+                                        value = SettingsStore.valetPinCode,
+                                        onValueChange = {
+                                            if (it.length <= 6) {
+                                                SettingsStore.valetPinCode = it
+                                                SettingsStore.save(context)
+                                            }
+                                        },
+                                        label = { Text(AppStrings.tr("PIN-код для режима «Автомойка»", "Valet Guard PIN Code")) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("«Чёрный ящик» скорости (буфер 15 мин)", "15-Min Telemetry Black Box"),
+                                subtitle = AppStrings.tr(
+                                    "Запись скорости/GPS при резком торможении или по команде «Запиши инцидент»",
+                                    "Record speed/GPS on hard braking or \"Record incident\""
+                                ),
+                                checked = isPro && SettingsStore.blackBoxEnabled,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.blackBoxEnabled = desired
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            if (isPro && SettingsStore.blackBoxEnabled) {
+                                OutlinedButton(
+                                    onClick = {
+                                        ProDriveFeaturesManager.exportBlackBoxIncident(context)
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = AppStrings.tr("Выгрузить трек Чёрного ящика сейчас", "Export Black Box Track Now"),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("Диктофон «Разговор с инспектором»", "Hidden Inspector Audio Recorder"),
+                                subtitle = AppStrings.tr(
+                                    "Фоновая запись по команде «Включи запись» / «Останови запись»",
+                                    "Background audio capture via \"Start / Stop recording\""
+                                ),
+                                checked = isPro && SettingsStore.inspectorRecorderEnabled,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.inspectorRecorderEnabled = desired
+                                    if (!desired) ProDriveFeaturesManager.stopInspectorRecording()
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            if (isPro && SettingsStore.inspectorRecorderEnabled) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (SettingsStore.isInspectorRecordingNow) {
+                                            ProDriveFeaturesManager.stopInspectorRecording()
+                                        } else {
+                                            ProDriveFeaturesManager.startInspectorRecording(context)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = if (SettingsStore.isInspectorRecordingNow) {
+                                            AppStrings.tr("⏹ Остановить запись диктофона", "⏹ Stop Audio Recording")
+                                        } else {
+                                            AppStrings.tr("⏺ Начать скрытую запись", "⏺ Start Audio Recording")
+                                        },
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("Контроль усталости («Антисон»)", "Night Fatigue Monitor (Anti-Sleep)"),
+                                subtitle = AppStrings.tr(
+                                    "Звуковой контроль при ночной езде > 70 км/ч дольше 2 часов без отдыха",
+                                    "Alert after 2h continuous night driving > 70 km/h"
+                                ),
+                                checked = isPro && SettingsStore.antiSleepEnabled,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.antiSleepEnabled = desired
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            ProSwitchRow(
+                                title = AppStrings.tr("Погодный контроль гололёда и шин", "Weather Ice & Tire Pressure Alert"),
+                                subtitle = AppStrings.tr(
+                                    "Предупреждение при температуре < +2 °C или резком похолодании",
+                                    "Warn when outdoor temp drops below +2 °C"
+                                ),
+                                checked = isPro && SettingsStore.weatherIceAlertEnabled,
+                                isPro = isPro,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentAmber = accentAmber
+                            ) { desired ->
+                                requireProOrWarn {
+                                    SettingsStore.weatherIceAlertEnabled = desired
+                                    SettingsStore.save(context)
+                                    if (desired) {
+                                        ProDriveFeaturesManager.checkWeatherAndIceRisk(
+                                            SettingsStore.lastLatitude,
+                                            SettingsStore.lastLongitude
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // ==========================================
+                        // 5. СИСТЕМА И БЭКАП (ВСЁ В FREE)
+                        // ==========================================
+                        5 -> {
                             Text(
                                 text = AppStrings.tr("Тема оформления", "Theme Schedule"),
                                 color = textPrimary,
@@ -1614,8 +2147,8 @@ private fun SettingsModalDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 listOf(
-                                    ThemeScheduleMode.BY_TIME to AppStrings.tr("По времени", "By Time"),
                                     ThemeScheduleMode.BY_SUN to AppStrings.tr("По солнцу", "By Sun"),
+                                    ThemeScheduleMode.BY_TIME to AppStrings.tr("По времени", "By Time"),
                                     ThemeScheduleMode.MANUAL to AppStrings.tr("Вручную", "Manual")
                                 ).forEach { (mode, label) ->
                                     FilterChip(
@@ -1666,7 +2199,7 @@ private fun SettingsModalDialog(
                             }
 
                             SettingSwitchRow(
-                                title = AppStrings.tr("Автозапуск при включении", "Auto-Start on Boot"),
+                                title = AppStrings.tr("Автозапуск при включении зажигания", "Auto-Start on Boot"),
                                 subtitle = AppStrings.tr(
                                     "Запускать фоновую службу при старте системы",
                                     "Start background service when device boots"
@@ -1679,12 +2212,59 @@ private fun SettingsModalDialog(
                                 SettingsStore.save(context)
                             }
 
+                            DividerLine(cardBorder)
+
+                            Text(
+                                text = AppStrings.tr("Экспорт и импорт полного профиля настроек", "Full Settings Backup & Restore"),
+                                color = textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = AppStrings.tr(
+                                    "Сохраняет кривые звука, якоря навигации, привязанные BT-устройства и имя ассистента в один файл для переноса за 5 секунд после перепрошивки ГУ или смены телефона",
+                                    "Exports sound curves, nav anchors, paired BT & wake word into one file for 5-sec transfer"
+                                ),
+                                color = textSecondary,
+                                fontSize = 11.sp
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        BackupManager.exportAndShareBackup(context, preferTelegram = true)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = AppStrings.tr("Экспорт в Telegram", "Export to Telegram"),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = AppStrings.tr("Импорт из файла", "Import File"),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+
+                            DividerLine(cardBorder)
+
                             OutlinedButton(
                                 onClick = { onRequestAllPermissions() },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = AppStrings.tr("Запросить разрешения (GPS, микрофон, BT)", "Request Permissions (GPS, Mic, BT)"),
+                                    text = AppStrings.tr("Запросить разрешения (GPS, микрофон, BT)", "Request Permissions"),
                                     fontSize = 12.sp
                                 )
                             }
@@ -1692,52 +2272,214 @@ private fun SettingsModalDialog(
                             if (!hasWriteSettingsPermission) {
                                 OutlinedButton(
                                     onClick = {
-                                        try {
-                                            val intent = Intent(
-                                                Settings.ACTION_MANAGE_WRITE_SETTINGS,
-                                                Uri.parse("package:${context.packageName}")
-                                            ).apply {
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            }
-                                            context.startActivity(intent)
-                                        } catch (_: Exception) { }
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                                    Uri.parse("package:${context.packageName}")
+                                                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                            )
+                                        }
                                         Unit
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = AppStrings.tr(
-                                            "Разрешить изменение системных настроек",
-                                            "Allow Modify System Settings"
-                                        ),
+                                        text = AppStrings.tr("Разрешить изменение системных настроек", "Allow Modify System Settings"),
                                         fontSize = 12.sp
                                     )
                                 }
                             }
+                        }
 
-                            OutlinedButton(
-                                onClick = {
-                                    try {
-                                        val intent = Intent(
-                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                            Uri.fromParts("package", context.packageName, null)
-                                        ).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                        context.startActivity(intent)
-                                    } catch (_: Exception) { }
-                                    Unit
-                                },
+                        // ==========================================
+                        // 6. PRO / ID (ОПЛАТА, DEVICE ID И ТЕСТИРОВЩИК)
+                        // ==========================================
+                        6 -> {
+                            val deviceId = remember { ProLicenseManager.getDeviceId(context) }
+
+                            // Переключатель для тестировщика: FREE версия / PRO версия
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = accentBlue.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.45f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = AppStrings.tr("Режим тестировщика", "Tester Mode"),
+                                        color = accentBlue,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        FilterChip(
+                                            selected = !SettingsStore.testerForceProMode,
+                                            onClick = {
+                                                ProLicenseManager.setTesterProMode(context, enabled = false)
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = AppStrings.tr("FREE версия", "FREE Version"),
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        FilterChip(
+                                            selected = SettingsStore.testerForceProMode,
+                                            onClick = {
+                                                ProLicenseManager.setTesterProMode(context, enabled = true)
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = AppStrings.tr("PRO версия", "PRO Version"),
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = cardBorder.copy(alpha = 0.28f),
+                                border = BorderStroke(1.dp, cardBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text(
+                                            text = AppStrings.tr("ID вашего устройства:", "Your Device ID:"),
+                                            color = textSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                        Text(
+                                            text = deviceId,
+                                            color = textPrimary,
+                                            fontSize = 16.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(deviceId))
+                                            licenseFeedback = AppStrings.tr("ID устройства скопирован!", "Device ID copied!")
+                                        }
+                                    ) {
+                                        Text(AppStrings.tr("Копировать ID", "Copy ID"), fontSize = 12.sp)
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = accentAmber.copy(alpha = 0.10f),
+                                border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Star,
+                                            contentDescription = null,
+                                            tint = accentAmber,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = AppStrings.tr(
+                                                "Smart Drive Suite PRO — единоразовая оплата навсегда",
+                                                "Smart Drive Suite PRO — One-Time Lifetime Purchase"
+                                            ),
+                                            color = accentAmber,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+
+                                    Text(
+                                        text = AppStrings.tr(
+                                            "• 200 ₽ (разово) — 1 устройство: Телефон ИЛИ Автомагнитола\n" +
+                                                "• 300 ₽ (разово) — 2 устройства (Duo): Телефон + Автомагнитола\n\n" +
+                                                "Открывает все PRO-модули: свой график громкости, Умный светофор, Безопасный старт, Адаптивный бас, приглушение под антирадары, Лимитатор (+20 км/ч), Якоря навигации, Гео-заметки, Карусель радио/музыки, Valet Guard, Чёрный ящик, скрытый диктофон, Антисон, контроль гололёда, авто-Wi-Fi и Watchdog магнитолы.",
+                                            "• 200 ₽ (one-time) — 1 device: Phone OR Car Head Unit\n" +
+                                                "• 300 ₽ (one-time) — 2 devices (Duo): Phone + Car Head Unit"
+                                        ),
+                                        color = textPrimary,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp
+                                    )
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = licenseInput,
+                                onValueChange = { licenseInput = it },
+                                label = { Text(AppStrings.tr("Ключ активации PRO (SDS1-... или SDS2-...)", "PRO Activation Key")) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Button(
+                                onClick = {
+                                    val activated = ProLicenseManager.activateKey(context, licenseInput)
+                                    licenseFeedback = if (activated) {
+                                        AppStrings.tr(
+                                            "PRO версия успешно активирована навсегда!",
+                                            "PRO version permanently activated!"
+                                        )
+                                    } else {
+                                        AppStrings.tr(
+                                            "Неверный ключ для ID $deviceId",
+                                            "Invalid key for ID $deviceId"
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = accentAmber)
+                            ) {
                                 Text(
-                                    text = AppStrings.tr("Настройки приложения в Android", "App System Settings"),
-                                    fontSize = 12.sp
+                                    text = AppStrings.tr("Активировать ключ PRO", "Activate PRO Key"),
+                                    color = Color.Black,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            if (licenseFeedback.isNotBlank()) {
+                                Text(
+                                    text = licenseFeedback,
+                                    color = if (isPro) accentGreen else accentAmber,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
 
-                        5 -> {
+                        // ==========================================
+                        // 7. ЛОГ
+                        // ==========================================
+                        7 -> {
                             val logItems = AppLog.entries
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1840,8 +2582,118 @@ private fun SettingsModalDialog(
 }
 
 @Composable
+private fun ProSectionDivider(accentAmber: Color) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(1.5.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(Color.Transparent, accentAmber.copy(alpha = 0.75f))
+                    )
+                )
+        )
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = accentAmber.copy(alpha = 0.16f),
+            border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.7f)),
+            modifier = Modifier.padding(horizontal = 10.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Star,
+                    contentDescription = null,
+                    tint = accentAmber,
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(
+                    text = "PRO",
+                    color = accentAmber,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 1.sp
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(1.5.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(accentAmber.copy(alpha = 0.75f), Color.Transparent)
+                    )
+                )
+        )
+    }
+}
+
+@Composable
+private fun ProSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    isPro: Boolean,
+    textPrimary: Color,
+    textSecondary: Color,
+    accentAmber: Color,
+    onToggleAttempt: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggleAttempt(!checked) },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (!isPro) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = "PRO",
+                        tint = accentAmber,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Text(
+                    text = title,
+                    color = textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Text(
+                text = subtitle,
+                color = textSecondary,
+                fontSize = 11.sp
+            )
+        }
+        Switch(
+            checked = if (isPro) checked else false,
+            onCheckedChange = { desired -> onToggleAttempt(desired) }
+        )
+    }
+}
+
+@Composable
 private fun InteractiveSpeedCurveEditor(
     context: Context,
+    isPro: Boolean,
+    onProBlocked: () -> Unit,
     cardBorder: Color,
     textPrimary: Color,
     textSecondary: Color,
@@ -1870,19 +2722,22 @@ private fun InteractiveSpeedCurveEditor(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = AppStrings.tr("График: Скорость → Громкость", "Curve: Speed → Volume"),
+                    text = AppStrings.tr("Свой график: Скорость → Громкость", "Custom Curve: Speed → Volume"),
                     color = textPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = AppStrings.tr("Тяните точки 1–3", "Drag points 1–3"),
+                    text = if (isPro) {
+                        AppStrings.tr("Тяните точки 1–3", "Drag points 1–3")
+                    } else {
+                        AppStrings.tr("Редактирование в PRO", "Edit in PRO")
+                    },
                     color = textSecondary,
                     fontSize = 11.sp
                 )
             }
 
-            // Выбор и индикация 3 точек кривой
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1923,11 +2778,10 @@ private fun InteractiveSpeedCurveEditor(
                 }
             }
 
-            // Холст интерактивного графика
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(175.dp)
+                    .height(170.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color(0xFF070D19).copy(alpha = 0.65f))
                     .padding(12.dp)
@@ -1935,8 +2789,12 @@ private fun InteractiveSpeedCurveEditor(
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(Unit) {
+                        .pointerInput(isPro) {
                             detectTapGestures { offset ->
+                                if (!isPro) {
+                                    onProBlocked()
+                                    return@detectTapGestures
+                                }
                                 val w = size.width.toFloat().coerceAtLeast(1f)
                                 val h = size.height.toFloat().coerceAtLeast(1f)
                                 val pts = listOf(
@@ -1950,10 +2808,14 @@ private fun InteractiveSpeedCurveEditor(
                                 }
                             }
                         }
-                        .pointerInput(Unit) {
+                        .pointerInput(isPro) {
                             var draggedIdx = 1
                             detectDragGestures(
                                 onDragStart = { startOffset ->
+                                    if (!isPro) {
+                                        onProBlocked()
+                                        return@detectDragGestures
+                                    }
                                     val w = size.width.toFloat().coerceAtLeast(1f)
                                     val h = size.height.toFloat().coerceAtLeast(1f)
                                     val pts = listOf(
@@ -1967,6 +2829,7 @@ private fun InteractiveSpeedCurveEditor(
                                     selectedNode = draggedIdx
                                 },
                                 onDrag = { change, _ ->
+                                    if (!isPro) return@detectDragGestures
                                     change.consume()
                                     val w = size.width.toFloat().coerceAtLeast(1f)
                                     val h = size.height.toFloat().coerceAtLeast(1f)
@@ -1997,7 +2860,6 @@ private fun InteractiveSpeedCurveEditor(
                     val w = size.width
                     val h = size.height
 
-                    // Сетка координат (4 горизонтальные и 4 вертикальные линии)
                     for (i in 0..4) {
                         val y = h * (i / 4f)
                         drawLine(
@@ -2030,7 +2892,6 @@ private fun InteractiveSpeedCurveEditor(
                     )
                     val pEnd = Offset(w, p3.y)
 
-                    // Заливка под графиком
                     val fillPath = Path().apply {
                         moveTo(p0.x, h)
                         lineTo(p0.x, p0.y)
@@ -2051,7 +2912,6 @@ private fun InteractiveSpeedCurveEditor(
                         )
                     )
 
-                    // Линия кривой
                     val linePath = Path().apply {
                         moveTo(p0.x, p0.y)
                         lineTo(p1.x, p1.y)
@@ -2069,7 +2929,6 @@ private fun InteractiveSpeedCurveEditor(
                         )
                     )
 
-                    // Вертикальная линия текущей скорости авто
                     val curX = ((SettingsStore.currentSpeedKmh.coerceIn(0f, maxSpeedAxis)) / maxSpeedAxis) * w
                     drawLine(
                         color = accentGreen.copy(alpha = 0.75f),
@@ -2079,7 +2938,6 @@ private fun InteractiveSpeedCurveEditor(
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
                     )
 
-                    // Узловые точки 1, 2, 3
                     listOf(1 to p1, 2 to p2, 3 to p3).forEach { (idx, pt) ->
                         val isSel = selectedNode == idx
                         drawCircle(
@@ -2096,7 +2954,6 @@ private fun InteractiveSpeedCurveEditor(
                 }
             }
 
-            // Точная подстройка выбранной точки кнопками - / +
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2112,10 +2969,10 @@ private fun InteractiveSpeedCurveEditor(
                         fontSize = 11.sp
                     )
                     SmallStepChip("−5") {
-                        adjustSelectedPoint(context, selectedNode, deltaSpeed = -5, deltaBoost = 0)
+                        if (!isPro) onProBlocked() else adjustSelectedPoint(context, selectedNode, -5, 0)
                     }
                     SmallStepChip("+5") {
-                        adjustSelectedPoint(context, selectedNode, deltaSpeed = 5, deltaBoost = 0)
+                        if (!isPro) onProBlocked() else adjustSelectedPoint(context, selectedNode, 5, 0)
                     }
                 }
 
@@ -2129,10 +2986,10 @@ private fun InteractiveSpeedCurveEditor(
                         fontSize = 11.sp
                     )
                     SmallStepChip("−1") {
-                        adjustSelectedPoint(context, selectedNode, deltaSpeed = 0, deltaBoost = -1)
+                        if (!isPro) onProBlocked() else adjustSelectedPoint(context, selectedNode, 0, -1)
                     }
                     SmallStepChip("+1") {
-                        adjustSelectedPoint(context, selectedNode, deltaSpeed = 0, deltaBoost = 1)
+                        if (!isPro) onProBlocked() else adjustSelectedPoint(context, selectedNode, 0, 1)
                     }
                 }
             }
@@ -2359,19 +3216,20 @@ private fun SettingSlider(
 }
 
 private fun openOverlayPermission(context: Context) {
-    try {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:${context.packageName}")
-        ).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-    } catch (_: Exception) { }
+    runCatching {
+        context.startActivity(
+            Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+    }
 }
 
 private fun restartDriveService(context: Context, reloadVoice: Boolean = false) {
-    try {
+    runCatching {
         val intent = Intent(context, SmartDriveService::class.java).apply {
             if (reloadVoice) action = SmartDriveService.ACTION_RELOAD_VOICE
         }
@@ -2380,5 +3238,5 @@ private fun restartDriveService(context: Context, reloadVoice: Boolean = false) 
         } else {
             context.startService(intent)
         }
-    } catch (_: Throwable) { }
+    }
 }
