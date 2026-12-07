@@ -7,11 +7,14 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.Process
 import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
+import com.smartvolume.pro.service.ProDriveFeaturesManager
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -106,6 +109,9 @@ class OfflineVoiceEngine(private val context: Context) {
     fun stop() {
         isRunning.set(false)
         isPaused.set(true)
+        if (SettingsStore.isInspectorRecordingNow) {
+            ProDriveFeaturesManager.stopInspectorRecording()
+        }
         arbiter.stop()
         stopWorkerOnly()
         SettingsStore.voiceEngineStatus = AppStrings.tr("Остановлен", "Stopped")
@@ -245,14 +251,14 @@ class OfflineVoiceEngine(private val context: Context) {
                 val read = rec.read(buffer, 0, buffer.size)
                 if (read > 0) {
                     if (SettingsStore.isInspectorRecordingNow) {
-        // Максимальная чувствительность микрофона (3.2x) с защитой от перегрузки
-        for (i in 0 until read) {
-            val boosted = (buffer[i].toInt() * 32) / 10
-            buffer[i] = boosted.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-        }
-        // Параллельно пишем звук в .m4a без захвата второго микрофона
-        ProDriveFeaturesManager.feedInspectorPcmChunk(buffer, read)
-    }
+                        // Максимальная чувствительность микрофона (3.2x) с защитой от перегрузки
+                        for (i in 0 until read) {
+                            val boosted = (buffer[i].toInt() * 32) / 10
+                            buffer[i] = boosted.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        }
+                        // Параллельно пишем звук в .m4a без захвата второго микрофона
+                        ProDriveFeaturesManager.feedInspectorPcmChunk(buffer, read)
+                    }
                     if (recognizer.acceptWaveForm(buffer, read)) {
                         val text = extractJsonField(recognizer.result, "text")
                         if (text.isNotBlank()) {
@@ -308,6 +314,16 @@ class OfflineVoiceEngine(private val context: Context) {
                     bufferSize
                 )
                 if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    if (AutomaticGainControl.isAvailable()) {
+                        runCatching {
+                            AutomaticGainControl.create(candidate.audioSessionId)?.enabled = true
+                        }
+                    }
+                    if (NoiseSuppressor.isAvailable()) {
+                        runCatching {
+                            NoiseSuppressor.create(candidate.audioSessionId)?.enabled = false
+                        }
+                    }
                     AppLog.i("VOICE", "Выбран аудиовход AudioSource=$src")
                     return candidate
                 }
@@ -536,7 +552,11 @@ class OfflineVoiceEngine(private val context: Context) {
                 } else if (method.parameterCount == 1) {
                     method.invoke(instance, query)
                 }
+            } else {
+                ProDriveFeaturesManager.handleOnlineVoiceQuery(appCtx, query)
             }
+        }.onFailure {
+            ProDriveFeaturesManager.handleOnlineVoiceQuery(appCtx, query)
         }
     }
 }
