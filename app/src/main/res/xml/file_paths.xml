@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="exports" path="exports/" />
-    <files-path name="blackbox" path="blackbox_reports/" />
+    <cache-path name="blackbox_cache" path="blackbox/" />
+    <external-files-path name="inspector_records" path="Music/InspectorRecords/" />
+    <files-path name="internal_records" path="InspectorRecords/" />
 </paths>
