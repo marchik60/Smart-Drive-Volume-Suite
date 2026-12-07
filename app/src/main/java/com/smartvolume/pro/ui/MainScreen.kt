@@ -288,23 +288,26 @@ fun MainScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 text = "Smart Drive Suite",
                                 color = textPrimary,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = false
                             )
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
@@ -323,48 +326,90 @@ fun MainScreen(
                                 )
                             }
                         }
-                        Text(
-                            text = "${SettingsStore.audioControlMethod.name} • 0..${SettingsStore.maxVolumeSteps}",
-                            color = accentBlue,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = cardBg,
+                                border = BorderStroke(1.dp, cardBorder),
+                                modifier = Modifier.clickable {
+                                    SettingsStore.appLanguage = when (SettingsStore.appLanguage) {
+                                        AppLanguage.AUTO -> AppLanguage.RU
+                                        AppLanguage.RU -> AppLanguage.EN
+                                        AppLanguage.EN -> AppLanguage.AUTO
+                                    }
+                                    SettingsStore.save(context)
+                                }
+                            ) {
+                                Text(
+                                    text = SettingsStore.appLanguage.name,
+                                    color = textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = accentRed.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, accentRed.copy(alpha = 0.45f)),
+                                modifier = Modifier.clickable { onExitApp() }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ExitToApp,
+                                        contentDescription = "Exit",
+                                        tint = accentRed,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = AppStrings.tr("Выход", "Exit"),
+                                        color = accentRed,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = cardBg,
-                            border = BorderStroke(1.dp, cardBorder),
-                            modifier = Modifier.clickable {
-                                SettingsStore.appLanguage = when (SettingsStore.appLanguage) {
-                                    AppLanguage.AUTO -> AppLanguage.RU
-                                    AppLanguage.RU -> AppLanguage.EN
-                                    AppLanguage.EN -> AppLanguage.AUTO
-                                }
-                                SettingsStore.save(context)
-                            }
-                        ) {
-                            Text(
-                                text = SettingsStore.appLanguage.name,
-                                color = textPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                        val audioModeLabel = if (HardwareInfo.isHeadUnit()) {
+                            "FYT MCU • 0..${SettingsStore.maxVolumeSteps}"
+                        } else {
+                            AppStrings.tr(
+                                "Аудиопоток • 0..${SettingsStore.maxVolumeSteps}",
+                                "Audio Stream • 0..${SettingsStore.maxVolumeSteps}"
                             )
                         }
+                        Text(
+                            text = audioModeLabel,
+                            color = accentBlue,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
 
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = accentBlue.copy(alpha = 0.15f),
                             border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.45f)),
                             modifier = Modifier.clickable { showSettingsDialog = true }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
@@ -372,37 +417,11 @@ fun MainScreen(
                                     imageVector = Icons.Default.Settings,
                                     contentDescription = "Settings",
                                     tint = accentBlue,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                                 Text(
                                     text = AppStrings.tr("Настройки", "Settings"),
                                     color = accentBlue,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = accentRed.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, accentRed.copy(alpha = 0.45f)),
-                            modifier = Modifier.clickable { onExitApp() }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ExitToApp,
-                                    contentDescription = "Exit",
-                                    tint = accentRed,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = AppStrings.tr("Выход", "Exit"),
-                                    color = accentRed,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
