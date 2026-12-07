@@ -34,6 +34,14 @@ class OfflineVoiceEngine(private val context: Context) {
         private const val MODEL_URL_EN = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
     }
 
+    private data class VoskParsedResult(
+        val text: String,
+        val minConfidence: Float,
+        val avgConfidence: Float,
+        val lowestWord: String,
+        val confidentPrefix: String
+    )
+
     private val appCtx = context.applicationContext
     private val isRunning = AtomicBoolean(false)
     private val isPaused = AtomicBoolean(false)
@@ -80,12 +88,10 @@ class OfflineVoiceEngine(private val context: Context) {
         val targetLang = resolveTargetLangKey()
         val currentThread = workerThread
 
-        // Если скачивание/инициализация модели уже идёт — не запускаем дублирующий поток
         if (isRunning.get() && isPreparingModel.get() && currentThread != null && currentThread.isAlive) {
             return
         }
 
-        // Если движок уже слушает нужный язык — просто обновляем статус
         if (isRunning.get() && currentThread != null && currentThread.isAlive && loadedLangKey == targetLang && audioRecord != null) {
             SettingsStore.voiceEngineStatus = AppStrings.tr(
                 "Микрофон активен — жду «${SettingsStore.wakeWord}»",
@@ -223,7 +229,10 @@ class OfflineVoiceEngine(private val context: Context) {
             }
 
             audioRecord = rec
-            recognizer = Recognizer(model, sampleRate.toFloat())
+            recognizer = Recognizer(model, sampleRate.toFloat()).apply {
+                // Включаем пословную оценку уверенности распознавания (conf)
+                runCatching { setWords(true) }
+            }
 
             if (!isPaused.get()) {
                 rec.startRecording()
@@ -251,19 +260,27 @@ class OfflineVoiceEngine(private val context: Context) {
                 val read = rec.read(buffer, 0, buffer.size)
                 if (read > 0) {
                     if (SettingsStore.isInspectorRecordingNow) {
-                        // Максимальная чувствительность микрофона (3.2x) с защитой от перегрузки
                         for (i in 0 until read) {
                             val boosted = (buffer[i].toInt() * 32) / 10
                             buffer[i] = boosted.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                         }
-                        // Параллельно пишем звук в .m4a без захвата второго микрофона
                         ProDriveFeaturesManager.feedInspectorPcmChunk(buffer, read)
                     }
                     if (recognizer.acceptWaveForm(buffer, read)) {
-                        val text = extractJsonField(recognizer.result, "text")
-                        if (text.isNotBlank()) {
-                            AppLog.i("VOICE", "Распознано: $text")
-                            arbiter.onVoskHypothesis(text, isFinal = true)
+                        val parsed = parseVoskResult(recognizer.result)
+                        if (parsed.text.isNotBlank()) {
+                            AppLog.i(
+                                "VOICE",
+                                "Распознано: ${parsed.text} (minConf=${String.format("%.2f", parsed.minConfidence)})"
+                            )
+                            arbiter.onVoskHypothesis(
+                                rawText = parsed.text,
+                                isFinal = true,
+                                minConfidence = parsed.minConfidence,
+                                avgConfidence = parsed.avgConfidence,
+                                lowestConfidenceWord = parsed.lowestWord,
+                                confidentPrefix = parsed.confidentPrefix
+                            )
                         }
                     } else {
                         val partial = extractJsonField(recognizer.partialResult, "partial")
@@ -297,266 +314,10 @@ class OfflineVoiceEngine(private val context: Context) {
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun createBestAudioRecord(sampleRate: Int, bufferSize: Int): AudioRecord? {
-        val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.DEFAULT
-        )
-        for (src in sources) {
-            try {
-                val candidate = AudioRecord(
-                    src,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    bufferSize
-                )
-                if (candidate.state == AudioRecord.STATE_INITIALIZED) {
-                    if (AutomaticGainControl.isAvailable()) {
-                        runCatching {
-                            AutomaticGainControl.create(candidate.audioSessionId)?.enabled = true
-                        }
-                    }
-                    if (NoiseSuppressor.isAvailable()) {
-                        runCatching {
-                            NoiseSuppressor.create(candidate.audioSessionId)?.enabled = false
-                        }
-                    }
-                    AppLog.i("VOICE", "Выбран аудиовход AudioSource=$src")
-                    return candidate
-                }
-                candidate.release()
-            } catch (t: Throwable) {
-                AppLog.w("VOICE", "AudioSource=$src недоступен: ${t.message}")
-            }
+    private fun parseVoskResult(json: String?): VoskParsedResult {
+        if (json.isNullOrBlank()) {
+            return VoskParsedResult("", 1.0f, 1.0f, "", "")
         }
-        return null
-    }
-
-    private fun extractJsonField(json: String?, key: String): String {
-        if (json.isNullOrBlank()) return ""
         return try {
-            JSONObject(json).optString(key, "").trim()
-        } catch (_: Throwable) {
-            ""
-        }
-    }
-
-    private fun ensureModelAvailable(langKey: String): File? {
-        val langDir = File(appCtx.filesDir, "vosk_models/$langKey")
-
-        // 1. Проверяем уже скачанную модель для выбранного языка
-        findValidVoskDir(langDir)?.let { return it }
-
-        // 2. Проверяем, не лежит ли распакованная модель в assets
-        val rootAssets = runCatching { appCtx.assets.list("") }.getOrNull().orEmpty()
-        for (entry in rootAssets) {
-            if (entry.contains("vosk", ignoreCase = true) || entry.contains("model", ignoreCase = true)) {
-                val targetDir = File(appCtx.filesDir, entry)
-                if (copyAssetFolder(entry, targetDir)) {
-                    findValidVoskDir(targetDir)?.let { return it }
-                }
-            }
-        }
-
-        // 3. Скачиваем модель с официального сервера Vosk
-        val downloadUrl = if (langKey == "ru") MODEL_URL_RU else MODEL_URL_EN
-        return downloadAndExtractModel(downloadUrl, langDir, langKey)
-    }
-
-    private fun downloadAndExtractModel(urlStr: String, targetLangDir: File, langKey: String): File? {
-        val tempZip = File(appCtx.cacheDir, "vosk_model_$langKey.zip.part")
-        var connection: HttpURLConnection? = null
-        try {
-            AppLog.i("VOICE", "Скачивание модели Vosk ($langKey): $urlStr")
-            SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Скачивание голосовой модели ($langKey): 0%...",
-                "Downloading voice model ($langKey): 0%..."
-            )
-
-            var currentUrl = urlStr
-            var redirects = 0
-            while (redirects < 5) {
-                val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 20_000
-                    readTimeout = 30_000
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "SmartDriveSuite/2.0")
-                }
-                val code = conn.responseCode
-                if (code in 300..399) {
-                    val location = conn.getHeaderField("Location")
-                    conn.disconnect()
-                    if (location.isNullOrBlank()) break
-                    currentUrl = location
-                    redirects++
-                } else {
-                    connection = conn
-                    break
-                }
-            }
-
-            val conn = connection ?: return null
-            if (conn.responseCode !in 200..299) {
-                AppLog.e("VOICE", "Ошибка сервера при скачивании модели: HTTP ${conn.responseCode}")
-                return null
-            }
-
-            val totalBytes = conn.contentLengthLong
-            var downloadedBytes = 0L
-            var lastReportedPct = -1
-
-            if (tempZip.exists()) tempZip.delete()
-
-            BufferedInputStream(conn.inputStream, 16_384).use { input ->
-                FileOutputStream(tempZip).use { output ->
-                    val chunk = ByteArray(16_384)
-                    while (true) {
-                        if (!isRunning.get() || Thread.currentThread().isInterrupted) {
-                            AppLog.w("VOICE", "Скачивание модели прервано")
-                            return null
-                        }
-                        val read = input.read(chunk)
-                        if (read == -1) break
-                        output.write(chunk, 0, read)
-                        downloadedBytes += read
-
-                        if (totalBytes > 0L) {
-                            val pct = ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                            if (pct != lastReportedPct && (pct % 5 == 0 || pct == 100)) {
-                                lastReportedPct = pct
-                                SettingsStore.voiceEngineStatus = AppStrings.tr(
-                                    "Скачивание голосовой модели ($langKey): $pct%...",
-                                    "Downloading voice model ($langKey): $pct%..."
-                                )
-                            }
-                        } else {
-                            val mb = downloadedBytes / (1024 * 1024)
-                            SettingsStore.voiceEngineStatus = AppStrings.tr(
-                                "Скачивание голосовой модели ($langKey): $mb МБ...",
-                                "Downloading voice model ($langKey): $mb MB..."
-                            )
-                        }
-                    }
-                    output.flush()
-                }
-            }
-
-            if (!isRunning.get()) return null
-
-            SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Распаковка голосовой модели...",
-                "Extracting voice model..."
-            )
-            AppLog.i("VOICE", "Архив скачан (${downloadedBytes / (1024 * 1024)} МБ), распаковка...")
-
-            if (targetLangDir.exists()) {
-                targetLangDir.deleteRecursively()
-            }
-            targetLangDir.mkdirs()
-
-            val destCanonical = targetLangDir.canonicalPath + File.separator
-            ZipInputStream(BufferedInputStream(FileInputStream(tempZip), 16_384)).use { zis ->
-                var entry = zis.nextEntry
-                val buf = ByteArray(16_384)
-                while (entry != null) {
-                    if (!isRunning.get() || Thread.currentThread().isInterrupted) {
-                        return null
-                    }
-                    val outFile = File(targetLangDir, entry.name)
-                    if (!outFile.canonicalPath.startsWith(destCanonical)) {
-                        throw SecurityException("Invalid zip entry path: ${entry.name}")
-                    }
-                    if (entry.isDirectory) {
-                        outFile.mkdirs()
-                    } else {
-                        outFile.parentFile?.mkdirs()
-                        FileOutputStream(outFile).use { fos ->
-                            while (true) {
-                                val count = zis.read(buf)
-                                if (count == -1) break
-                                fos.write(buf, 0, count)
-                            }
-                        }
-                    }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
-                }
-            }
-
-            tempZip.delete()
-            val readyDir = findValidVoskDir(targetLangDir)
-            if (readyDir != null) {
-                AppLog.i("VOICE", "Модель Vosk ($langKey) успешно распакована")
-            }
-            return readyDir
-        } catch (t: Throwable) {
-            AppLog.e("VOICE", "Сбой загрузки модели Vosk: ${t.message}")
-            return null
-        } finally {
-            runCatching { connection?.disconnect() }
-            if (tempZip.exists()) {
-                runCatching { tempZip.delete() }
-            }
-        }
-    }
-
-    private fun findValidVoskDir(dir: File): File? {
-        if (!dir.exists() || !dir.isDirectory) return null
-        val hasConf = File(dir, "conf/mfcc.conf").exists() || File(dir, "conf/model.conf").exists()
-        val hasAm = File(dir, "am/final.mdl").exists() || File(dir, "final.mdl").exists()
-        if (hasConf || hasAm) return dir
-
-        dir.listFiles()?.forEach { child ->
-            if (child.isDirectory) {
-                findValidVoskDir(child)?.let { return it }
-            }
-        }
-        return null
-    }
-
-    private fun copyAssetFolder(assetPath: String, destDir: File): Boolean {
-        return try {
-            val children = appCtx.assets.list(assetPath) ?: return false
-            if (children.isEmpty()) {
-                destDir.parentFile?.mkdirs()
-                appCtx.assets.open(assetPath).use { input ->
-                    FileOutputStream(destDir).use { output ->
-                        input.copyTo(output)
-                    }
-                }
-            } else {
-                destDir.mkdirs()
-                for (child in children) {
-                    copyAssetFolder("$assetPath/$child", File(destDir, child))
-                }
-            }
-            true
-        } catch (t: Throwable) {
-            AppLog.w("VOICE", "Ошибка распаковки $assetPath: ${t.message}")
-            false
-        }
-    }
-
-    private fun dispatchOnlineQuery(query: String) {
-        AppLog.i("VOICE", "Онлайн-запрос: $query")
-        runCatching {
-            val cls = Class.forName("com.smartvolume.pro.voice.OnlineAssistantHelper")
-            val method = cls.methods.firstOrNull { it.name == "ask" || it.name == "handleQuery" }
-            if (method != null) {
-                val instance = runCatching { cls.getField("INSTANCE").get(null) }.getOrNull()
-                if (method.parameterCount == 2) {
-                    method.invoke(instance, appCtx, query)
-                } else if (method.parameterCount == 1) {
-                    method.invoke(instance, query)
-                }
-            } else {
-                ProDriveFeaturesManager.handleOnlineVoiceQuery(appCtx, query)
-            }
-        }.onFailure {
-            ProDriveFeaturesManager.handleOnlineVoiceQuery(appCtx, query)
-        }
-    }
-}
+            val obj = JSONObject(json)
+            val
