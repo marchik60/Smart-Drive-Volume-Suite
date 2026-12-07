@@ -4,8 +4,11 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -24,10 +27,32 @@ enum class ThemeScheduleMode { BY_TIME, BY_SUN, MANUAL }
 enum class ScreenOrientationMode { AUTO, LANDSCAPE, PORTRAIT }
 enum class AudioControlMethod { FYT_MCU, STANDARD_STREAM }
 
+data class NavAnchorPoint(
+    val name: String,
+    val lat: Double,
+    val lon: Double
+)
+
+data class DriverGeoNote(
+    val text: String,
+    val timestamp: String,
+    val lat: Double?,
+    val lon: Double?
+)
+
 object SettingsStore {
     private const val PREFS_NAME = "smart_drive_suite_prefs"
     private val diskWriter = Executors.newSingleThreadExecutor()
 
+    // --- Статус лицензии и режим тестировщика ---
+    var licensedPlan by mutableStateOf(LicensePlan.FREE)
+    var savedLicenseKey by mutableStateOf("")
+    var testerForceProMode by mutableStateOf(false)
+
+    val isProActive: Boolean
+        get() = testerForceProMode || licensedPlan != LicensePlan.FREE
+
+    // --- Звук (FREE) ---
     var isEnabled by mutableStateOf(true)
     var appLanguage by mutableStateOf(AppLanguage.AUTO)
     var audioControlMethod by mutableStateOf(AudioControlMethod.STANDARD_STREAM)
@@ -51,12 +76,21 @@ object SettingsStore {
     var speedStep3 by mutableIntStateOf(110)
     var boostStep3 by mutableIntStateOf(8)
 
+    // --- Звук (PRO) ---
     var smoothingSeconds by mutableIntStateOf(2)
     var speedCalibrationPercent by mutableIntStateOf(0)
     var safeStartEnabled by mutableStateOf(true)
     var safeStartVolume by mutableIntStateOf(10)
     var trafficLightMuteEnabled by mutableStateOf(true)
+    var dynamicBassEnabled by mutableStateOf(false)
+    var radarDuckingEnabled by mutableStateOf(false)
 
+    val isSafeStartActive: Boolean get() = isProActive && safeStartEnabled
+    val isTrafficLightMuteActive: Boolean get() = isProActive && trafficLightMuteEnabled
+    val isDynamicBassActive: Boolean get() = isProActive && dynamicBassEnabled
+    val isRadarDuckingActive: Boolean get() = isProActive && radarDuckingEnabled
+
+    // --- Окно управления (FREE + PRO) ---
     var overlayEnabled by mutableStateOf(true)
     var overlayOrientation by mutableStateOf(OverlayOrientation.VERTICAL)
     var overlayScale by mutableFloatStateOf(1.0f)
@@ -66,24 +100,70 @@ object SettingsStore {
     var overlaySnapAnchor by mutableStateOf<SnapAnchor?>(SnapAnchor.RIGHT)
     var overlayX by mutableIntStateOf(24)
     var overlayY by mutableIntStateOf(220)
+    var overlayTrackMarqueeEnabled by mutableStateOf(true)
+    var currentTrackMarqueeText by mutableStateOf("")
 
+    val isOverlaySwipesActive: Boolean get() = isProActive && overlaySwipesEnabled
+    val isOverlayTrackMarqueeActive: Boolean get() = isProActive && overlayTrackMarqueeEnabled
+
+    // --- Голосовой помощник (FREE: собственное имя ассистента + офлайн-команды; PRO: онлайн, якоря, заметки, карусель) ---
     var voiceAssistantEnabled by mutableStateOf(true)
     var voiceLanguage by mutableStateOf(VoiceLanguage.SYSTEM)
-    val voiceRequireWakeWord: Boolean
-        get() = true
+    val voiceRequireWakeWord: Boolean get() = true
     var wakeWord by mutableStateOf("марчик")
     var voiceEngineStatus by mutableStateOf("Инициализация...")
     var lastVoiceHeard by mutableStateOf("")
+    var onlineAssistantEnabled by mutableStateOf(false)
+    var playerCarouselEnabled by mutableStateOf(false)
 
+    val isOnlineAssistantActive: Boolean get() = isProActive && onlineAssistantEnabled
+    val isPlayerCarouselActive: Boolean get() = isProActive && playerCarouselEnabled
+
+    val navAnchors = mutableStateListOf<NavAnchorPoint>()
+    val geoNotes = mutableStateListOf<DriverGeoNote>()
+
+    // --- Авто и Wi-Fi (FREE: автопарковка по BT; PRO: авто-Wi-Fi, Split Audio, Watchdog) ---
+    var autoParkingSaveEnabled by mutableStateOf(true)
     var autoHotspotOnBt by mutableStateOf(false)
     var autoHotspotOnSpeed20 by mutableStateOf(false)
     var splitAudioRoutingEnabled by mutableStateOf(false)
+    var headUnitWatchdogEnabled by mutableStateOf(false)
     var carBluetoothName by mutableStateOf("")
     var targetCarBtAddress by mutableStateOf("")
     var isCarConnected by mutableStateOf(false)
     var isHotspotActive by mutableStateOf(false)
     var hotspotStatusText by mutableStateOf("Готов к управлению")
 
+    val isAutoHotspotOnBtActive: Boolean get() = isProActive && autoHotspotOnBt
+    val isAutoHotspotOnSpeed20Active: Boolean get() = isProActive && autoHotspotOnSpeed20
+    val isSplitAudioRoutingActive: Boolean get() = isProActive && splitAudioRoutingEnabled
+    val isHeadUnitWatchdogActive: Boolean get() = isProActive && headUnitWatchdogEnabled
+
+    // --- Безопасность и контроль (PRO) ---
+    var speedLimiterEnabled by mutableStateOf(false)
+    var speedLimitKmh by mutableIntStateOf(60)
+    var blackBoxEnabled by mutableStateOf(false)
+    var antiSleepEnabled by mutableStateOf(false)
+    var weatherIceAlertEnabled by mutableStateOf(false)
+    var weatherWarningText by mutableStateOf("")
+
+    var valetModeEnabled by mutableStateOf(false)
+    var valetPinCode by mutableStateOf("1234")
+    var valetAnchorLat by mutableStateOf<Double?>(null)
+    var valetAnchorLon by mutableStateOf<Double?>(null)
+
+    var inspectorRecorderEnabled by mutableStateOf(false)
+    var isInspectorRecordingNow by mutableStateOf(false)
+    var lastInspectorRecordPath by mutableStateOf("")
+
+    val isSpeedLimiterActive: Boolean get() = isProActive && speedLimiterEnabled
+    val isBlackBoxActive: Boolean get() = isProActive && blackBoxEnabled
+    val isAntiSleepActive: Boolean get() = isProActive && antiSleepEnabled
+    val isWeatherIceAlertActive: Boolean get() = isProActive && weatherIceAlertEnabled
+    val isValetModeActive: Boolean get() = isProActive && valetModeEnabled
+    val isInspectorRecorderActive: Boolean get() = isProActive && inspectorRecorderEnabled
+
+    // --- Парковка и система (FREE: тема по солнцу, ориентация, автозапуск, бэкап) ---
     var lastLatitude by mutableStateOf<Double?>(null)
     var lastLongitude by mutableStateOf<Double?>(null)
     var parkedLat by mutableStateOf<Double?>(null)
@@ -186,6 +266,8 @@ object SettingsStore {
 
     fun load(context: Context) {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        ProLicenseManager.loadLicenseState(context)
+
         audioControlMethod = if (HardwareInfo.isHeadUnit()) AudioControlMethod.FYT_MCU else AudioControlMethod.STANDARD_STREAM
         isEnabled = sp.getBoolean("isEnabled", true)
         appLanguage = runCatching { AppLanguage.valueOf(sp.getString("appLanguage", "AUTO")!!) }.getOrDefault(AppLanguage.AUTO)
@@ -206,6 +288,8 @@ object SettingsStore {
         safeStartEnabled = sp.getBoolean("safeStartEnabled", true)
         safeStartVolume = sp.getInt("safeStartVolume", 10)
         trafficLightMuteEnabled = sp.getBoolean("trafficLightMuteEnabled", true)
+        dynamicBassEnabled = sp.getBoolean("dynamicBassEnabled", false)
+        radarDuckingEnabled = sp.getBoolean("radarDuckingEnabled", false)
 
         overlayEnabled = sp.getBoolean("overlayEnabled", true)
         overlayOrientation = runCatching { OverlayOrientation.valueOf(sp.getString("overlayOrientation", "VERTICAL")!!) }.getOrDefault(OverlayOrientation.VERTICAL)
@@ -217,21 +301,54 @@ object SettingsStore {
         overlaySnapAnchor = if (anchorStr.isNullOrBlank()) null else runCatching { SnapAnchor.valueOf(anchorStr) }.getOrNull()
         overlayX = sp.getInt("overlayX", 24)
         overlayY = sp.getInt("overlayY", 220)
+        overlayTrackMarqueeEnabled = sp.getBoolean("overlayTrackMarqueeEnabled", true)
 
         voiceAssistantEnabled = sp.getBoolean("voiceAssistantEnabled", true)
         voiceLanguage = runCatching { VoiceLanguage.valueOf(sp.getString("voiceLanguage", "SYSTEM")!!) }.getOrDefault(VoiceLanguage.SYSTEM)
         wakeWord = sp.getString("wakeWord", "марчик") ?: "марчик"
+        onlineAssistantEnabled = sp.getBoolean("onlineAssistantEnabled", false)
+        playerCarouselEnabled = sp.getBoolean("playerCarouselEnabled", false)
 
+        autoParkingSaveEnabled = sp.getBoolean("autoParkingSaveEnabled", true)
         autoHotspotOnBt = sp.getBoolean("autoHotspotOnBt", false)
         autoHotspotOnSpeed20 = sp.getBoolean("autoHotspotOnSpeed20", false)
         splitAudioRoutingEnabled = sp.getBoolean("splitAudioRoutingEnabled", false)
+        headUnitWatchdogEnabled = sp.getBoolean("headUnitWatchdogEnabled", false)
         carBluetoothName = sp.getString("carBluetoothName", "") ?: ""
         targetCarBtAddress = sp.getString("targetCarBtAddress", "") ?: ""
+
+        speedLimiterEnabled = sp.getBoolean("speedLimiterEnabled", false)
+        speedLimitKmh = sp.getInt("speedLimitKmh", 60)
+        blackBoxEnabled = sp.getBoolean("blackBoxEnabled", false)
+        antiSleepEnabled = sp.getBoolean("antiSleepEnabled", false)
+        weatherIceAlertEnabled = sp.getBoolean("weatherIceAlertEnabled", false)
+        valetPinCode = sp.getString("valetPinCode", "1234") ?: "1234"
+        inspectorRecorderEnabled = sp.getBoolean("inspectorRecorderEnabled", false)
 
         if (sp.contains("parkedLat") && sp.contains("parkedLon")) {
             parkedLat = Double.fromBits(sp.getLong("parkedLat", 0L))
             parkedLon = Double.fromBits(sp.getLong("parkedLon", 0L))
             parkedTime = sp.getString("parkedTime", "") ?: ""
+        }
+
+        navAnchors.clear()
+        runCatching {
+            val arr = JSONArray(sp.getString("navAnchorsJson", "[]"))
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                navAnchors.add(NavAnchorPoint(obj.getString("name"), obj.getDouble("lat"), obj.getDouble("lon")))
+            }
+        }
+
+        geoNotes.clear()
+        runCatching {
+            val arr = JSONArray(sp.getString("geoNotesJson", "[]"))
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val lat = if (obj.has("lat")) obj.getDouble("lat") else null
+                val lon = if (obj.has("lon")) obj.getDouble("lon") else null
+                geoNotes.add(DriverGeoNote(obj.getString("text"), obj.getString("timestamp"), lat, lon))
+            }
         }
 
         themeScheduleMode = runCatching { ThemeScheduleMode.valueOf(sp.getString("themeScheduleMode", "BY_TIME")!!) }.getOrDefault(ThemeScheduleMode.BY_TIME)
@@ -258,6 +375,9 @@ object SettingsStore {
         val snapSafeEn = safeStartEnabled
         val snapSafeVol = safeStartVolume
         val snapTraffic = trafficLightMuteEnabled
+        val snapBass = dynamicBassEnabled
+        val snapRadar = radarDuckingEnabled
+
         val snapOvEn = overlayEnabled
         val snapOvOri = overlayOrientation.name
         val snapOvScale = overlayScale
@@ -267,14 +387,30 @@ object SettingsStore {
         val snapOvAnchor = overlaySnapAnchor?.name ?: ""
         val snapOvX = overlayX
         val snapOvY = overlayY
+        val snapMarquee = overlayTrackMarqueeEnabled
+
         val snapVoiceEn = voiceAssistantEnabled
         val snapVoiceLang = voiceLanguage.name
         val snapWakeWord = wakeWord
+        val snapOnline = onlineAssistantEnabled
+        val snapCarousel = playerCarouselEnabled
+
+        val snapAutoPark = autoParkingSaveEnabled
         val snapHsBt = autoHotspotOnBt
         val snapHs20 = autoHotspotOnSpeed20
         val snapSplit = splitAudioRoutingEnabled
+        val snapWatchdog = headUnitWatchdogEnabled
         val snapBtName = carBluetoothName
         val snapBtAddr = targetCarBtAddress
+
+        val snapLimiter = speedLimiterEnabled
+        val snapLimitKmh = speedLimitKmh
+        val snapBlackBox = blackBoxEnabled
+        val snapAntiSleep = antiSleepEnabled
+        val snapWeather = weatherIceAlertEnabled
+        val snapValetPin = valetPinCode
+        val snapRecorder = inspectorRecorderEnabled
+
         val snapPLat = parkedLat
         val snapPLon = parkedLon
         val snapPTime = parkedTime
@@ -282,6 +418,24 @@ object SettingsStore {
         val snapDark = manualDarkTheme
         val snapScreenOri = screenOrientationMode.name
         val snapBoot = autoStartOnBoot
+
+        val anchorsSnapshot = JSONArray().apply {
+            navAnchors.forEach { a ->
+                put(JSONObject().apply {
+                    put("name", a.name); put("lat", a.lat); put("lon", a.lon)
+                })
+            }
+        }.toString()
+
+        val notesSnapshot = JSONArray().apply {
+            geoNotes.forEach { n ->
+                put(JSONObject().apply {
+                    put("text", n.text); put("timestamp", n.timestamp)
+                    if (n.lat != null) put("lat", n.lat)
+                    if (n.lon != null) put("lon", n.lon)
+                })
+            }
+        }.toString()
 
         diskWriter.execute {
             runCatching {
@@ -303,6 +457,8 @@ object SettingsStore {
                     putBoolean("safeStartEnabled", snapSafeEn)
                     putInt("safeStartVolume", snapSafeVol)
                     putBoolean("trafficLightMuteEnabled", snapTraffic)
+                    putBoolean("dynamicBassEnabled", snapBass)
+                    putBoolean("radarDuckingEnabled", snapRadar)
 
                     putBoolean("overlayEnabled", snapOvEn)
                     putString("overlayOrientation", snapOvOri)
@@ -313,16 +469,29 @@ object SettingsStore {
                     putString("overlaySnapAnchor", snapOvAnchor)
                     putInt("overlayX", snapOvX)
                     putInt("overlayY", snapOvY)
+                    putBoolean("overlayTrackMarqueeEnabled", snapMarquee)
 
                     putBoolean("voiceAssistantEnabled", snapVoiceEn)
                     putString("voiceLanguage", snapVoiceLang)
                     putString("wakeWord", snapWakeWord)
+                    putBoolean("onlineAssistantEnabled", snapOnline)
+                    putBoolean("playerCarouselEnabled", snapCarousel)
 
+                    putBoolean("autoParkingSaveEnabled", snapAutoPark)
                     putBoolean("autoHotspotOnBt", snapHsBt)
                     putBoolean("autoHotspotOnSpeed20", snapHs20)
                     putBoolean("splitAudioRoutingEnabled", snapSplit)
+                    putBoolean("headUnitWatchdogEnabled", snapWatchdog)
                     putString("carBluetoothName", snapBtName)
                     putString("targetCarBtAddress", snapBtAddr)
+
+                    putBoolean("speedLimiterEnabled", snapLimiter)
+                    putInt("speedLimitKmh", snapLimitKmh)
+                    putBoolean("blackBoxEnabled", snapBlackBox)
+                    putBoolean("antiSleepEnabled", snapAntiSleep)
+                    putBoolean("weatherIceAlertEnabled", snapWeather)
+                    putString("valetPinCode", snapValetPin)
+                    putBoolean("inspectorRecorderEnabled", snapRecorder)
 
                     if (snapPLat != null && snapPLon != null) {
                         putLong("parkedLat", snapPLat.toBits())
@@ -330,6 +499,8 @@ object SettingsStore {
                         putString("parkedTime", snapPTime)
                     }
 
+                    putString("navAnchorsJson", anchorsSnapshot)
+                    putString("geoNotesJson", notesSnapshot)
                     putString("themeScheduleMode", snapTheme)
                     putBoolean("manualDarkTheme", snapDark)
                     putString("screenOrientationMode", snapScreenOri)
