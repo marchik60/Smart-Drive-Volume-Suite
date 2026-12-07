@@ -61,6 +61,7 @@ class SmartDriveService : Service(), LocationListener {
         private const val CHANNEL_ID = "smart_drive_suite_channel"
         private const val NOTIFICATION_ID = 1001
         const val ACTION_RELOAD_VOICE = "com.smartvolume.pro.ACTION_RELOAD_VOICE"
+        const val ACTION_STOP_SERVICE = "com.smartvolume.pro.ACTION_STOP_SERVICE"
         const val EXTRA_FROM_BOOT = "EXTRA_FROM_BOOT"
     }
 
@@ -116,7 +117,7 @@ class SmartDriveService : Service(), LocationListener {
             if (intent?.action == "android.media.VOLUME_CHANGED_ACTION") {
                 val stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
                 if (stream == AudioManager.STREAM_MUSIC || stream == -1) {
-                    VolumeController.onExternalVolumeChanged(this@SmartDriveService)
+                    runCatching { VolumeController.onExternalVolumeChanged(this@SmartDriveService) }
                 }
             }
         }
@@ -177,18 +178,22 @@ class SmartDriveService : Service(), LocationListener {
     }
 
     private fun extractBluetoothDevice(intent: Intent): BluetoothDevice? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+            }
+        } catch (_: Throwable) {
+            null
         }
     }
 
     @SuppressLint("MissingPermission")
     private fun onBluetoothDeviceConnected(device: BluetoothDevice?) {
-        val devName = try { device?.name } catch (_: Exception) { null }
-        val devAddr = try { device?.address } catch (_: Exception) { null }
+        val devName = try { device?.name } catch (_: Throwable) { null }
+        val devAddr = try { device?.address } catch (_: Throwable) { null }
         if (!CarFinderHelper.matchesConfiguredCarDevice(devName, devAddr)) return
 
         if (!SettingsStore.isCarConnected) {
@@ -208,13 +213,13 @@ class SmartDriveService : Service(), LocationListener {
 
     @SuppressLint("MissingPermission")
     private fun onBluetoothDeviceDisconnected(device: BluetoothDevice?) {
-        val devName = try { device?.name } catch (_: Exception) { null }
-        val devAddr = try { device?.address } catch (_: Exception) { null }
+        val devName = try { device?.name } catch (_: Throwable) { null }
+        val devAddr = try { device?.address } catch (_: Throwable) { null }
         if (!CarFinderHelper.matchesConfiguredCarDevice(devName, devAddr)) return
 
         if (SettingsStore.isCarConnected) {
             SettingsStore.isCarConnected = false
-            CarFinderHelper.saveLastCarLocationOnDisconnect(this)
+            runCatching { CarFinderHelper.saveLastCarLocationOnDisconnect(this) }
             if (SettingsStore.autoHotspotOnBt && !HardwareInfo.isHeadUnit()) {
                 HotspotController.triggerHotspotToggle(this, false)
             }
@@ -223,7 +228,11 @@ class SmartDriveService : Service(), LocationListener {
 
     private val controlLoop = object : Runnable {
         override fun run() {
-            updateMainLoop()
+            try {
+                updateMainLoop()
+            } catch (t: Throwable) {
+                AppLog.e("LOOP", "Ошибка цикла управления: ${t.message}")
+            }
             val delay = if (HardwareInfo.isLowEndCpu()) 650L else 450L
             handler.postDelayed(this, delay)
         }
@@ -231,23 +240,41 @@ class SmartDriveService : Service(), LocationListener {
 
     override fun onCreate() {
         super.onCreate()
-        SettingsStore.load(this)
+        runCatching { SettingsStore.load(this) }
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         overlayGuard = OverlayLifecycleGuard(this)
-
-        voiceEngine = OfflineVoiceEngine(this)
 
         startForegroundNotification(fromBoot = false)
         registerReceivers()
         startGpsUpdates()
 
-        CarFinderHelper.initBluetoothProxies(this)
-        CarFinderHelper.isCarBluetoothActive(this)
+        try {
+            voiceEngine = OfflineVoiceEngine(this)
+        } catch (t: Throwable) {
+            AppLog.e("VOICE", "Голосовой движок недоступен на устройстве: ${t.message}")
+            SettingsStore.voiceEngineStatus = AppStrings.tr("Голосовой модуль не поддерживается", "Voice module unsupported")
+            voiceEngine = null
+        }
 
-        VolumeController.applySafeStartImmediate(this)
+        try {
+            if (!HardwareInfo.isHeadUnit()) {
+                CarFinderHelper.initBluetoothProxies(this)
+                CarFinderHelper.isCarBluetoothActive(this)
+            }
+        } catch (t: Throwable) {
+            AppLog.w("BT", "Bluetooth-прокси недоступны: ${t.message}")
+        }
 
-        if (SettingsStore.overlayEnabled) showFloatingOverlay()
+        try {
+            VolumeController.applySafeStartImmediate(this)
+        } catch (t: Throwable) {
+            AppLog.w("AUDIO", "Ошибка безопасного старта громкости: ${t.message}")
+        }
+
+        if (SettingsStore.overlayEnabled) {
+            showFloatingOverlay()
+        }
         syncVoiceEngineState(forceRestart = false)
 
         AppLog.i("SERVICE", "Smart Drive Suite v. 2.0 запущен. ${HardwareInfo.getPlatformSummary(this)}")
@@ -255,39 +282,67 @@ class SmartDriveService : Service(), LocationListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP_SERVICE) {
+            shutdownServiceCompletely()
+            return START_NOT_STICKY
+        }
+
         val fromBoot = intent?.getBooleanExtra(EXTRA_FROM_BOOT, false) == true
         startForegroundNotification(fromBoot = fromBoot)
         if (!isGpsListening) {
             startGpsUpdates()
         }
-        CarFinderHelper.isCarBluetoothActive(this)
+        if (!HardwareInfo.isHeadUnit()) {
+            runCatching { CarFinderHelper.isCarBluetoothActive(this) }
+        }
         val forceVoiceReload = intent?.action == ACTION_RELOAD_VOICE
         syncVoiceEngineState(forceRestart = forceVoiceReload)
         return START_STICKY
     }
 
-    private fun syncVoiceEngineState(forceRestart: Boolean) {
-        if (SettingsStore.voiceAssistantEnabled) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                SettingsStore.voiceEngineStatus = AppStrings.tr("Нет разрешения на микрофон!", "Microphone permission denied!")
-                return
-            }
-            acquireVoiceWakeLock()
-            if (forceRestart && isVoiceEngineStarted) {
-                voiceEngine?.stop()
-                isVoiceEngineStarted = false
-            }
-            if (!isVoiceEngineStarted) {
-                voiceEngine?.start()
-                isVoiceEngineStarted = true
-            }
+    private fun shutdownServiceCompletely() {
+        handler.removeCallbacks(controlLoop)
+        releaseVoiceWakeLock()
+        removeFloatingOverlay()
+        runCatching { voiceEngine?.stop() }
+        isVoiceEngineStarted = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         } else {
-            releaseVoiceWakeLock()
-            if (isVoiceEngineStarted) {
-                voiceEngine?.stop()
-                isVoiceEngineStarted = false
+            @Suppress("DEPRECATION")
+            runCatching { stopForeground(true) }
+        }
+        stopSelf()
+    }
+
+    private fun syncVoiceEngineState(forceRestart: Boolean) {
+        val engine = voiceEngine ?: return
+        try {
+            if (SettingsStore.voiceAssistantEnabled) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    SettingsStore.voiceEngineStatus = AppStrings.tr("Нет разрешения на микрофон!", "Microphone permission denied!")
+                    return
+                }
+                acquireVoiceWakeLock()
+                if (forceRestart && isVoiceEngineStarted) {
+                    engine.stop()
+                    isVoiceEngineStarted = false
+                }
+                if (!isVoiceEngineStarted) {
+                    engine.start()
+                    isVoiceEngineStarted = true
+                }
+            } else {
+                releaseVoiceWakeLock()
+                if (isVoiceEngineStarted) {
+                    engine.stop()
+                    isVoiceEngineStarted = false
+                }
+                SettingsStore.voiceEngineStatus = AppStrings.tr("Выключен", "Disabled")
             }
-            SettingsStore.voiceEngineStatus = AppStrings.tr("Выключен", "Disabled")
+        } catch (t: Throwable) {
+            isVoiceEngineStarted = false
+            AppLog.e("VOICE", "Сбой голосового модуля: ${t.message}")
         }
     }
 
@@ -322,7 +377,7 @@ class SmartDriveService : Service(), LocationListener {
                 registerReceiver(driveEventsReceiver, driveFilter)
                 registerReceiver(externalVolumeReceiver, volFilter)
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             AppLog.e("INIT", "Ошибка регистрации приёмников", e)
         }
     }
@@ -338,14 +393,15 @@ class SmartDriveService : Service(), LocationListener {
 
         try {
             val minTime = if (HardwareInfo.isLowEndCpu()) 1000L else 400L
-            if (locationManager.allProviders.contains(LocationManager.GPS_PROVIDER)) {
+            val providers = runCatching { locationManager.allProviders }.getOrDefault(emptyList())
+            if (providers.contains(LocationManager.GPS_PROVIDER)) {
                 locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, minTime, 0f, this)
                 locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { loc ->
                     SettingsStore.lastLatitude = loc.latitude
                     SettingsStore.lastLongitude = loc.longitude
                 }
             }
-            if (locationManager.allProviders.contains(LocationManager.NETWORK_PROVIDER)) {
+            if (providers.contains(LocationManager.NETWORK_PROVIDER)) {
                 locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000L, 10f, this)
                 if (SettingsStore.lastLatitude == null) {
                     locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)?.let { loc ->
@@ -355,12 +411,14 @@ class SmartDriveService : Service(), LocationListener {
                 }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !isGnssRegistered) {
-                locationManager.registerGnssStatusCallback(gnssCallback, handler)
-                isGnssRegistered = true
+                runCatching {
+                    locationManager.registerGnssStatusCallback(gnssCallback, handler)
+                    isGnssRegistered = true
+                }
             }
             isGpsListening = true
             AppLog.i("GPS", "Приёмник GPS/GNSS активирован")
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             isGpsListening = false
             AppLog.e("GPS", "Ошибка запуска GPS", e)
         }
@@ -507,8 +565,10 @@ class SmartDriveService : Service(), LocationListener {
         val newNotifText = buildNotificationText()
         if (newNotifText != lastNotifText) {
             lastNotifText = newNotifText
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIFICATION_ID, buildNotification(newNotifText))
+            runCatching {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(NOTIFICATION_ID, buildNotification(newNotifText))
+            }
         }
     }
 
@@ -522,7 +582,7 @@ class SmartDriveService : Service(), LocationListener {
             if (voiceWakeLock?.isHeld == false) {
                 voiceWakeLock?.acquire()
             }
-        } catch (_: Exception) { }
+        } catch (_: Throwable) { }
     }
 
     private fun releaseVoiceWakeLock() {
@@ -530,7 +590,7 @@ class SmartDriveService : Service(), LocationListener {
             if (voiceWakeLock?.isHeld == true) {
                 voiceWakeLock?.release()
             }
-        } catch (_: Exception) { }
+        } catch (_: Throwable) { }
     }
 
     private fun handleCallRouting(callState: String?) {
@@ -538,19 +598,21 @@ class SmartDriveService : Service(), LocationListener {
         when (callState) {
             TelephonyManager.EXTRA_STATE_RINGING, TelephonyManager.EXTRA_STATE_OFFHOOK -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val devices = audioManager.availableCommunicationDevices
-                    val headset = devices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-                    }
-                    if (headset != null) {
-                        audioManager.setCommunicationDevice(headset)
-                        AppLog.i("ROUTE", "Звонок в гарнитуру: ${headset.productName}")
+                    runCatching {
+                        val devices = audioManager.availableCommunicationDevices
+                        val headset = devices.firstOrNull {
+                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                        }
+                        if (headset != null) {
+                            audioManager.setCommunicationDevice(headset)
+                            AppLog.i("ROUTE", "Звонок в гарнитуру: ${headset.productName}")
+                        }
                     }
                 }
             }
             TelephonyManager.EXTRA_STATE_IDLE -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    audioManager.clearCommunicationDevice()
+                    runCatching { audioManager.clearCommunicationDevice() }
                 }
                 handler.postDelayed({
                     MediaControlManager.play(this)
@@ -568,7 +630,7 @@ class SmartDriveService : Service(), LocationListener {
             if (launchIntent != null) {
                 startActivity(launchIntent)
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             AppLog.e("OVERLAY", "Не удалось открыть настройки", e)
         }
     }
@@ -791,13 +853,13 @@ class SmartDriveService : Service(), LocationListener {
                 x = startX,
                 y = startY
             )
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             AppLog.e("OVERLAY", "Ошибка создания окна управления", e)
         }
     }
 
     private fun removeFloatingOverlay() {
-        overlayGuard.removeSafely()
+        runCatching { overlayGuard.removeSafely() }
         overlayVolText = null
         overlayPinBtn = null
         btnPrevTrack = null
@@ -813,7 +875,7 @@ class SmartDriveService : Service(), LocationListener {
             )
             sendBroadcast(Intent("com.syu.ms.action.SHOW_VOLUME"))
             sendBroadcast(Intent("com.dudu.action.SHOW_VOLUME_BAR"))
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             AppLog.e("AUDIO", "Не удалось открыть системный слайдер", e)
         }
     }
@@ -862,41 +924,39 @@ class SmartDriveService : Service(), LocationListener {
     private fun startForegroundNotification(fromBoot: Boolean) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Smart Drive Suite v. 2.0", NotificationManager.IMPORTANCE_LOW).apply {
-                    setShowBadge(false)
-                }
-            )
+            runCatching {
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, "Smart Drive Suite v. 2.0", NotificationManager.IMPORTANCE_LOW).apply {
+                        setShowBadge(false)
+                    }
+                )
+            }
         }
         val notification = buildNotification()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        // На Android 14+ (API 34+) указываем типы FGS при наличии разрешений;
+        // на Android 10..13 (включая магнитолы Teyes CC3) вызываем стандартный startForeground
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val allowBgSensitiveTypes = !fromBoot || Settings.canDrawOverlays(this)
             var serviceTypes = 0
-
             if (allowBgSensitiveTypes) {
                 val hasLoc = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
                     ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-
                 if (hasLoc) serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
                 if (hasMic) serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
-
             try {
                 if (serviceTypes != 0) {
                     startForeground(NOTIFICATION_ID, notification, serviceTypes)
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
                 } else {
                     startForeground(NOTIFICATION_ID, notification)
                 }
-            } catch (e: Exception) {
-                AppLog.w("SERVICE", "Fallback startForeground без типов: ${e.message}")
+            } catch (_: Throwable) {
                 runCatching { startForeground(NOTIFICATION_ID, notification) }
             }
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            runCatching { startForeground(NOTIFICATION_ID, notification) }
         }
     }
 
@@ -904,8 +964,8 @@ class SmartDriveService : Service(), LocationListener {
         handler.removeCallbacks(controlLoop)
         releaseVoiceWakeLock()
         removeFloatingOverlay()
-        voiceEngine?.stop()
-        CarFinderHelper.releaseBluetoothProxies(this)
+        runCatching { voiceEngine?.stop() }
+        runCatching { CarFinderHelper.releaseBluetoothProxies(this) }
         try {
             unregisterReceiver(canSpeedReceiver)
             unregisterReceiver(driveEventsReceiver)
@@ -915,7 +975,7 @@ class SmartDriveService : Service(), LocationListener {
                 locationManager.unregisterGnssStatusCallback(gnssCallback)
                 isGnssRegistered = false
             }
-        } catch (_: Exception) { }
+        } catch (_: Throwable) { }
         super.onDestroy()
     }
 
