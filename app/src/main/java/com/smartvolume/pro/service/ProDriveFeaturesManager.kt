@@ -324,7 +324,7 @@ object ProDriveFeaturesManager {
         ioExecutor.execute {
             try {
                 val answer = resolveSmartAnswer(appCtx, query)
-                if (answer.startsWith("[CLARIFY")) {
+                if (answer.startsWith("[CLARIFY", ignoreCase = true)) {
                     val closeIdx = answer.indexOf(']')
                     val header = if (closeIdx > 0) answer.substring(0, closeIdx) else "[CLARIFY"
                     val ctxPrefix = header.substringAfter(':', "").trim()
@@ -667,24 +667,69 @@ object ProDriveFeaturesManager {
         return resolveLocationByIp()
     }
 
-    private fun geocodeCityOpenMeteo(cityName: String): ResolvedGeo? {
-        return try {
-            val encoded = URLEncoder.encode(cityName, "UTF-8")
-            val lang = if (isRussianPreferred()) "ru" else "en"
-            val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=1&language=$lang&format=json"
-            val raw = httpGetString(url) ?: return null
-            val json = JSONObject(raw)
-            val results = json.optJSONArray("results") ?: return null
-            if (results.length() == 0) return null
-            val first = results.getJSONObject(0)
-            ResolvedGeo(
-                lat = first.getDouble("latitude"),
-                lon = first.getDouble("longitude"),
-                placeLabel = first.optString("name", cityName)
-            )
-        } catch (_: Throwable) {
-            null
+    private fun buildCityLookupCandidates(cityName: String): List<String> {
+        val trimmed = cityName.trim()
+        if (trimmed.length < 4) return listOf(trimmed)
+        val candidates = LinkedHashSet<String>()
+        candidates.add(trimmed)
+
+        // Нормализация русских падежных окончаний ("в Воронеже" -> "Воронеж", "в Москве" -> "Москва", "в Казани" -> "Казань")
+        if (!trimmed.contains(' ') && trimmed.any { it in 'а'..'я' || it in 'А'..'Я' }) {
+            val last = trimmed.last().lowercaseChar()
+            val stem = trimmed.dropLast(1)
+            when (last) {
+                'е', 'у', 'ю' -> {
+                    candidates.add(stem)
+                    candidates.add(stem + "а")
+                    candidates.add(stem + "о")
+                    candidates.add(stem + "ь")
+                }
+                'и' -> {
+                    candidates.add(stem)
+                    candidates.add(stem + "ь")
+                    candidates.add(stem + "а")
+                    candidates.add(stem + "я")
+                }
+                'й' -> {
+                    if (trimmed.endsWith("ой", ignoreCase = true) || trimmed.endsWith("ей", ignoreCase = true)) {
+                        val base2 = trimmed.dropLast(2)
+                        if (base2.length >= 3) {
+                            candidates.add(base2 + "а")
+                            candidates.add(base2 + "я")
+                        }
+                    }
+                }
+            }
+            if (trimmed.endsWith("ом", ignoreCase = true) || trimmed.endsWith("ем", ignoreCase = true)) {
+                val base2 = trimmed.dropLast(2)
+                if (base2.length >= 3) {
+                    candidates.add(base2)
+                    candidates.add(base2 + "о")
+                }
+            }
         }
+        return candidates.toList()
+    }
+
+    private fun geocodeCityOpenMeteo(cityName: String): ResolvedGeo? {
+        val lang = if (isRussianPreferred()) "ru" else "en"
+        for (candidate in buildCityLookupCandidates(cityName)) {
+            try {
+                val encoded = URLEncoder.encode(candidate, "UTF-8")
+                val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=1&language=$lang&format=json"
+                val raw = httpGetString(url) ?: continue
+                val json = JSONObject(raw)
+                val results = json.optJSONArray("results") ?: continue
+                if (results.length() == 0) continue
+                val first = results.getJSONObject(0)
+                return ResolvedGeo(
+                    lat = first.getDouble("latitude"),
+                    lon = first.getDouble("longitude"),
+                    placeLabel = first.optString("name", candidate)
+                )
+            } catch (_: Throwable) { }
+        }
+        return null
     }
 
     private fun resolveLocationByIp(): ResolvedGeo? {
@@ -706,18 +751,16 @@ object ProDriveFeaturesManager {
         } catch (_: Throwable) { }
 
         try {
-            val raw = httpGetString("http://ip-api.com/json/?lang=ru")
+            val raw = httpGetString("https://ipapi.co/json/")
             if (!raw.isNullOrBlank()) {
                 val obj = JSONObject(raw)
-                if (obj.optString("status") == "success") {
-                    val lat = obj.optDouble("lat", Double.NaN)
-                    val lon = obj.optDouble("lon", Double.NaN)
-                    val city = obj.optString("city", "")
-                    if (!lat.isNaN() && !lon.isNaN()) {
-                        SettingsStore.lastLatitude = lat
-                        SettingsStore.lastLongitude = lon
-                        return ResolvedGeo(lat, lon, city)
-                    }
+                val lat = obj.optDouble("latitude", Double.NaN)
+                val lon = obj.optDouble("longitude", Double.NaN)
+                val city = obj.optString("city", "")
+                if (!lat.isNaN() && !lon.isNaN()) {
+                    SettingsStore.lastLatitude = lat
+                    SettingsStore.lastLongitude = lon
+                    return ResolvedGeo(lat, lon, city)
                 }
             }
         } catch (_: Throwable) { }
@@ -934,9 +977,17 @@ object ProDriveFeaturesManager {
                     trimmed
                 }
 
-                val clean = sanitizeForSpeech(textAnswer)
+                val isClarify = textAnswer.trimStart().startsWith("[CLARIFY]", ignoreCase = true)
+                val rawBody = if (isClarify) {
+                    textAnswer.trimStart().replaceFirst(Regex("""^\[CLARIFY]\s*""", RegexOption.IGNORE_CASE), "")
+                } else {
+                    textAnswer
+                }
+
+                val clean = sanitizeForSpeech(rawBody)
                 if (clean.length >= 4 && !clean.startsWith("<!DOCTYPE", ignoreCase = true) && !clean.startsWith("<html", ignoreCase = true)) {
-                    return clean.take(360)
+                    val bounded = clean.take(360)
+                    return if (isClarify) "[CLARIFY] $bounded" else bounded
                 }
             }
             null
@@ -1478,7 +1529,6 @@ object ProDriveFeaturesManager {
             if (!isPcmStreamRecording) return
             val codec = aacCodec ?: return
             try {
-                val byteCount = count * 2
                 val inputIndex = codec.dequeueInputBuffer(10_000L)
                 if (inputIndex >= 0) {
                     val inputBuf = codec.getInputBuffer(inputIndex)
