@@ -68,7 +68,7 @@ class HotspotAccessibilityService : AccessibilityService() {
 
     private val timeoutRunnable = Runnable {
         if (isProcessing) {
-            AppLog.w("HOTSPOT", "Таймаут поиска переключателя точки доступа (4.5 сек)")
+            AppLog.w("HOTSPOT", "Таймаут поиска переключателя точки доступа")
             isProcessing = false
             pendingAction = null
             swipedSecondPage = false
@@ -90,13 +90,13 @@ class HotspotAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val pkg = event.packageName?.toString().orEmpty()
-            if (pkg.contains("settings", ignoreCase = true)) {
+            if (pkg.contains("settings", ignoreCase = true) && !pkg.contains("systemui", ignoreCase = true)) {
                 settingsWindowOpened = true
             }
         }
         if (pendingAction != null) {
             handler.removeCallbacks(debouncedScanRunnable)
-            handler.postDelayed(debouncedScanRunnable, 180L)
+            handler.postDelayed(debouncedScanRunnable, 160L)
         }
     }
 
@@ -123,30 +123,54 @@ class HotspotAccessibilityService : AccessibilityService() {
         handler.removeCallbacks(timeoutRunnable)
         handler.postDelayed(timeoutRunnable, 4500L)
 
-        handler.postDelayed(debouncedScanRunnable, 350L)
+        // Сначала проверяем, не открыта ли шторка уже
+        handler.postDelayed(debouncedScanRunnable, 200L)
 
+        // Открываем шторку быстрых настроек
         handler.postDelayed({
             if (isProcessing && pendingAction != null && !settingsWindowOpened) {
                 performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
                 handler.postDelayed(debouncedScanRunnable, 550L)
             }
-        }, 950L)
+        }, 450L)
+    }
+
+    private fun collectAllRootNodes(): List<AccessibilityNodeInfo> {
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            windows?.forEach { win ->
+                win.root?.let { roots.add(it) }
+            }
+        } catch (_: Exception) { }
+        rootInActiveWindow?.let { active ->
+            if (roots.none { it == active }) {
+                roots.add(active)
+            }
+        }
+        return roots
     }
 
     private fun scanAndToggleHotspot() {
         val targetEnable = pendingAction ?: return
-        val root = rootInActiveWindow ?: return
+        val roots = collectAllRootNodes()
+        if (roots.isEmpty()) return
 
-        val node = findHotspotNode(root)
-        if (node != null) {
-            // Сначала проверяем сам узел (плитка Quick Settings сама является checkable/clickable),
-            // и только для текстового label внутри строки настроек ищем Switch у родителя
-            val switchControl = resolveTargetSwitchControl(node)
-            val alreadyOn = isNodeChecked(switchControl)
+        var matchedNode: AccessibilityNodeInfo? = null
+        for (root in roots) {
+            matchedNode = findHotspotNode(root)
+            if (matchedNode != null) break
+        }
+
+        if (matchedNode != null) {
+            val tileControl = resolveClickableTile(matchedNode)
+            val alreadyOn = isNodeChecked(tileControl) || isNodeChecked(matchedNode)
             val shouldClick = (targetEnable && !alreadyOn) || (!targetEnable && alreadyOn)
 
             if (shouldClick) {
-                clickNodeOrParent(switchControl)
+                val clicked = tileControl.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                if (!clicked) {
+                    clickNodeOrParent(matchedNode)
+                }
                 SettingsStore.isHotspotActive = targetEnable
                 SettingsStore.hotspotStatusText = if (targetEnable) {
                     AppStrings.tr("Точка доступа Wi-Fi включена", "Wi-Fi Hotspot enabled")
@@ -172,21 +196,21 @@ class HotspotAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun resolveTargetSwitchControl(node: AccessibilityNodeInfo): AccessibilityNodeInfo {
-        if (node.isCheckable) return node
-        // Если это плитка Quick Settings (кликабельна сама по себе), не поднимаемся к сетке плиток
-        if (node.isClickable && !settingsWindowOpened) return node
-
-        var container: AccessibilityNodeInfo? = node.parent
-        repeat(2) {
-            val current = container ?: return node
-            // Не поднимаемся выше кликабельной строки списка, чтобы не захватить соседние элементы
-            val found = findCheckableChild(current)
-            if (found != null) return found
-            if (current.isClickable) return current
-            container = current.parent
+    private fun resolveClickableTile(labelNode: AccessibilityNodeInfo): AccessibilityNodeInfo {
+        if (labelNode.isCheckable || labelNode.isClickable) return labelNode
+        var current: AccessibilityNodeInfo? = labelNode.parent
+        repeat(3) {
+            val parent = current ?: return labelNode
+            // Не поднимаемся выше самой плитки (у плитки обычно 1-4 дочерних элемента: иконка, подпись, статус)
+            if ((parent.isClickable || parent.isCheckable) && parent.childCount <= 5) {
+                return parent
+            }
+            if (settingsWindowOpened) {
+                findCheckableChild(parent)?.let { return it }
+            }
+            current = parent.parent
         }
-        return node
+        return labelNode
     }
 
     private fun finishAutomation() {
@@ -195,7 +219,7 @@ class HotspotAccessibilityService : AccessibilityService() {
         isProcessing = false
         pendingAction = null
         swipedSecondPage = false
-        handler.postDelayed({ closeShadeOrSettings() }, 300L)
+        handler.postDelayed({ closeShadeOrSettings() }, 350L)
     }
 
     private fun closeShadeOrSettings() {
@@ -215,7 +239,9 @@ class HotspotAccessibilityService : AccessibilityService() {
         val text = node.text?.toString()?.lowercase(Locale.getDefault()).orEmpty()
         val desc = node.contentDescription?.toString()?.lowercase(Locale.getDefault()).orEmpty()
 
-        if (keywords.any { text.contains(it) || desc.contains(it) }) {
+        // Исключаем длинные строки нашего же интерфейса ("Раздача Wi-Fi в авто")
+        val isOwnUiLabel = text.contains("раздача wi-fi в авто")
+        if (!isOwnUiLabel && keywords.any { text.contains(it) || desc.contains(it) }) {
             return node
         }
 
@@ -237,13 +263,18 @@ class HotspotAccessibilityService : AccessibilityService() {
     }
 
     private fun isNodeChecked(node: AccessibilityNodeInfo): Boolean {
-        if (node.isChecked) return true
+        if (node.isChecked || node.isSelected) return true
         val stateText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             node.stateDescription?.toString()?.lowercase(Locale.getDefault()).orEmpty()
         } else {
             ""
         }
         val desc = node.contentDescription?.toString()?.lowercase(Locale.getDefault()).orEmpty()
+        if (stateText.contains("выкл") || stateText.contains("off") ||
+            desc.contains("выкл") || desc.contains(", off")
+        ) {
+            return false
+        }
         return stateText.contains("вкл") || stateText.contains("on") ||
             desc.contains(", вкл") || desc.contains(", on")
     }
