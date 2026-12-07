@@ -44,11 +44,6 @@ object SettingsStore {
     private const val PREFS_NAME = "smart_drive_suite_prefs"
     private val diskWriter = Executors.newSingleThreadExecutor()
 
-    var isInspectorRecordingNow by mutableStateOf(false)
-    var playingInspectorRecordPath by mutableStateOf<String?>(null)
-    var inspectorRecordsVersion by mutableIntStateOf(0)
-
-
     // --- Статус лицензии и режим тестировщика ---
     var licensedPlan by mutableStateOf(LicensePlan.FREE)
     var savedLicenseKey by mutableStateOf("")
@@ -111,7 +106,7 @@ object SettingsStore {
     val isOverlaySwipesActive: Boolean get() = isProActive && overlaySwipesEnabled
     val isOverlayTrackMarqueeActive: Boolean get() = isProActive && overlayTrackMarqueeEnabled
 
-    // --- Голосовой помощник (FREE: собственное имя ассистента + офлайн-команды; PRO: онлайн, якоря, заметки, карусель) ---
+    // --- Голосовой помощник ---
     var voiceAssistantEnabled by mutableStateOf(true)
     var voiceLanguage by mutableStateOf(VoiceLanguage.SYSTEM)
     val voiceRequireWakeWord: Boolean get() = true
@@ -127,7 +122,7 @@ object SettingsStore {
     val navAnchors = mutableStateListOf<NavAnchorPoint>()
     val geoNotes = mutableStateListOf<DriverGeoNote>()
 
-    // --- Авто и Wi-Fi (FREE: автопарковка по BT; PRO: авто-Wi-Fi, Split Audio, Watchdog) ---
+    // --- Авто и Wi-Fi ---
     var autoParkingSaveEnabled by mutableStateOf(true)
     var autoHotspotOnBt by mutableStateOf(false)
     var autoHotspotOnSpeed20 by mutableStateOf(false)
@@ -150,6 +145,7 @@ object SettingsStore {
     var blackBoxEnabled by mutableStateOf(false)
     var antiSleepEnabled by mutableStateOf(false)
     var weatherIceAlertEnabled by mutableStateOf(false)
+    var isWeatherIceAlertActive by mutableStateOf(false)
     var weatherWarningText by mutableStateOf("")
 
     var valetModeEnabled by mutableStateOf(false)
@@ -159,16 +155,17 @@ object SettingsStore {
 
     var inspectorRecorderEnabled by mutableStateOf(false)
     var isInspectorRecordingNow by mutableStateOf(false)
+    var playingInspectorRecordPath by mutableStateOf<String?>(null)
+    var inspectorRecordsVersion by mutableIntStateOf(0)
     var lastInspectorRecordPath by mutableStateOf("")
 
     val isSpeedLimiterActive: Boolean get() = isProActive && speedLimiterEnabled
     val isBlackBoxActive: Boolean get() = isProActive && blackBoxEnabled
     val isAntiSleepActive: Boolean get() = isProActive && antiSleepEnabled
-    val isWeatherIceAlertActive: Boolean get() = isProActive && weatherIceAlertEnabled
     val isValetModeActive: Boolean get() = isProActive && valetModeEnabled
     val isInspectorRecorderActive: Boolean get() = isProActive && inspectorRecorderEnabled
 
-    // --- Парковка и система (FREE: тема по солнцу, ориентация, автозапуск, бэкап) ---
+    // --- Парковка и система ---
     var lastLatitude by mutableStateOf<Double?>(null)
     var lastLongitude by mutableStateOf<Double?>(null)
     var parkedLat by mutableStateOf<Double?>(null)
@@ -310,7 +307,7 @@ object SettingsStore {
 
         voiceAssistantEnabled = sp.getBoolean("voiceAssistantEnabled", true)
         voiceLanguage = runCatching { VoiceLanguage.valueOf(sp.getString("voiceLanguage", "SYSTEM")!!) }.getOrDefault(VoiceLanguage.SYSTEM)
-        wakeWord = sp.getString("wakeWord", "марчик") ?: "марчик"
+        wakeWord = sp.getString("wakeWord", "марчик")?.ifBlank { "марчик" } ?: "марчик"
         onlineAssistantEnabled = sp.getBoolean("onlineAssistantEnabled", false)
         playerCarouselEnabled = sp.getBoolean("playerCarouselEnabled", false)
 
@@ -334,6 +331,10 @@ object SettingsStore {
             parkedLat = Double.fromBits(sp.getLong("parkedLat", 0L))
             parkedLon = Double.fromBits(sp.getLong("parkedLon", 0L))
             parkedTime = sp.getString("parkedTime", "") ?: ""
+        } else {
+            parkedLat = null
+            parkedLon = null
+            parkedTime = ""
         }
 
         navAnchors.clear()
@@ -396,7 +397,7 @@ object SettingsStore {
 
         val snapVoiceEn = voiceAssistantEnabled
         val snapVoiceLang = voiceLanguage.name
-        val snapWakeWord = wakeWord
+        val snapWakeWord = wakeWord.ifBlank { "марчик" }
         val snapOnline = onlineAssistantEnabled
         val snapCarousel = playerCarouselEnabled
 
@@ -502,6 +503,10 @@ object SettingsStore {
                         putLong("parkedLat", snapPLat.toBits())
                         putLong("parkedLon", snapPLon.toBits())
                         putString("parkedTime", snapPTime)
+                    } else {
+                        remove("parkedLat")
+                        remove("parkedLon")
+                        remove("parkedTime")
                     }
 
                     putString("navAnchorsJson", anchorsSnapshot)
