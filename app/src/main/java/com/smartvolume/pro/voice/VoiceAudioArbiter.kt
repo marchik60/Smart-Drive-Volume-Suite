@@ -1,11 +1,18 @@
 package com.smartvolume.pro.voice
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import com.smartvolume.pro.audio.MediaControlManager
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.CarFinderHelper
+import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.network.HotspotController
 import java.util.Locale
@@ -18,6 +25,9 @@ class VoiceAudioArbiter(
     private val onOnlineQuery: (String) -> Unit = {}
 ) {
     private val appCtx = context.applicationContext
+    private val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val duckLock = Any()
 
     @Volatile
     private var isActive = false
@@ -31,6 +41,30 @@ class VoiceAudioArbiter(
     @Volatile
     private var lastExecutedAtMs = 0L
 
+    @Volatile
+    private var isDucked = false
+
+    @Volatile
+    private var savedMusicStreamVol = -1
+
+    @Volatile
+    private var savedBaseVol = -1
+
+    @Volatile
+    private var savedDisplayVol = -1
+
+    private var duckFocusRequest: AudioFocusRequest? = null
+
+    private val autoRestoreRunnable = Runnable {
+        releaseVoiceDucking(restoreVolume = true)
+        if (isActive && SettingsStore.voiceAssistantEnabled) {
+            SettingsStore.voiceEngineStatus = AppStrings.tr(
+                "Микрофон активен — жду «${SettingsStore.wakeWord}»",
+                "Mic active — waiting for \"${SettingsStore.wakeWord}\""
+            )
+        }
+    }
+
     fun start() {
         isActive = true
         activeCommandWindowUntil = 0L
@@ -39,9 +73,13 @@ class VoiceAudioArbiter(
     fun stop() {
         isActive = false
         activeCommandWindowUntil = 0L
+        releaseVoiceDucking(restoreVolume = true)
     }
 
     fun setPaused(paused: Boolean) {
+        if (paused) {
+            releaseVoiceDucking(restoreVolume = true)
+        }
         onPauseVosk(paused)
     }
 
@@ -51,22 +89,39 @@ class VoiceAudioArbiter(
         val cleaned = normalizePhrase(rawText)
         if (cleaned.isBlank()) return
 
-        if (!isFinal) return
-
         val now = System.currentTimeMillis()
         val wakeWord = normalizePhrase(SettingsStore.wakeWord).ifBlank { "марчик" }
         val wakeMatch = matchWakeWordPrefix(cleaned, wakeWord)
 
+        // Мгновенная реакция на промежуточный результат (isFinal == false):
+        // как только произнесено имя ассистента — моментально приглушаем музыку
+        if (!isFinal) {
+            if (wakeMatch.matched || now <= activeCommandWindowUntil) {
+                engageVoiceDucking()
+                if (wakeMatch.matched) {
+                    activeCommandWindowUntil = now + 5_000L
+                }
+                SettingsStore.voiceEngineStatus = AppStrings.tr(
+                    "Слушаю команду...",
+                    "Listening for command..."
+                )
+            }
+            return
+        }
+
+        // Обработка финальной склеенной фразы (isFinal == true)
         val commandText: String? = when {
             wakeMatch.matched -> {
                 if (wakeMatch.remainingCommand.isBlank()) {
-                    activeCommandWindowUntil = now + 6_000L
+                    // Произнесено только имя — держим приглушение и ждём команду 5 сек
+                    engageVoiceDucking()
+                    activeCommandWindowUntil = now + 5_000L
                     SettingsStore.lastVoiceHeard = SettingsStore.wakeWord
                     SettingsStore.voiceEngineStatus = AppStrings.tr(
-                        "Слушаю команду (6 сек)...",
-                        "Listening for command (6s)..."
+                        "Слушаю команду (5 сек)...",
+                        "Listening for command (5s)..."
                     )
-                    AppLog.i("VOICE", "Активация по имени («$cleaned») — жду команду 6 сек")
+                    AppLog.i("VOICE", "Активация по имени («$cleaned») — жду команду 5 сек")
                     return
                 } else {
                     activeCommandWindowUntil = 0L
@@ -78,6 +133,7 @@ class VoiceAudioArbiter(
                 cleaned
             }
             else -> {
+                releaseVoiceDucking(restoreVolume = true)
                 AppLog.i("VOICE", "Пропущено (нет имени «$wakeWord»): $cleaned")
                 null
             }
@@ -86,8 +142,13 @@ class VoiceAudioArbiter(
         if (commandText.isNullOrBlank()) return
 
         if (commandText == lastExecutedFingerprint && (now - lastExecutedAtMs) < 1_500L) {
+            releaseVoiceDucking(restoreVolume = true)
             return
         }
+
+        // Сначала возвращаем исходную громкость, чтобы команды «громче»/«тише»
+        // применялись к реальному уровню звука, а не к приглушённому
+        releaseVoiceDucking(restoreVolume = true)
 
         SettingsStore.lastVoiceHeard = "${SettingsStore.wakeWord} → $commandText"
         SettingsStore.voiceEngineStatus = AppStrings.tr(
@@ -102,6 +163,122 @@ class VoiceAudioArbiter(
         if (!handledOffline) {
             AppLog.i("VOICE", "Неизвестная команда, передаю в онлайн-поиск: $commandText")
             onOnlineQuery(commandText)
+        }
+    }
+
+    private fun engageVoiceDucking() {
+        synchronized(duckLock) {
+            mainHandler.removeCallbacks(autoRestoreRunnable)
+            mainHandler.postDelayed(autoRestoreRunnable, 5_000L)
+
+            if (isDucked) return
+
+            try {
+                requestDuckAudioFocus()
+
+                val curStream = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                if (curStream > 1) {
+                    savedMusicStreamVol = curStream
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 1, 0)
+                } else {
+                    savedMusicStreamVol = -1
+                }
+
+                if (HardwareInfo.isHeadUnit()) {
+                    val curDisplay = SettingsStore.currentDisplayVolume
+                    if (curDisplay > 2) {
+                        savedBaseVol = SettingsStore.baseVolume
+                        savedDisplayVol = curDisplay
+                        setMcuVolumeSafe(2)
+                    } else {
+                        savedDisplayVol = -1
+                    }
+                }
+
+                isDucked = true
+                AppLog.i("VOICE", "Музыка приглушена на время приёма команды")
+            } catch (t: Throwable) {
+                AppLog.w("VOICE", "Не удалось приглушить звук: ${t.message}")
+            }
+        }
+    }
+
+    private fun releaseVoiceDucking(restoreVolume: Boolean) {
+        synchronized(duckLock) {
+            mainHandler.removeCallbacks(autoRestoreRunnable)
+            if (!isDucked) return
+
+            try {
+                abandonDuckAudioFocus()
+
+                if (restoreVolume) {
+                    if (savedMusicStreamVol >= 0) {
+                        audioManager.setStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            savedMusicStreamVol,
+                            0
+                        )
+                    }
+                    if (HardwareInfo.isHeadUnit() && savedDisplayVol >= 0) {
+                        SettingsStore.baseVolume = savedBaseVol
+                        setMcuVolumeSafe(savedDisplayVol)
+                    }
+                }
+            } catch (t: Throwable) {
+                AppLog.w("VOICE", "Ошибка восстановления громкости: ${t.message}")
+            } finally {
+                savedMusicStreamVol = -1
+                savedDisplayVol = -1
+                isDucked = false
+            }
+        }
+    }
+
+    private fun requestDuckAudioFocus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(attrs)
+                .setAcceptsDelayedFocusGain(false)
+                .setOnAudioFocusChangeListener { }
+                .build()
+            duckFocusRequest = req
+            audioManager.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(
+                null,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+            )
+        }
+    }
+
+    private fun abandonDuckAudioFocus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            duckFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            duckFocusRequest = null
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(null)
+        }
+    }
+
+    private fun setMcuVolumeSafe(targetVol: Int) {
+        runCatching {
+            val methods = VolumeController::class.java.methods
+            val exact3 = methods.firstOrNull { it.name == "setExactVolume" && it.parameterCount == 3 }
+            if (exact3 != null) {
+                exact3.invoke(VolumeController, appCtx, targetVol, false)
+                return
+            }
+            val exact2 = methods.firstOrNull { it.name == "setExactVolume" && it.parameterCount == 2 }
+            if (exact2 != null) {
+                exact2.invoke(VolumeController, appCtx, targetVol)
+            }
         }
     }
 
@@ -121,10 +298,10 @@ class VoiceAudioArbiter(
             containsAny(
                 cmd,
                 "пауза", "поставь на паузу", "стоп", "останови", "остановить",
-                "выключи музыку", "pause", "stop"
-            ) -> {
+                "выключи музыку", "выключить музыку", "pause", "stop"
+            ) || cmd == "сто" || cmd == "стол" || cmd == "стас" -> {
                 MediaControlManager.pause(appCtx)
-                AppLog.i("VOICE", "Выполнено: Пауза")
+                AppLog.i("VOICE", "Выполнено: Пауза / Стоп")
                 true
             }
 
@@ -217,6 +394,16 @@ class VoiceAudioArbiter(
         }
     }
 
+    private fun looksLikeKnownCommand(cmd: String): Boolean {
+        if (cmd.isBlank()) return false
+        return containsAny(
+            cmd,
+            "музык", "пауз", "стоп", "останов", "следующ", "предыдущ",
+            "громч", "тиш", "звук", "автомобил", "машин", "точк", "интернет",
+            "play", "pause", "stop", "next", "previous", "volume", "mute", "hotspot"
+        ) || cmd == "сто" || cmd == "стол" || cmd == "стас"
+    }
+
     private data class WakeMatch(
         val matched: Boolean,
         val remainingCommand: String
@@ -232,24 +419,36 @@ class VoiceAudioArbiter(
 
         for (count in maxPrefixTokens downTo 1) {
             val candidateCompact = tokens.take(count).joinToString("")
-            if (isWakeWordMatch(candidateCompact, wakeCompact, wakeSkeleton)) {
-                val rest = tokens.drop(count).joinToString(" ").trim()
+            val rest = tokens.drop(count).joinToString(" ").trim()
+            val hasKnownTrailingCommand = looksLikeKnownCommand(rest)
+
+            if (isWakeWordMatch(candidateCompact, wakeCompact, wakeSkeleton, hasKnownTrailingCommand)) {
                 return WakeMatch(true, rest)
             }
         }
         return WakeMatch(false, phrase)
     }
 
-    private fun isWakeWordMatch(candidate: String, wake: String, wakeSkeleton: String): Boolean {
+    private fun isWakeWordMatch(
+        candidate: String,
+        wake: String,
+        wakeSkeleton: String,
+        relaxedByCommand: Boolean
+    ): Boolean {
         if (candidate == wake) return true
-        if (abs(candidate.length - wake.length) > 2) return false
+        val maxLenDiff = if (relaxedByCommand) 3 else 2
+        if (abs(candidate.length - wake.length) > maxLenDiff) return false
 
         val candSkeleton = phoneticSkeleton(candidate)
         if (candSkeleton.length >= 3 && candSkeleton == wakeSkeleton) {
             return true
         }
 
-        val maxDist = if (wake.length >= 6) 2 else 1
+        val maxDist = when {
+            relaxedByCommand && wake.length >= 5 -> 3
+            wake.length >= 6 -> 2
+            else -> 1
+        }
         return levenshtein(candidate, wake) <= maxDist
     }
 
@@ -261,9 +460,9 @@ class VoiceAudioArbiter(
                 'х', 'к', 'г' -> sb.append('к')
                 'б', 'п' -> sb.append('п')
                 'в', 'ф' -> sb.append('ф')
-                'д', 'т' -> sb.append('т')
+                'д', 'т', 'ч' -> sb.append('т')
                 'з', 'с', 'ц' -> sb.append('с')
-                'ж', 'ш', 'щ', 'ч' -> sb.append('ш')
+                'ж', 'ш', 'щ' -> sb.append('ш')
                 else -> sb.append(ch)
             }
         }
