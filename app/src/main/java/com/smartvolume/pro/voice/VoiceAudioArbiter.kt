@@ -24,7 +24,6 @@ import com.smartvolume.pro.data.CarFinderHelper
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.network.HotspotController
 import java.util.Locale
-import kotlin.math.min
 
 object VoiceSessionBridge {
     @Volatile
@@ -36,6 +35,10 @@ object VoiceSessionBridge {
 
     fun setAssistantSpeaking(speaking: Boolean) {
         arbiter?.setAssistantSpeaking(speaking)
+    }
+
+    fun triggerManualCommand() {
+        arbiter?.triggerManualCommand()
     }
 }
 
@@ -60,13 +63,9 @@ class VoiceAudioArbiter(
     var state: State = State.STOPPED
         private set
 
-    @Volatile
-    private var voskFeedDetected = false
-
     private var speechRecognizer: SpeechRecognizer? = null
     private var transientFocusRequest: AudioFocusRequest? = null
     private var hasTransientFocus = false
-    private var consecutiveErrors = 0
     private var lastCommandSig = ""
     private var lastCommandAtMs = 0L
     private var resumeMusicAfterCommand = false
@@ -78,23 +77,16 @@ class VoiceAudioArbiter(
         }
     }
 
-    private val fallbackListenRunnable = Runnable {
-        if (state == State.LISTENING_WAKE_WORD && !voskFeedDetected) {
-            startSpeechRecognizerSession(continuousFallback = true)
-        }
-    }
-
     fun start() {
         mainHandler.post {
             if (state != State.STOPPED) return@post
-            consecutiveErrors = 0
             state = State.LISTENING_WAKE_WORD
+            // Запускаем только тихий офлайн-поток Vosk без захвата AudioFocus — музыка не прерывается
             onPauseVosk(false)
             SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Слушаю (${SettingsStore.resolveVoiceLocaleTag()})...",
-                "Listening (${SettingsStore.resolveVoiceLocaleTag()})..."
+                "Жду слово «${SettingsStore.wakeWord}» (${SettingsStore.resolveVoiceLocaleTag()})",
+                "Waiting for \"${SettingsStore.wakeWord}\" (${SettingsStore.resolveVoiceLocaleTag()})"
             )
-            mainHandler.postDelayed(fallbackListenRunnable, 350L)
         }
     }
 
@@ -102,11 +94,21 @@ class VoiceAudioArbiter(
         mainHandler.post {
             state = State.STOPPED
             mainHandler.removeCallbacks(commandTimeoutRunnable)
-            mainHandler.removeCallbacks(fallbackListenRunnable)
             onPauseVosk(true)
             abandonAssistantAudioFocus()
             destroyRecognizer()
             SettingsStore.voiceEngineStatus = AppStrings.tr("Остановлен", "Stopped")
+        }
+    }
+
+    fun triggerManualCommand() {
+        mainHandler.post {
+            if (state == State.STOPPED) {
+                state = State.LISTENING_WAKE_WORD
+            }
+            if (state == State.LISTENING_WAKE_WORD) {
+                activateCommandCapture()
+            }
         }
     }
 
@@ -116,7 +118,6 @@ class VoiceAudioArbiter(
             if (speaking) {
                 state = State.MUTED_FOR_TTS
                 mainHandler.removeCallbacks(commandTimeoutRunnable)
-                mainHandler.removeCallbacks(fallbackListenRunnable)
                 onPauseVosk(true)
                 destroyRecognizer()
                 SettingsStore.voiceEngineStatus = AppStrings.tr("Озвучиваю ответ...", "Speaking response...")
@@ -126,9 +127,10 @@ class VoiceAudioArbiter(
                 mainHandler.postDelayed({
                     if (state == State.LISTENING_WAKE_WORD) {
                         onPauseVosk(false)
-                        if (!voskFeedDetected) {
-                            mainHandler.postDelayed(fallbackListenRunnable, 200L)
-                        }
+                        SettingsStore.voiceEngineStatus = AppStrings.tr(
+                            "Жду слово «${SettingsStore.wakeWord}» (${SettingsStore.resolveVoiceLocaleTag()})",
+                            "Waiting for \"${SettingsStore.wakeWord}\" (${SettingsStore.resolveVoiceLocaleTag()})"
+                        )
                     }
                 }, 350L)
             }
@@ -136,20 +138,19 @@ class VoiceAudioArbiter(
     }
 
     fun onVoskHypothesis(rawText: String, isFinal: Boolean) {
-        voskFeedDetected = true
-        mainHandler.removeCallbacks(fallbackListenRunnable)
-
         val normalized = normalize(rawText)
         if (normalized.isBlank() || state != State.LISTENING_WAKE_WORD) return
 
         val tailCommand = extractTailAfterWakeWord(normalized) ?: return
         SettingsStore.lastVoiceHeard = rawText.trim()
 
+        // Быстрые офлайн-команды (громче/тише/пауза/дальше) срабатывают сразу без запуска SpeechRecognizer
         if (tailCommand.isNotEmpty() && executeOfflineCommand(tailCommand, isPartial = !isFinal)) {
             return
         }
 
-        if (isFinal || tailCommand.isEmpty()) {
+        // Захватываем AudioFocus и открываем распознавание длинной фразы только после финального распознавания имени
+        if (isFinal) {
             activateCommandCapture()
         }
     }
@@ -169,7 +170,7 @@ class VoiceAudioArbiter(
 
             mainHandler.postDelayed({
                 if (state == State.SWITCHING_TO_COMMAND) {
-                    startSpeechRecognizerSession(continuousFallback = false)
+                    startCommandSpeechRecognizer()
                 }
             }, 140L)
         }
@@ -197,7 +198,7 @@ class VoiceAudioArbiter(
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
                 ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             }
-        } catch (_: Exception) { }
+        } catch (_: Throwable) { }
     }
 
     private fun abandonAssistantAudioFocus() {
@@ -209,23 +210,23 @@ class VoiceAudioArbiter(
                 @Suppress("DEPRECATION")
                 audioManager.abandonAudioFocus(null)
             }
-        } catch (_: Exception) { }
+        } catch (_: Throwable) { }
         hasTransientFocus = false
     }
 
-    private fun startSpeechRecognizerSession(continuousFallback: Boolean) {
+    private fun startCommandSpeechRecognizer() {
         if (!SpeechRecognizer.isRecognitionAvailable(appCtx)) {
             SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Нет сервиса распознавания речи на устройстве",
+                "Нет системного сервиса распознавания речи",
                 "Speech recognition service unavailable"
             )
-            if (!continuousFallback) finishCommandSession(resumeMusic = true)
+            finishCommandSession(resumeMusic = true)
             return
         }
 
         if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             SettingsStore.voiceEngineStatus = AppStrings.tr("Нет разрешения на микрофон", "Microphone permission required")
-            if (!continuousFallback) finishCommandSession(resumeMusic = true)
+            finishCommandSession(resumeMusic = true)
             return
         }
 
@@ -234,29 +235,14 @@ class VoiceAudioArbiter(
 
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appCtx).apply {
             setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {
-                    consecutiveErrors = 0
-                }
-
+                override fun onReadyForSpeech(params: Bundle?) = Unit
                 override fun onBeginningOfSpeech() = Unit
                 override fun onRmsChanged(rmsdB: Float) = Unit
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
                 override fun onEndOfSpeech() = Unit
 
                 override fun onError(error: Int) {
-                    val isSilenceTimeout = error == SpeechRecognizer.ERROR_NO_MATCH ||
-                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                    val backoffMs = if (isSilenceTimeout) {
-                        consecutiveErrors = 0
-                        220L
-                    } else {
-                        consecutiveErrors++
-                        min(10_000L, 400L * (1L shl consecutiveErrors.coerceAtMost(5)))
-                    }
-                    finishCommandSession(
-                        resumeMusic = !continuousFallback,
-                        voskResumeDelayMs = backoffMs
-                    )
+                    finishCommandSession(resumeMusic = true)
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
@@ -264,11 +250,7 @@ class VoiceAudioArbiter(
                     val first = list.firstOrNull()?.trim().orEmpty()
                     if (first.isNotEmpty()) {
                         SettingsStore.lastVoiceHeard = first
-                        val clean = if (continuousFallback) {
-                            extractTailAfterWakeWord(normalize(first)) ?: return
-                        } else {
-                            stripWakeWordIfPresent(normalize(first))
-                        }
+                        val clean = stripWakeWordIfPresent(normalize(first))
                         if (clean.isNotEmpty() && executeOfflineCommand(clean, isPartial = true)) {
                             finishCommandSession(resumeMusic = false)
                         }
@@ -276,7 +258,6 @@ class VoiceAudioArbiter(
                 }
 
                 override fun onResults(results: Bundle?) {
-                    consecutiveErrors = 0
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                     val bestRaw = matches.firstOrNull()?.trim().orEmpty()
                     if (bestRaw.isNotEmpty()) {
@@ -287,12 +268,7 @@ class VoiceAudioArbiter(
                     var keepPaused = false
 
                     for (m in matches) {
-                        val norm = normalize(m)
-                        val clean = if (continuousFallback) {
-                            extractTailAfterWakeWord(norm) ?: continue
-                        } else {
-                            stripWakeWordIfPresent(norm)
-                        }
+                        val clean = stripWakeWordIfPresent(normalize(m))
                         if (clean.isEmpty()) continue
                         if (executeOfflineCommand(clean, isPartial = false)) {
                             handledOffline = true
@@ -303,21 +279,15 @@ class VoiceAudioArbiter(
 
                     var onlineDispatched = false
                     if (!handledOffline && bestRaw.isNotEmpty() && isInternetAvailable(appCtx)) {
-                        val normBest = normalize(bestRaw)
-                        val allowed = !continuousFallback || extractTailAfterWakeWord(normBest) != null
-                        if (allowed) {
-                            val query = stripWakeWordIfPresent(bestRaw)
-                            if (query.isNotBlank() && onOnlineQuery != null) {
-                                onlineDispatched = true
-                                resumeMusicAfterCommand = false
-                                onOnlineQuery.invoke(query)
-                            }
+                        val query = stripWakeWordIfPresent(bestRaw)
+                        if (query.isNotBlank() && onOnlineQuery != null) {
+                            onlineDispatched = true
+                            resumeMusicAfterCommand = false
+                            onOnlineQuery.invoke(query)
                         }
                     }
 
-                    finishCommandSession(
-                        resumeMusic = !continuousFallback && !keepPaused && !onlineDispatched
-                    )
+                    finishCommandSession(resumeMusic = !keepPaused && !onlineDispatched)
                 }
 
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -332,18 +302,18 @@ class VoiceAudioArbiter(
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appCtx.packageName)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
         }
 
         try {
             speechRecognizer?.startListening(intent)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             AppLog.e("VOICE", "Ошибка запуска SpeechRecognizer: ${e.message}")
-            finishCommandSession(resumeMusic = !continuousFallback, voskResumeDelayMs = 800L)
+            finishCommandSession(resumeMusic = true)
         }
     }
 
-    private fun finishCommandSession(resumeMusic: Boolean, voskResumeDelayMs: Long = 220L) {
+    private fun finishCommandSession(resumeMusic: Boolean) {
         mainHandler.post {
             mainHandler.removeCallbacks(commandTimeoutRunnable)
             destroyRecognizer()
@@ -362,14 +332,11 @@ class VoiceAudioArbiter(
                     if (state == State.LISTENING_WAKE_WORD) {
                         onPauseVosk(false)
                         SettingsStore.voiceEngineStatus = AppStrings.tr(
-                            "Слушаю (${SettingsStore.resolveVoiceLocaleTag()})...",
-                            "Listening (${SettingsStore.resolveVoiceLocaleTag()})..."
+                            "Жду слово «${SettingsStore.wakeWord}» (${SettingsStore.resolveVoiceLocaleTag()})",
+                            "Waiting for \"${SettingsStore.wakeWord}\" (${SettingsStore.resolveVoiceLocaleTag()})"
                         )
-                        if (!voskFeedDetected) {
-                            mainHandler.postDelayed(fallbackListenRunnable, 180L)
-                        }
                     }
-                }, voskResumeDelayMs)
+                }, 220L)
             }
         }
     }
@@ -378,7 +345,7 @@ class VoiceAudioArbiter(
         try {
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
-        } catch (_: Exception) { }
+        } catch (_: Throwable) { }
         speechRecognizer = null
     }
 
@@ -483,7 +450,7 @@ class VoiceAudioArbiter(
         return buildList {
             if (custom.isNotBlank()) add(custom)
             if (custom.isBlank() || custom.contains("марчик")) {
-                addAll(listOf("марчик", "мальчик", "марчи", "марк", "marchik"))
+                addAll(listOf("марчик", "марчег", "marchik"))
             }
         }.distinct()
     }
