@@ -9,11 +9,16 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
@@ -67,10 +73,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -97,12 +108,15 @@ import com.smartvolume.pro.data.VoiceLanguage
 import com.smartvolume.pro.network.HotspotController
 import com.smartvolume.pro.service.SmartDriveService
 import java.util.Locale
+import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 @Composable
 fun MainScreen(
     openSettingsRequestId: Int = 0,
     onRequestPermissions: () -> Unit = {},
+    onExitApp: () -> Unit = {},
     openSettingsOnLaunch: Boolean = false
 ) {
     val context = LocalContext.current
@@ -116,7 +130,9 @@ fun MainScreen(
     val accentBlue = if (isNight) Color(0xFF38BDF8) else Color(0xFF2563EB)
     val accentGreen = if (isNight) Color(0xFF34D399) else Color(0xFF059669)
     val accentAmber = if (isNight) Color(0xFFFBBF24) else Color(0xFFD97706)
+    val accentRed = if (isNight) Color(0xFFF87171) else Color(0xFFDC2626)
 
+    var showSplash by remember { mutableStateOf(true) }
     var showSettingsDialog by remember {
         mutableStateOf(openSettingsRequestId > 0 || openSettingsOnLaunch)
     }
@@ -131,6 +147,11 @@ fun MainScreen(
         mutableStateOf(HotspotController.hasBluetoothPermission(context))
     }
 
+    LaunchedEffect(Unit) {
+        delay(1300L)
+        showSplash = false
+    }
+
     DisposableEffect(context) {
         val lifecycleOwner = context as? LifecycleOwner
         val observer = LifecycleEventObserver { _, event ->
@@ -139,7 +160,9 @@ fun MainScreen(
                 hasMediaNotificationAccess = MediaControlManager.isNotificationListenerEnabled(context)
                 hasWriteSettingsPermission = Settings.System.canWrite(context)
                 hasBtConnectPermission = HotspotController.hasBluetoothPermission(context)
-                CarFinderHelper.isCarBluetoothActive(context)
+                if (!HardwareInfo.isHeadUnit()) {
+                    runCatching { CarFinderHelper.isCarBluetoothActive(context) }
+                }
             }
         }
         lifecycleOwner?.lifecycle?.addObserver(observer)
@@ -168,377 +191,72 @@ fun MainScreen(
                 Manifest.permission.ACCESS_BACKGROUND_LOCATION
             ) == PackageManager.PERMISSION_GRANTED
             if (!hasBg) {
-                bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                runCatching { bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) }
             }
         }
     }
 
     val requestAllPermissions = {
         onRequestPermissions()
-        val needed = buildList {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                add(Manifest.permission.ACCESS_FINE_LOCATION)
+        runCatching {
+            val needed = buildList {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.ACCESS_FINE_LOCATION)
+                }
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.RECORD_AUDIO)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    add(Manifest.permission.BLUETOOTH_CONNECT)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
             }
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                add(Manifest.permission.RECORD_AUDIO)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-            ) {
-                add(Manifest.permission.BLUETOOTH_CONNECT)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-        if (needed.isNotEmpty()) {
-            permissionsLauncher.launch(needed.toTypedArray())
-        } else if (!HardwareInfo.isHeadUnit() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val hasBg = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACCESS_BACKGROUND_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!hasBg) {
-                bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            if (needed.isNotEmpty()) {
+                permissionsLauncher.launch(needed.toTypedArray())
+            } else if (!HardwareInfo.isHeadUnit() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val hasBg = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACCESS_BACKGROUND_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!hasBg) {
+                    bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                }
             }
         }
     }
 
     LaunchedEffect(openSettingsRequestId) {
         if (openSettingsRequestId > 0) {
+            showSplash = false
             showSettingsDialog = true
         }
     }
 
     LaunchedEffect(Unit) {
+        delay(350L)
         requestAllPermissions()
     }
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = bgPrimary
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+    Box(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = bgPrimary
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Smart Drive Suite v. 2.0",
-                        color = textPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${SettingsStore.audioControlMethod.name} • 0..${SettingsStore.maxVolumeSteps}",
-                        color = accentBlue,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = cardBg,
-                        border = BorderStroke(1.dp, cardBorder),
-                        modifier = Modifier.clickable {
-                            SettingsStore.appLanguage = when (SettingsStore.appLanguage) {
-                                AppLanguage.AUTO -> AppLanguage.RU
-                                AppLanguage.RU -> AppLanguage.EN
-                                AppLanguage.EN -> AppLanguage.AUTO
-                            }
-                            SettingsStore.save(context)
-                        }
-                    ) {
-                        Text(
-                            text = SettingsStore.appLanguage.name,
-                            color = textPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                        )
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = accentBlue.copy(alpha = 0.15f),
-                        border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.45f)),
-                        modifier = Modifier.clickable { showSettingsDialog = true }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = "Settings",
-                                tint = accentBlue,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = AppStrings.tr("Настройки", "Settings"),
-                                color = accentBlue,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
-
-            DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = accentGreen.copy(alpha = 0.14f)
-                        ) {
-                            Text(
-                                text = "${SettingsStore.activeSpeedSource} • ${SettingsStore.connectedSatellites} SAT",
-                                color = accentGreen,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = accentBlue.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.4f))
-                        ) {
-                            Text(
-                                text = "v. 2.0",
-                                color = accentBlue,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = AppStrings.tr("Автогромкость", "Auto Volume"),
-                            color = textSecondary,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(end = 8.dp)
-                        )
-                        Switch(
-                            checked = SettingsStore.isEnabled,
-                            onCheckedChange = {
-                                SettingsStore.isEnabled = it
-                                SettingsStore.save(context)
-                            }
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    SpeedGauge3D(
-                        speedKmh = SettingsStore.currentSpeedKmh,
-                        accentColor = accentBlue,
-                        trackColor = cardBorder,
-                        textPrimary = textPrimary,
-                        textSecondary = textSecondary
-                    )
-
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val displayVol = SettingsStore.currentDisplayVolume
-                        Text(
-                            text = if (SettingsStore.isMuted || displayVol == 0) "MUTE" else "$displayVol",
-                            color = if (SettingsStore.isMuted) accentAmber else textPrimary,
-                            fontSize = 38.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-
-                        val boostSign = if (SettingsStore.currentVolumeBoost >= 0) "+" else ""
-                        Text(
-                            text = AppStrings.tr(
-                                "База: ${SettingsStore.baseVolume}  ($boostSign${SettingsStore.currentVolumeBoost})",
-                                "Base: ${SettingsStore.baseVolume}  ($boostSign${SettingsStore.currentVolumeBoost})"
-                            ),
-                            color = accentBlue,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilledCircleButton(
-                                text = "−",
-                                bg = accentBlue.copy(alpha = 0.16f),
-                                fg = accentBlue
-                            ) {
-                                VolumeController.stepVolume(context, -1, showUi = true)
-                            }
-
-                            Surface(
-                                shape = CircleShape,
-                                color = if (SettingsStore.isMuted) accentAmber.copy(alpha = 0.2f) else cardBorder.copy(alpha = 0.5f),
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .clickable { VolumeController.toggleMute(context) }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (SettingsStore.isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                                        contentDescription = "Mute",
-                                        tint = if (SettingsStore.isMuted) accentAmber else textPrimary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-
-                            FilledCircleButton(
-                                text = "+",
-                                bg = accentBlue.copy(alpha = 0.16f),
-                                fg = accentBlue
-                            ) {
-                                VolumeController.stepVolume(context, 1, showUi = true)
-                            }
-                        }
-                    }
-                }
-            }
-
-            DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.LocationOn,
-                            contentDescription = "Car Location",
-                            tint = accentBlue,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = AppStrings.tr("Поиск автомобиля", "Car Locator"),
-                            color = textPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    val badgeText = when {
-                        HardwareInfo.isHeadUnit() -> AppStrings.tr("Магнитола", "Head Unit")
-                        SettingsStore.isCarConnected -> AppStrings.tr("Авто по BT", "Car BT Online")
-                        SettingsStore.parkedLat != null -> AppStrings.tr("Точка сохранена", "Saved Spot")
-                        else -> AppStrings.tr("Ожидание", "Standby")
-                    }
-                    val badgeColor = when {
-                        HardwareInfo.isHeadUnit() || SettingsStore.isCarConnected -> accentGreen
-                        SettingsStore.parkedLat != null -> accentBlue
-                        else -> textSecondary
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = badgeColor.copy(alpha = 0.15f)
-                    ) {
-                        Text(
-                            text = badgeText,
-                            color = badgeColor,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-
-                Button(
-                    onClick = { CarFinderHelper.findMyCar(context) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = accentBlue)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.LocationOn,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = AppStrings.tr("Найти автомобиль", "Find My Car"),
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                }
-
-                val infoLine = when {
-                    SettingsStore.lastParkingStatusText.isNotBlank() -> SettingsStore.lastParkingStatusText
-                    HardwareInfo.isHeadUnit() -> AppStrings.tr(
-                        "Устройство определено как автомагнитола",
-                        "Device detected as car head unit"
-                    )
-                    SettingsStore.parkedLat != null && SettingsStore.parkedLon != null -> {
-                        val coords = String.format(Locale.US, "%.5f, %.5f", SettingsStore.parkedLat, SettingsStore.parkedLon)
-                        AppStrings.tr(
-                            "Последняя стоянка (${SettingsStore.parkedTime}): $coords",
-                            "Last parking (${SettingsStore.parkedTime}): $coords"
-                        )
-                    }
-                    else -> AppStrings.tr(
-                        "При подключении по Bluetooth координаты определяются автоматически",
-                        "Coordinates are saved automatically when connected via Bluetooth"
-                    )
-                }
-
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = infoLine,
-                    color = textSecondary,
-                    fontSize = 12.sp
-                )
-            }
-
-            DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
+                // Верхняя панель: заголовок, язык, Настройки, Выход
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -546,91 +264,440 @@ fun MainScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = AppStrings.tr("Окно управления", "Control Window"),
+                            text = "Smart Drive Suite v. 2.0",
                             color = textPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (hasOverlayPermission) {
-                                AppStrings.tr("Плавающая панель поверх всех окон", "Floating overlay controls")
-                            } else {
-                                AppStrings.tr("Нажмите, чтобы разрешить показ поверх окон", "Tap to grant overlay permission")
-                            },
-                            color = if (hasOverlayPermission) textSecondary else accentAmber,
-                            fontSize = 11.sp
+                            text = "${SettingsStore.audioControlMethod.name} • 0..${SettingsStore.maxVolumeSteps}",
+                            color = accentBlue,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
-                    Switch(
-                        checked = SettingsStore.overlayEnabled,
-                        onCheckedChange = { enabled ->
-                            if (enabled && !hasOverlayPermission) {
-                                openOverlayPermission(context)
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = cardBg,
+                            border = BorderStroke(1.dp, cardBorder),
+                            modifier = Modifier.clickable {
+                                SettingsStore.appLanguage = when (SettingsStore.appLanguage) {
+                                    AppLanguage.AUTO -> AppLanguage.RU
+                                    AppLanguage.RU -> AppLanguage.EN
+                                    AppLanguage.EN -> AppLanguage.AUTO
+                                }
+                                SettingsStore.save(context)
                             }
-                            SettingsStore.overlayEnabled = enabled
-                            SettingsStore.save(context)
+                        ) {
+                            Text(
+                                text = SettingsStore.appLanguage.name,
+                                color = textPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)
+                            )
                         }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = accentBlue.copy(alpha = 0.15f),
+                            border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.45f)),
+                            modifier = Modifier.clickable { showSettingsDialog = true }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "Settings",
+                                    tint = accentBlue,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = AppStrings.tr("Настройки", "Settings"),
+                                    color = accentBlue,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = accentRed.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, accentRed.copy(alpha = 0.45f)),
+                            modifier = Modifier.clickable { onExitApp() }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ExitToApp,
+                                    contentDescription = "Exit",
+                                    tint = accentRed,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = AppStrings.tr("Выход", "Exit"),
+                                    color = accentRed,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Карточка спидометра, громкости и профилей звука
+                DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = accentGreen.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = "${SettingsStore.activeSpeedSource} • ${SettingsStore.connectedSatellites} SAT",
+                                    color = accentGreen,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = accentBlue.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.4f))
+                            ) {
+                                Text(
+                                    text = "v. 2.0",
+                                    color = accentBlue,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = AppStrings.tr("Автогромкость", "Auto Volume"),
+                                color = textSecondary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(end = 8.dp)
+                            )
+                            Switch(
+                                checked = SettingsStore.isEnabled,
+                                onCheckedChange = {
+                                    SettingsStore.isEnabled = it
+                                    SettingsStore.save(context)
+                                }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        SpeedGauge3D(
+                            speedKmh = SettingsStore.currentSpeedKmh,
+                            accentColor = accentBlue,
+                            trackColor = cardBorder,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary
+                        )
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val displayVol = SettingsStore.currentDisplayVolume
+                            Text(
+                                text = if (SettingsStore.isMuted || displayVol == 0) "MUTE" else "$displayVol",
+                                color = if (SettingsStore.isMuted) accentAmber else textPrimary,
+                                fontSize = 38.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+
+                            val boostSign = if (SettingsStore.currentVolumeBoost >= 0) "+" else ""
+                            Text(
+                                text = AppStrings.tr(
+                                    "База: ${SettingsStore.baseVolume}  ($boostSign${SettingsStore.currentVolumeBoost})",
+                                    "Base: ${SettingsStore.baseVolume}  ($boostSign${SettingsStore.currentVolumeBoost})"
+                                ),
+                                color = accentBlue,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilledCircleButton(
+                                    text = "−",
+                                    bg = accentBlue.copy(alpha = 0.16f),
+                                    fg = accentBlue
+                                ) {
+                                    VolumeController.stepVolume(context, -1, showUi = true)
+                                }
+
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (SettingsStore.isMuted) accentAmber.copy(alpha = 0.2f) else cardBorder.copy(alpha = 0.5f),
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .clickable { VolumeController.toggleMute(context) }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (SettingsStore.isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                            contentDescription = "Mute",
+                                            tint = if (SettingsStore.isMuted) accentAmber else textPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+
+                                FilledCircleButton(
+                                    text = "+",
+                                    bg = accentBlue.copy(alpha = 0.16f),
+                                    fg = accentBlue
+                                ) {
+                                    VolumeController.stepVolume(context, 1, showUi = true)
+                                }
+                            }
+                        }
+                    }
+
+                    DividerLine(cardBorder)
+
+                    // Быстрое переключение профилей звука прямо на главном экране
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = AppStrings.tr("Профиль звука:", "Sound Profile:"),
+                            color = textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "${SettingsStore.speedStep1}→+${SettingsStore.boostStep1} | ${SettingsStore.speedStep2}→+${SettingsStore.boostStep2} | ${SettingsStore.speedStep3}→+${SettingsStore.boostStep3}",
+                            color = accentBlue,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            PresetMode.CITY to AppStrings.tr("Город", "City"),
+                            PresetMode.HIGHWAY to AppStrings.tr("Трасса", "Highway"),
+                            PresetMode.QUIET to AppStrings.tr("Комфорт", "Quiet"),
+                            PresetMode.CUSTOM to AppStrings.tr("Свой", "Custom")
+                        ).forEach { (mode, label) ->
+                            val selected = SettingsStore.activePreset == mode
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) accentBlue else cardBorder.copy(alpha = 0.35f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) accentBlue else cardBorder
+                                ),
+                                modifier = Modifier.clickable {
+                                    if (mode == PresetMode.CUSTOM) {
+                                        SettingsStore.activePreset = PresetMode.CUSTOM
+                                        SettingsStore.save(context)
+                                        selectedTab = 0
+                                        showSettingsDialog = true
+                                    } else {
+                                        SettingsStore.applyPreset(mode)
+                                        SettingsStore.save(context)
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) Color.White else textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Карточка поиска автомобиля
+                DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LocationOn,
+                                contentDescription = "Car Location",
+                                tint = accentBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = AppStrings.tr("Поиск автомобиля", "Car Locator"),
+                                color = textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        val badgeText = when {
+                            HardwareInfo.isHeadUnit() -> AppStrings.tr("Магнитола", "Head Unit")
+                            SettingsStore.isCarConnected -> AppStrings.tr("Авто по BT", "Car BT Online")
+                            SettingsStore.parkedLat != null -> AppStrings.tr("Точка сохранена", "Saved Spot")
+                            else -> AppStrings.tr("Ожидание", "Standby")
+                        }
+                        val badgeColor = when {
+                            HardwareInfo.isHeadUnit() || SettingsStore.isCarConnected -> accentGreen
+                            SettingsStore.parkedLat != null -> accentBlue
+                            else -> textSecondary
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = badgeColor.copy(alpha = 0.15f)
+                        ) {
+                            Text(
+                                text = badgeText,
+                                color = badgeColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    Button(
+                        onClick = { CarFinderHelper.findMyCar(context) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = accentBlue)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LocationOn,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = AppStrings.tr("Найти автомобиль", "Find My Car"),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                    }
+
+                    val infoLine = when {
+                        SettingsStore.lastParkingStatusText.isNotBlank() -> SettingsStore.lastParkingStatusText
+                        HardwareInfo.isHeadUnit() -> AppStrings.tr(
+                            "Устройство определено как автомагнитола",
+                            "Device detected as car head unit"
+                        )
+                        SettingsStore.parkedLat != null && SettingsStore.parkedLon != null -> {
+                            val coords = String.format(Locale.US, "%.5f, %.5f", SettingsStore.parkedLat, SettingsStore.parkedLon)
+                            AppStrings.tr(
+                                "Последняя стоянка (${SettingsStore.parkedTime}): $coords",
+                                "Last parking (${SettingsStore.parkedTime}): $coords"
+                            )
+                        }
+                        else -> AppStrings.tr(
+                            "При подключении по Bluetooth координаты определяются автоматически",
+                            "Coordinates are saved automatically when connected via Bluetooth"
+                        )
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = infoLine,
+                        color = textSecondary,
+                        fontSize = 12.sp
                     )
                 }
 
-                DividerLine(cardBorder)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                // Карточка быстрых модулей
+                DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
                     Row(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Mic,
-                            contentDescription = "Voice",
-                            tint = accentBlue,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = AppStrings.tr(
-                                    "Голосовой помощник (${SettingsStore.resolveVoiceLocaleTag()})",
-                                    "Voice Assistant (${SettingsStore.resolveVoiceLocaleTag()})"
-                                ),
+                                text = AppStrings.tr("Окно управления", "Control Window"),
                                 color = textPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = SettingsStore.voiceEngineStatus,
-                                color = textSecondary,
+                                text = if (hasOverlayPermission) {
+                                    AppStrings.tr("Плавающая панель поверх всех окон", "Floating overlay controls")
+                                } else {
+                                    AppStrings.tr("Нажмите, чтобы разрешить показ поверх окон", "Tap to grant overlay permission")
+                                },
+                                color = if (hasOverlayPermission) textSecondary else accentAmber,
                                 fontSize = 11.sp
                             )
-                            if (SettingsStore.lastVoiceHeard.isNotBlank()) {
-                                Text(
-                                    text = AppStrings.tr(
-                                        "Распознано: «${SettingsStore.lastVoiceHeard}»",
-                                        "Heard: \"${SettingsStore.lastVoiceHeard}\""
-                                    ),
-                                    color = accentBlue,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                        }
+                        Switch(
+                            checked = SettingsStore.overlayEnabled,
+                            onCheckedChange = { enabled ->
+                                if (enabled && !hasOverlayPermission) {
+                                    openOverlayPermission(context)
+                                }
+                                SettingsStore.overlayEnabled = enabled
+                                SettingsStore.save(context)
                             }
-                        }
+                        )
                     }
-                    Switch(
-                        checked = SettingsStore.voiceAssistantEnabled,
-                        onCheckedChange = {
-                            SettingsStore.voiceAssistantEnabled = it
-                            SettingsStore.save(context)
-                            restartDriveService(context)
-                        }
-                    )
-                }
 
-                if (!HardwareInfo.isHeadUnit()) {
                     DividerLine(cardBorder)
 
                     Row(
@@ -644,41 +711,162 @@ fun MainScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.WifiTethering,
-                                contentDescription = "Hotspot",
-                                tint = accentGreen,
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = "Voice",
+                                tint = accentBlue,
                                 modifier = Modifier.size(20.dp)
                             )
                             Column {
                                 Text(
-                                    text = AppStrings.tr("Раздача Wi-Fi в авто", "Car Wi-Fi Hotspot"),
+                                    text = AppStrings.tr(
+                                        "Голосовой помощник (${SettingsStore.resolveVoiceLocaleTag()})",
+                                        "Voice Assistant (${SettingsStore.resolveVoiceLocaleTag()})"
+                                    ),
                                     color = textPrimary,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = SettingsStore.hotspotStatusText,
+                                    text = SettingsStore.voiceEngineStatus,
                                     color = textSecondary,
                                     fontSize = 11.sp
                                 )
+                                if (SettingsStore.lastVoiceHeard.isNotBlank()) {
+                                    Text(
+                                        text = AppStrings.tr(
+                                            "Распознано: «${SettingsStore.lastVoiceHeard}»",
+                                            "Heard: \"${SettingsStore.lastVoiceHeard}\""
+                                        ),
+                                        color = accentBlue,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
-                        OutlinedButton(
-                            onClick = { HotspotController.triggerHotspotToggle(context) },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        Switch(
+                            checked = SettingsStore.voiceAssistantEnabled,
+                            onCheckedChange = {
+                                SettingsStore.voiceAssistantEnabled = it
+                                SettingsStore.save(context)
+                                restartDriveService(context)
+                            }
+                        )
+                    }
+
+                    if (!HardwareInfo.isHeadUnit()) {
+                        DividerLine(cardBorder)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = AppStrings.tr("Переключить", "Toggle"),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WifiTethering,
+                                    contentDescription = "Hotspot",
+                                    tint = accentGreen,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = AppStrings.tr("Раздача Wi-Fi в авто", "Car Wi-Fi Hotspot"),
+                                        color = textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = SettingsStore.hotspotStatusText,
+                                        color = textSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { HotspotController.triggerHotspotToggle(context) },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = AppStrings.tr("Переключить", "Toggle"),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+
+        // Стартовая заставка при запуске (пропускается нажатием)
+        AnimatedVisibility(
+            visible = showSplash,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xFF050A14), Color(0xFF0F172A), Color(0xFF070D19))
+                        )
+                    )
+                    .clickable { showSplash = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(84.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color(0xFF38BDF8).copy(alpha = 0.16f))
+                            .border(2.dp, Color(0xFF38BDF8), RoundedCornerShape(24.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VolumeUp,
+                            contentDescription = "Logo",
+                            tint = Color(0xFF38BDF8),
+                            modifier = Modifier.size(44.dp)
+                        )
+                    }
+
+                    Text(
+                        text = "Smart Drive Suite",
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+
+                    Text(
+                        text = "v. 2.0",
+                        color = Color(0xFF38BDF8),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Text(
+                        text = HardwareInfo.getPlatformSummary(context),
+                        color = Color(0xFF94A3B8),
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
         }
     }
 
@@ -820,89 +1008,15 @@ private fun SettingsModalDialog(
                                 }
                             }
 
-                            SettingSlider(
-                                label = AppStrings.tr(
-                                    "Порог 1: ${SettingsStore.speedStep1} км/ч → +${SettingsStore.boostStep1}",
-                                    "Step 1: ${SettingsStore.speedStep1} km/h → +${SettingsStore.boostStep1}"
-                                ),
-                                value = SettingsStore.speedStep1.toFloat(),
-                                range = 15f..80f,
-                                textColor = textPrimary
-                            ) {
-                                SettingsStore.speedStep1 = it.roundToInt()
-                                SettingsStore.activePreset = PresetMode.CUSTOM
-                                SettingsStore.save(context)
-                            }
-
-                            SettingSlider(
-                                label = AppStrings.tr(
-                                    "Прибавка 1: +${SettingsStore.boostStep1}",
-                                    "Boost 1: +${SettingsStore.boostStep1}"
-                                ),
-                                value = SettingsStore.boostStep1.toFloat(),
-                                range = 0f..8f,
-                                textColor = textSecondary
-                            ) {
-                                SettingsStore.boostStep1 = it.roundToInt()
-                                SettingsStore.activePreset = PresetMode.CUSTOM
-                                SettingsStore.save(context)
-                            }
-
-                            SettingSlider(
-                                label = AppStrings.tr(
-                                    "Порог 2: ${SettingsStore.speedStep2} км/ч → +${SettingsStore.boostStep2}",
-                                    "Step 2: ${SettingsStore.speedStep2} km/h → +${SettingsStore.boostStep2}"
-                                ),
-                                value = SettingsStore.speedStep2.toFloat(),
-                                range = 40f..130f,
-                                textColor = textPrimary
-                            ) {
-                                SettingsStore.speedStep2 = it.roundToInt()
-                                SettingsStore.activePreset = PresetMode.CUSTOM
-                                SettingsStore.save(context)
-                            }
-
-                            SettingSlider(
-                                label = AppStrings.tr(
-                                    "Прибавка 2: +${SettingsStore.boostStep2}",
-                                    "Boost 2: +${SettingsStore.boostStep2}"
-                                ),
-                                value = SettingsStore.boostStep2.toFloat(),
-                                range = 0f..12f,
-                                textColor = textSecondary
-                            ) {
-                                SettingsStore.boostStep2 = it.roundToInt()
-                                SettingsStore.activePreset = PresetMode.CUSTOM
-                                SettingsStore.save(context)
-                            }
-
-                            SettingSlider(
-                                label = AppStrings.tr(
-                                    "Порог 3: ${SettingsStore.speedStep3} км/ч → +${SettingsStore.boostStep3}",
-                                    "Step 3: ${SettingsStore.speedStep3} km/h → +${SettingsStore.boostStep3}"
-                                ),
-                                value = SettingsStore.speedStep3.toFloat(),
-                                range = 70f..180f,
-                                textColor = textPrimary
-                            ) {
-                                SettingsStore.speedStep3 = it.roundToInt()
-                                SettingsStore.activePreset = PresetMode.CUSTOM
-                                SettingsStore.save(context)
-                            }
-
-                            SettingSlider(
-                                label = AppStrings.tr(
-                                    "Прибавка 3: +${SettingsStore.boostStep3}",
-                                    "Boost 3: +${SettingsStore.boostStep3}"
-                                ),
-                                value = SettingsStore.boostStep3.toFloat(),
-                                range = 0f..16f,
-                                textColor = textSecondary
-                            ) {
-                                SettingsStore.boostStep3 = it.roundToInt()
-                                SettingsStore.activePreset = PresetMode.CUSTOM
-                                SettingsStore.save(context)
-                            }
+                            // Интерактивный график настройки кривой громкости от скорости
+                            InteractiveSpeedCurveEditor(
+                                context = context,
+                                cardBorder = cardBorder,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentBlue = accentBlue,
+                                accentGreen = accentGreen
+                            )
 
                             SettingSlider(
                                 label = AppStrings.tr(
@@ -1534,6 +1648,349 @@ private fun SettingsModalDialog(
 }
 
 @Composable
+private fun InteractiveSpeedCurveEditor(
+    context: Context,
+    cardBorder: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    accentBlue: Color,
+    accentGreen: Color
+) {
+    var selectedNode by remember { mutableIntStateOf(1) }
+
+    val maxSpeedAxis = 160f
+    val maxBoostAxis = 16f
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = cardBorder.copy(alpha = 0.22f),
+        border = BorderStroke(1.dp, cardBorder)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = AppStrings.tr("График: Скорость → Громкость", "Curve: Speed → Volume"),
+                    color = textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = AppStrings.tr("Тяните точки 1–3", "Drag points 1–3"),
+                    color = textSecondary,
+                    fontSize = 11.sp
+                )
+            }
+
+            // Выбор и индикация 3 точек кривой
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val pointsSummary = listOf(
+                    Triple(1, SettingsStore.speedStep1, SettingsStore.boostStep1),
+                    Triple(2, SettingsStore.speedStep2, SettingsStore.boostStep2),
+                    Triple(3, SettingsStore.speedStep3, SettingsStore.boostStep3)
+                )
+                pointsSummary.forEach { (idx, spd, bst) ->
+                    val active = selectedNode == idx
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (active) accentBlue.copy(alpha = 0.22f) else cardBorder.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, if (active) accentBlue else cardBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { selectedNode = idx }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = AppStrings.tr("Точка $idx", "Pt $idx"),
+                                color = if (active) accentBlue else textSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "$spd км/ч → +$bst",
+                                color = textPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Холст интерактивного графика
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(175.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF070D19).copy(alpha = 0.65f))
+                    .padding(12.dp)
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                val h = size.height.toFloat().coerceAtLeast(1f)
+                                val pts = listOf(
+                                    1 to Offset((SettingsStore.speedStep1 / maxSpeedAxis) * w, h - (SettingsStore.boostStep1 / maxBoostAxis) * h),
+                                    2 to Offset((SettingsStore.speedStep2 / maxSpeedAxis) * w, h - (SettingsStore.boostStep2 / maxBoostAxis) * h),
+                                    3 to Offset((SettingsStore.speedStep3 / maxSpeedAxis) * w, h - (SettingsStore.boostStep3 / maxBoostAxis) * h)
+                                )
+                                val nearest = pts.minByOrNull { hypot(it.second.x - offset.x, it.second.y - offset.y) }
+                                if (nearest != null) {
+                                    selectedNode = nearest.first
+                                }
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            var draggedIdx = 1
+                            detectDragGestures(
+                                onDragStart = { startOffset ->
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    val h = size.height.toFloat().coerceAtLeast(1f)
+                                    val pts = listOf(
+                                        1 to Offset((SettingsStore.speedStep1 / maxSpeedAxis) * w, h - (SettingsStore.boostStep1 / maxBoostAxis) * h),
+                                        2 to Offset((SettingsStore.speedStep2 / maxSpeedAxis) * w, h - (SettingsStore.boostStep2 / maxBoostAxis) * h),
+                                        3 to Offset((SettingsStore.speedStep3 / maxSpeedAxis) * w, h - (SettingsStore.boostStep3 / maxBoostAxis) * h)
+                                    )
+                                    draggedIdx = pts.minByOrNull {
+                                        hypot(it.second.x - startOffset.x, it.second.y - startOffset.y)
+                                    }?.first ?: 1
+                                    selectedNode = draggedIdx
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    val h = size.height.toFloat().coerceAtLeast(1f)
+                                    val pos = change.position
+                                    val rawSpeed = ((pos.x / w) * maxSpeedAxis).roundToInt()
+                                    val rawBoost = (((h - pos.y) / h) * maxBoostAxis).roundToInt()
+
+                                    when (draggedIdx) {
+                                        1 -> {
+                                            SettingsStore.speedStep1 = rawSpeed.coerceIn(15, SettingsStore.speedStep2 - 10)
+                                            SettingsStore.boostStep1 = rawBoost.coerceIn(0, 14)
+                                        }
+                                        2 -> {
+                                            SettingsStore.speedStep2 = rawSpeed.coerceIn(SettingsStore.speedStep1 + 10, SettingsStore.speedStep3 - 10)
+                                            SettingsStore.boostStep2 = rawBoost.coerceIn(0, 15)
+                                        }
+                                        3 -> {
+                                            SettingsStore.speedStep3 = rawSpeed.coerceIn(SettingsStore.speedStep2 + 10, 160)
+                                            SettingsStore.boostStep3 = rawBoost.coerceIn(0, 16)
+                                        }
+                                    }
+                                    SettingsStore.activePreset = PresetMode.CUSTOM
+                                    SettingsStore.save(context)
+                                }
+                            )
+                        }
+                ) {
+                    val w = size.width
+                    val h = size.height
+
+                    // Сетка координат (4 горизонтальные и 4 вертикальные линии)
+                    for (i in 0..4) {
+                        val y = h * (i / 4f)
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.12f),
+                            start = Offset(0f, y),
+                            end = Offset(w, y),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                        val x = w * (i / 4f)
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.12f),
+                            start = Offset(x, 0f),
+                            end = Offset(x, h),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                    }
+
+                    val p0 = Offset(0f, h)
+                    val p1 = Offset(
+                        (SettingsStore.speedStep1 / maxSpeedAxis) * w,
+                        h - (SettingsStore.boostStep1 / maxBoostAxis) * h
+                    )
+                    val p2 = Offset(
+                        (SettingsStore.speedStep2 / maxSpeedAxis) * w,
+                        h - (SettingsStore.boostStep2 / maxBoostAxis) * h
+                    )
+                    val p3 = Offset(
+                        (SettingsStore.speedStep3 / maxSpeedAxis) * w,
+                        h - (SettingsStore.boostStep3 / maxBoostAxis) * h
+                    )
+                    val pEnd = Offset(w, p3.y)
+
+                    // Заливка под графиком
+                    val fillPath = Path().apply {
+                        moveTo(p0.x, h)
+                        lineTo(p0.x, p0.y)
+                        lineTo(p1.x, p1.y)
+                        lineTo(p2.x, p2.y)
+                        lineTo(p3.x, p3.y)
+                        lineTo(pEnd.x, pEnd.y)
+                        lineTo(pEnd.x, h)
+                        close()
+                    }
+                    drawPath(
+                        path = fillPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                accentBlue.copy(alpha = 0.35f),
+                                accentBlue.copy(alpha = 0.02f)
+                            )
+                        )
+                    )
+
+                    // Линия кривой
+                    val linePath = Path().apply {
+                        moveTo(p0.x, p0.y)
+                        lineTo(p1.x, p1.y)
+                        lineTo(p2.x, p2.y)
+                        lineTo(p3.x, p3.y)
+                        lineTo(pEnd.x, pEnd.y)
+                    }
+                    drawPath(
+                        path = linePath,
+                        color = accentBlue,
+                        style = Stroke(
+                            width = 3.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+
+                    // Вертикальная линия текущей скорости авто
+                    val curX = ((SettingsStore.currentSpeedKmh.coerceIn(0f, maxSpeedAxis)) / maxSpeedAxis) * w
+                    drawLine(
+                        color = accentGreen.copy(alpha = 0.75f),
+                        start = Offset(curX, 0f),
+                        end = Offset(curX, h),
+                        strokeWidth = 1.5.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                    )
+
+                    // Узловые точки 1, 2, 3
+                    listOf(1 to p1, 2 to p2, 3 to p3).forEach { (idx, pt) ->
+                        val isSel = selectedNode == idx
+                        drawCircle(
+                            color = if (isSel) accentGreen else accentBlue,
+                            radius = if (isSel) 10.dp.toPx() else 7.dp.toPx(),
+                            center = pt
+                        )
+                        drawCircle(
+                            color = Color.White,
+                            radius = if (isSel) 4.dp.toPx() else 3.dp.toPx(),
+                            center = pt
+                        )
+                    }
+                }
+            }
+
+            // Точная подстройка выбранной точки кнопками - / +
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = AppStrings.tr("Скорость:", "Speed:"),
+                        color = textSecondary,
+                        fontSize = 11.sp
+                    )
+                    SmallStepChip("−5") {
+                        adjustSelectedPoint(context, selectedNode, deltaSpeed = -5, deltaBoost = 0)
+                    }
+                    SmallStepChip("+5") {
+                        adjustSelectedPoint(context, selectedNode, deltaSpeed = 5, deltaBoost = 0)
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = AppStrings.tr("Громк.:", "Boost:"),
+                        color = textSecondary,
+                        fontSize = 11.sp
+                    )
+                    SmallStepChip("−1") {
+                        adjustSelectedPoint(context, selectedNode, deltaSpeed = 0, deltaBoost = -1)
+                    }
+                    SmallStepChip("+1") {
+                        adjustSelectedPoint(context, selectedNode, deltaSpeed = 0, deltaBoost = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun adjustSelectedPoint(
+    context: Context,
+    nodeIdx: Int,
+    deltaSpeed: Int,
+    deltaBoost: Int
+) {
+    when (nodeIdx) {
+        1 -> {
+            SettingsStore.speedStep1 = (SettingsStore.speedStep1 + deltaSpeed).coerceIn(15, SettingsStore.speedStep2 - 10)
+            SettingsStore.boostStep1 = (SettingsStore.boostStep1 + deltaBoost).coerceIn(0, 14)
+        }
+        2 -> {
+            SettingsStore.speedStep2 = (SettingsStore.speedStep2 + deltaSpeed).coerceIn(SettingsStore.speedStep1 + 10, SettingsStore.speedStep3 - 10)
+            SettingsStore.boostStep2 = (SettingsStore.boostStep2 + deltaBoost).coerceIn(0, 15)
+        }
+        3 -> {
+            SettingsStore.speedStep3 = (SettingsStore.speedStep3 + deltaSpeed).coerceIn(SettingsStore.speedStep2 + 10, 160)
+            SettingsStore.boostStep3 = (SettingsStore.boostStep3 + deltaBoost).coerceIn(0, 16)
+        }
+    }
+    SettingsStore.activePreset = PresetMode.CUSTOM
+    SettingsStore.save(context)
+}
+
+@Composable
+private fun SmallStepChip(label: String, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = Color(0xFF38BDF8).copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.4f)),
+        modifier = Modifier.clickable { onClick() }
+    ) {
+        Text(
+            text = label,
+            color = Color(0xFF38BDF8),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
 private fun DashboardCard(
     cardBg: Color,
     cardBorder: Color,
@@ -1731,5 +2188,5 @@ private fun restartDriveService(context: Context, reloadVoice: Boolean = false) 
         } else {
             context.startService(intent)
         }
-    } catch (_: Exception) { }
+    } catch (_: Throwable) { }
 }
