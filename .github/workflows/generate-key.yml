@@ -3,6 +3,9 @@ name: Generate Release Keystore
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   generate-key:
     runs-on: ubuntu-latest
@@ -26,10 +29,12 @@ jobs:
             -dname "CN=SmartDriveSuite, O=SmartDrive, C=RU"
           base64 -w 0 smartdrive-release.jks > KEYSTORE_BASE64.txt
 
-      - name: Upload Keystore Files
-        uses: actions/upload-artifact@v4
+      - name: Save Keystore to Private Draft Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: smartdrive-keystore
-          path: |
+          tag_name: temp-keystore
+          name: Temp Keystore (Draft)
+          draft: true
+          files: |
             smartdrive-release.jks
             KEYSTORE_BASE64.txt
