@@ -38,6 +38,7 @@ import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
+import com.smartvolume.pro.voice.VoiceSessionBridge
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -291,6 +292,13 @@ object ProDriveFeaturesManager {
         }
     }
 
+    fun speakClarification(context: Context, question: String, contextPrefix: String) {
+        if (SettingsStore.isInspectorRecordingNow) return
+        speakText(context, question)
+        val estimatedSpeechMs = (question.length * 65L + 700L).coerceIn(1200L, 5500L)
+        VoiceSessionBridge.openClarificationWindow(contextPrefix, estimatedSpeechMs)
+    }
+
     private fun sanitizeForSpeech(raw: String): String {
         return raw
             .replace(Regex("""https?://\S+"""), "")
@@ -316,7 +324,19 @@ object ProDriveFeaturesManager {
         ioExecutor.execute {
             try {
                 val answer = resolveSmartAnswer(appCtx, query)
-                speakText(appCtx, answer)
+                if (answer.startsWith("[CLARIFY")) {
+                    val closeIdx = answer.indexOf(']')
+                    val header = if (closeIdx > 0) answer.substring(0, closeIdx) else "[CLARIFY"
+                    val ctxPrefix = header.substringAfter(':', "").trim()
+                    val question = if (closeIdx > 0) {
+                        answer.substring(closeIdx + 1).trim()
+                    } else {
+                        answer.removePrefix("[CLARIFY]").trim()
+                    }
+                    speakClarification(appCtx, question, contextPrefix = ctxPrefix)
+                } else {
+                    speakText(appCtx, answer)
+                }
             } catch (t: Throwable) {
                 AppLog.e("VOICE", "Ошибка обработки запроса: ${t.message}")
                 val errMsg = if (isRussianPreferred()) {
@@ -707,7 +727,21 @@ object ProDriveFeaturesManager {
 
     private fun buildWeatherReply(context: Context, query: String, lower: String): String {
         val explicitCity = extractCityFromWeatherQuery(query)
-        val geo = resolveLocationForWeather(context, explicitCity)
+        if (!explicitCity.isNullOrBlank()) {
+            val cityGeo = geocodeCityOpenMeteo(explicitCity)
+            if (cityGeo == null) {
+                return if (isRussianPreferred()) {
+                    "[CLARIFY:погода в] Я не нашёл город «$explicitCity». Повторите, пожалуйста, название города."
+                } else {
+                    "[CLARIFY:weather in] I could not find the city \"$explicitCity\". Please repeat the city name."
+                }
+            }
+            val isTomorrow = lower.contains("завтра") || lower.contains("tomorrow")
+            fetchOpenMeteoWeather(cityGeo, isTomorrow)?.let { return it }
+            fetchWttrWeather(cityGeo)?.let { return it }
+        }
+
+        val geo = resolveLocationForWeather(context, explicitCity = null)
         if (geo == null) {
             return if (isRussianPreferred()) {
                 "Не удалось определить ваше местоположение. Проверьте включённый GPS или интернет."
@@ -869,9 +903,9 @@ object ProDriveFeaturesManager {
     private fun fetchAiAssistantReply(query: String): String? {
         return try {
             val sysPrompt = if (isRussianPreferred()) {
-                "Ты автомобильный голосовой ассистент. Ответь на вопрос водителя на русском языке максимально кратко, точно и по делу (1-2 коротких предложения). Не используй списки, markdown, звёздочки, ссылки и эмодзи — текст будет озвучен синтезатором речи."
+                "Ты автомобильный голосовой ассистент. Ответь на вопрос водителя на русском языке кратко и по делу (1-2 коротких предложения, без списков, markdown, звёздочек, ссылок и эмодзи). Если фраза водителя выглядит как явное искажение распознавания речи, бессмыслица или неизвестное искажённое название города/термина, не выдумывай ответ, а начни ответ строго с тега [CLARIFY] и вежливо переспроси, что именно имелось в виду."
             } else {
-                "You are an in-car voice assistant. Answer the driver's question concisely in 1-2 short spoken sentences. Do not use lists, markdown, symbols, links, or emojis."
+                "You are an in-car voice assistant. Answer concisely in 1-2 short spoken sentences without lists, markdown, symbols, links, or emojis. If the driver's query looks like garbled speech recognition or an unknown distorted word, do not guess — start your reply with [CLARIFY] and politely ask the driver to clarify."
             }
 
             val payload = JSONObject().apply {
