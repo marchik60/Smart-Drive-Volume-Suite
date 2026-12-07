@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.acos
 import kotlin.math.sin
@@ -25,6 +26,7 @@ enum class AudioControlMethod { FYT_MCU, STANDARD_STREAM }
 
 object SettingsStore {
     private const val PREFS_NAME = "smart_drive_suite_prefs"
+    private val diskWriter = Executors.newSingleThreadExecutor()
 
     var isEnabled by mutableStateOf(true)
     var appLanguage by mutableStateOf(AppLanguage.AUTO)
@@ -182,7 +184,7 @@ object SettingsStore {
     }
 
     fun load(context: Context) {
-        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         audioControlMethod = if (HardwareInfo.isHeadUnit()) AudioControlMethod.FYT_MCU else AudioControlMethod.STANDARD_STREAM
         isEnabled = sp.getBoolean("isEnabled", true)
         appLanguage = runCatching { AppLanguage.valueOf(sp.getString("appLanguage", "AUTO")!!) }.getOrDefault(AppLanguage.AUTO)
@@ -240,58 +242,102 @@ object SettingsStore {
     }
 
     fun save(context: Context) {
-        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        sp.edit().apply {
-            putBoolean("isEnabled", isEnabled)
-            putString("appLanguage", appLanguage.name)
-            putInt("baseVolume", baseVolume)
-            putString("speedSourceMode", speedSourceMode.name)
-            putString("activePreset", activePreset.name)
-            putInt("speedStep1", speedStep1)
-            putInt("boostStep1", boostStep1)
-            putInt("speedStep2", speedStep2)
-            putInt("boostStep2", boostStep2)
-            putInt("speedStep3", speedStep3)
-            putInt("boostStep3", boostStep3)
-            putInt("smoothingSeconds", smoothingSeconds)
-            putInt("speedCalibrationPercent", speedCalibrationPercent)
-            putBoolean("safeStartEnabled", safeStartEnabled)
-            putInt("safeStartVolume", safeStartVolume)
-            putBoolean("trafficLightMuteEnabled", trafficLightMuteEnabled)
+        val appCtx = context.applicationContext
+        resolveIsNight(appCtx)
 
-            putBoolean("overlayEnabled", overlayEnabled)
-            putString("overlayOrientation", overlayOrientation.name)
-            putFloat("overlayScale", overlayScale)
-            putFloat("overlayAlpha", overlayAlpha)
-            putBoolean("overlaySwipesEnabled", overlaySwipesEnabled)
-            putBoolean("overlayPinned", overlayPinned)
-            putString("overlaySnapAnchor", overlaySnapAnchor?.name ?: "")
-            putInt("overlayX", overlayX)
-            putInt("overlayY", overlayY)
+        val snapEnabled = isEnabled
+        val snapLang = appLanguage.name
+        val snapBaseVol = baseVolume
+        val snapSrcMode = speedSourceMode.name
+        val snapPreset = activePreset.name
+        val s1 = speedStep1; val b1 = boostStep1
+        val s2 = speedStep2; val b2 = boostStep2
+        val s3 = speedStep3; val b3 = boostStep3
+        val snapSmooth = smoothingSeconds
+        val snapCalib = speedCalibrationPercent
+        val snapSafeEn = safeStartEnabled
+        val snapSafeVol = safeStartVolume
+        val snapTraffic = trafficLightMuteEnabled
+        val snapOvEn = overlayEnabled
+        val snapOvOri = overlayOrientation.name
+        val snapOvScale = overlayScale
+        val snapOvAlpha = overlayAlpha
+        val snapOvSwipes = overlaySwipesEnabled
+        val snapOvPinned = overlayPinned
+        val snapOvAnchor = overlaySnapAnchor?.name ?: ""
+        val snapOvX = overlayX
+        val snapOvY = overlayY
+        val snapVoiceEn = voiceAssistantEnabled
+        val snapVoiceLang = voiceLanguage.name
+        val snapVoiceWakeReq = voiceRequireWakeWord
+        val snapWakeWord = wakeWord
+        val snapHsBt = autoHotspotOnBt
+        val snapHs20 = autoHotspotOnSpeed20
+        val snapSplit = splitAudioRoutingEnabled
+        val snapBtName = carBluetoothName
+        val snapBtAddr = targetCarBtAddress
+        val snapPLat = parkedLat
+        val snapPLon = parkedLon
+        val snapPTime = parkedTime
+        val snapTheme = themeScheduleMode.name
+        val snapDark = manualDarkTheme
+        val snapScreenOri = screenOrientationMode.name
+        val snapBoot = autoStartOnBoot
 
-            putBoolean("voiceAssistantEnabled", voiceAssistantEnabled)
-            putString("voiceLanguage", voiceLanguage.name)
-            putBoolean("voiceRequireWakeWord", voiceRequireWakeWord)
-            putString("wakeWord", wakeWord)
+        diskWriter.execute {
+            runCatching {
+                val sp = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                sp.edit().apply {
+                    putBoolean("isEnabled", snapEnabled)
+                    putString("appLanguage", snapLang)
+                    putInt("baseVolume", snapBaseVol)
+                    putString("speedSourceMode", snapSrcMode)
+                    putString("activePreset", snapPreset)
+                    putInt("speedStep1", s1)
+                    putInt("boostStep1", b1)
+                    putInt("speedStep2", s2)
+                    putInt("boostStep2", b2)
+                    putInt("speedStep3", s3)
+                    putInt("boostStep3", b3)
+                    putInt("smoothingSeconds", snapSmooth)
+                    putInt("speedCalibrationPercent", snapCalib)
+                    putBoolean("safeStartEnabled", snapSafeEn)
+                    putInt("safeStartVolume", snapSafeVol)
+                    putBoolean("trafficLightMuteEnabled", snapTraffic)
 
-            putBoolean("autoHotspotOnBt", autoHotspotOnBt)
-            putBoolean("autoHotspotOnSpeed20", autoHotspotOnSpeed20)
-            putBoolean("splitAudioRoutingEnabled", splitAudioRoutingEnabled)
-            putString("carBluetoothName", carBluetoothName)
-            putString("targetCarBtAddress", targetCarBtAddress)
+                    putBoolean("overlayEnabled", snapOvEn)
+                    putString("overlayOrientation", snapOvOri)
+                    putFloat("overlayScale", snapOvScale)
+                    putFloat("overlayAlpha", snapOvAlpha)
+                    putBoolean("overlaySwipesEnabled", snapOvSwipes)
+                    putBoolean("overlayPinned", snapOvPinned)
+                    putString("overlaySnapAnchor", snapOvAnchor)
+                    putInt("overlayX", snapOvX)
+                    putInt("overlayY", snapOvY)
 
-            if (parkedLat != null && parkedLon != null) {
-                putLong("parkedLat", parkedLat!!.toBits())
-                putLong("parkedLon", parkedLon!!.toBits())
-                putString("parkedTime", parkedTime)
+                    putBoolean("voiceAssistantEnabled", snapVoiceEn)
+                    putString("voiceLanguage", snapVoiceLang)
+                    putBoolean("voiceRequireWakeWord", snapVoiceWakeReq)
+                    putString("wakeWord", snapWakeWord)
+
+                    putBoolean("autoHotspotOnBt", snapHsBt)
+                    putBoolean("autoHotspotOnSpeed20", snapHs20)
+                    putBoolean("splitAudioRoutingEnabled", snapSplit)
+                    putString("carBluetoothName", snapBtName)
+                    putString("targetCarBtAddress", snapBtAddr)
+
+                    if (snapPLat != null && snapPLon != null) {
+                        putLong("parkedLat", snapPLat.toBits())
+                        putLong("parkedLon", snapPLon.toBits())
+                        putString("parkedTime", snapPTime)
+                    }
+
+                    putString("themeScheduleMode", snapTheme)
+                    putBoolean("manualDarkTheme", snapDark)
+                    putString("screenOrientationMode", snapScreenOri)
+                    putBoolean("autoStartOnBoot", snapBoot)
+                }.commit()
             }
-
-            putString("themeScheduleMode", themeScheduleMode.name)
-            putBoolean("manualDarkTheme", manualDarkTheme)
-            putString("screenOrientationMode", screenOrientationMode.name)
-            putBoolean("autoStartOnBoot", autoStartOnBoot)
-            apply()
         }
-        resolveIsNight(context)
     }
 }
