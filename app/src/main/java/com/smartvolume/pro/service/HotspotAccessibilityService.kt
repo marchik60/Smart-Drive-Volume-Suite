@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -11,6 +12,7 @@ import android.graphics.Path
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.smartvolume.pro.data.AppLog
@@ -33,8 +35,8 @@ class HotspotAccessibilityService : AccessibilityService() {
                 val km = service.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
                 if (km?.isKeyguardLocked == true) {
                     SettingsStore.hotspotStatusText = AppStrings.tr(
-                        "Ожидание разблокировки экрана для раздачи Wi-Fi",
-                        "Waiting for screen unlock to toggle hotspot"
+                        "Разблокируйте экран для включения Wi-Fi",
+                        "Unlock screen to toggle Wi-Fi hotspot"
                     )
                 } else {
                     service.executePendingToggle()
@@ -51,8 +53,8 @@ class HotspotAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var swipedSecondPage = false
+    private var openedSettingsFallback = false
     private var isProcessing = false
-    private var settingsWindowOpened = false
 
     private val debouncedScanRunnable = Runnable {
         scanAndToggleHotspot()
@@ -91,12 +93,12 @@ class HotspotAccessibilityService : AccessibilityService() {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val pkg = event.packageName?.toString().orEmpty()
             if (pkg.contains("settings", ignoreCase = true) && !pkg.contains("systemui", ignoreCase = true)) {
-                settingsWindowOpened = true
+                openedSettingsFallback = true
             }
         }
         if (pendingAction != null) {
             handler.removeCallbacks(debouncedScanRunnable)
-            handler.postDelayed(debouncedScanRunnable, 160L)
+            handler.postDelayed(debouncedScanRunnable, 150L)
         }
     }
 
@@ -110,7 +112,7 @@ class HotspotAccessibilityService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         try {
             unregisterReceiver(unlockReceiver)
-        } catch (_: Exception) { }
+        } catch (_: Throwable) { }
         super.onDestroy()
     }
 
@@ -118,21 +120,56 @@ class HotspotAccessibilityService : AccessibilityService() {
         if (pendingAction == null || isProcessing) return
         isProcessing = true
         swipedSecondPage = false
-        settingsWindowOpened = false
+        openedSettingsFallback = false
 
         handler.removeCallbacks(timeoutRunnable)
-        handler.postDelayed(timeoutRunnable, 4500L)
+        handler.postDelayed(timeoutRunnable, 6000L)
 
-        // Сначала проверяем, не открыта ли шторка уже
-        handler.postDelayed(debouncedScanRunnable, 200L)
+        // 1. Открываем панель быстрых настроек
+        performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+        handler.postDelayed(debouncedScanRunnable, 600L)
 
-        // Открываем шторку быстрых настроек
+        // 2. Если на 1-й странице шторки плитка не найдена — листаем шторку влево
         handler.postDelayed({
-            if (isProcessing && pendingAction != null && !settingsWindowOpened) {
-                performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            if (isProcessing && pendingAction != null && !openedSettingsFallback && !swipedSecondPage) {
+                swipedSecondPage = true
+                swipeQuickSettingsNextPage()
                 handler.postDelayed(debouncedScanRunnable, 550L)
             }
-        }, 450L)
+        }, 1450L)
+
+        // 3. Если плитка скрыта из шторки — открываем системный экран "Точка доступа / Режим модема" и переключаем там
+        handler.postDelayed({
+            if (isProcessing && pendingAction != null && !openedSettingsFallback) {
+                openedSettingsFallback = true
+                openTetherSettingsScreen()
+                handler.postDelayed(debouncedScanRunnable, 750L)
+            }
+        }, 2600L)
+    }
+
+    private fun openTetherSettingsScreen() {
+        val candidates = listOf(
+            Intent(Intent.ACTION_MAIN).apply {
+                component = ComponentName("com.android.settings", "com.android.settings.TetherSettings")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Intent.ACTION_MAIN).apply {
+                component = ComponentName("com.android.settings", "com.android.settings.wifi.tether.WifiTetherSettings")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+        for (intent in candidates) {
+            try {
+                if (intent.resolveActivity(packageManager) != null) {
+                    startActivity(intent)
+                    return
+                }
+            } catch (_: Throwable) { }
+        }
     }
 
     private fun collectAllRootNodes(): List<AccessibilityNodeInfo> {
@@ -141,7 +178,7 @@ class HotspotAccessibilityService : AccessibilityService() {
             windows?.forEach { win ->
                 win.root?.let { roots.add(it) }
             }
-        } catch (_: Exception) { }
+        } catch (_: Throwable) { }
         rootInActiveWindow?.let { active ->
             if (roots.none { it == active }) {
                 roots.add(active)
@@ -162,12 +199,12 @@ class HotspotAccessibilityService : AccessibilityService() {
         }
 
         if (matchedNode != null) {
-            val tileControl = resolveClickableTile(matchedNode)
-            val alreadyOn = isNodeChecked(tileControl) || isNodeChecked(matchedNode)
+            val controlNode = resolveControlNode(matchedNode)
+            val alreadyOn = isNodeChecked(controlNode) || isNodeChecked(matchedNode)
             val shouldClick = (targetEnable && !alreadyOn) || (!targetEnable && alreadyOn)
 
             if (shouldClick) {
-                val clicked = tileControl.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                val clicked = controlNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 if (!clicked) {
                     clickNodeOrParent(matchedNode)
                 }
@@ -186,27 +223,17 @@ class HotspotAccessibilityService : AccessibilityService() {
             }
 
             finishAutomation()
-            return
-        }
-
-        if (isProcessing && !swipedSecondPage && !settingsWindowOpened) {
-            swipedSecondPage = true
-            swipeQuickSettingsNextPage()
-            handler.postDelayed(debouncedScanRunnable, 500L)
         }
     }
 
-    private fun resolveClickableTile(labelNode: AccessibilityNodeInfo): AccessibilityNodeInfo {
-        if (labelNode.isCheckable || labelNode.isClickable) return labelNode
+    private fun resolveControlNode(labelNode: AccessibilityNodeInfo): AccessibilityNodeInfo {
+        if (labelNode.isCheckable) return labelNode
         var current: AccessibilityNodeInfo? = labelNode.parent
-        repeat(3) {
+        repeat(4) {
             val parent = current ?: return labelNode
-            // Не поднимаемся выше самой плитки (у плитки обычно 1-4 дочерних элемента: иконка, подпись, статус)
-            if ((parent.isClickable || parent.isCheckable) && parent.childCount <= 5) {
+            findCheckableChild(parent)?.let { return it }
+            if ((parent.isClickable || parent.isCheckable) && parent.childCount <= 6) {
                 return parent
-            }
-            if (settingsWindowOpened) {
-                findCheckableChild(parent)?.let { return it }
             }
             current = parent.parent
         }
@@ -219,11 +246,11 @@ class HotspotAccessibilityService : AccessibilityService() {
         isProcessing = false
         pendingAction = null
         swipedSecondPage = false
-        handler.postDelayed({ closeShadeOrSettings() }, 350L)
+        handler.postDelayed({ closeShadeOrSettings() }, 400L)
     }
 
     private fun closeShadeOrSettings() {
-        if (settingsWindowOpened) {
+        if (openedSettingsFallback) {
             performGlobalAction(GLOBAL_ACTION_BACK)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
@@ -234,13 +261,12 @@ class HotspotAccessibilityService : AccessibilityService() {
 
     private fun findHotspotNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         if (node == null) return null
-        val keywords = listOf("точк", "модем", "hotspot", "tether")
+        val keywords = listOf("точк", "модем", "роутер", "hotspot", "tether")
 
         val text = node.text?.toString()?.lowercase(Locale.getDefault()).orEmpty()
         val desc = node.contentDescription?.toString()?.lowercase(Locale.getDefault()).orEmpty()
 
-        // Исключаем длинные строки нашего же интерфейса ("Раздача Wi-Fi в авто")
-        val isOwnUiLabel = text.contains("раздача wi-fi в авто")
+        val isOwnUiLabel = text.contains("раздача wi-fi в авто") || text.contains("авто-раздача")
         if (!isOwnUiLabel && keywords.any { text.contains(it) || desc.contains(it) }) {
             return node
         }
@@ -293,8 +319,8 @@ class HotspotAccessibilityService : AccessibilityService() {
     private fun swipeQuickSettingsNextPage() {
         val metrics = resources.displayMetrics
         val path = Path().apply {
-            moveTo(metrics.widthPixels * 0.82f, metrics.heightPixels * 0.25f)
-            lineTo(metrics.widthPixels * 0.18f, metrics.heightPixels * 0.25f)
+            moveTo(metrics.widthPixels * 0.85f, metrics.heightPixels * 0.32f)
+            lineTo(metrics.widthPixels * 0.15f, metrics.heightPixels * 0.32f)
         }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 220L))
