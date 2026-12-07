@@ -24,6 +24,7 @@ import android.location.LocationManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -75,12 +76,13 @@ class SmartDriveService : Service(), LocationListener {
     private var voiceWakeLock: PowerManager.WakeLock? = null
     private var voiceEngine: OfflineVoiceEngine? = null
     private var isVoiceEngineStarted = false
+    private var hasActiveMicFgsType = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
     private var isGpsListening = false
     private var isGnssRegistered = false
+    private var isOverlayDragging = false
 
     private var lastGpsTime = 0L
     private var lastGpsSpeed = 0f
-    private var latestGpsFilteredBoost = 0
     private var lastCanTime = 0L
     private var lastCanSpeed = 0f
     private var lastActiveMovementTime = System.currentTimeMillis()
@@ -290,14 +292,17 @@ class SmartDriveService : Service(), LocationListener {
         }
 
         val fromBoot = intent?.getBooleanExtra(EXTRA_FROM_BOOT, false) == true
+        val prevMicFgs = hasActiveMicFgsType
         startForegroundNotification(fromBoot = fromBoot)
+        val micFgsJustActivated = !prevMicFgs && hasActiveMicFgsType
+
         if (!isGpsListening) {
             startGpsUpdates()
         }
         if (!HardwareInfo.isHeadUnit()) {
             runCatching { CarFinderHelper.isCarBluetoothActive(this) }
         }
-        val forceVoiceReload = intent?.action == ACTION_RELOAD_VOICE
+        val forceVoiceReload = intent?.action == ACTION_RELOAD_VOICE || micFgsJustActivated
         syncVoiceEngineState(forceRestart = forceVoiceReload)
         return START_STICKY
     }
@@ -325,6 +330,14 @@ class SmartDriveService : Service(), LocationListener {
             if (SettingsStore.voiceAssistantEnabled) {
                 if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     SettingsStore.voiceEngineStatus = AppStrings.tr("Нет разрешения на микрофон!", "Microphone permission denied!")
+                    return
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !hasActiveMicFgsType) {
+                    SettingsStore.voiceEngineStatus = AppStrings.tr(
+                        "Откройте приложение для запуска микрофона",
+                        "Open app once to activate microphone"
+                    )
                     return
                 }
 
@@ -444,7 +457,6 @@ class SmartDriveService : Service(), LocationListener {
 
         val filtered = speedFilter.processLocation(location)
         lastGpsSpeed = filtered.cleanSpeedKmh
-        latestGpsFilteredBoost = filtered.speedBoost
         lastGpsTime = System.currentTimeMillis()
 
         if (filtered.shouldTriggerHotspotOver20 &&
@@ -456,12 +468,20 @@ class SmartDriveService : Service(), LocationListener {
         }
     }
 
-    private fun resolveEffectiveGpsSpeed(now: Long): Float {
+    @Deprecated("Deprecated in Java")
+    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) { }
+
+    override fun onProviderEnabled(provider: String) { }
+
+    override fun onProviderDisabled(provider: String) { }
+
+    private fun resolveEffectiveGpsSpeed(now: Long, calibFactor: Float): Float {
         val elapsedMs = now - lastGpsTime
         if (lastGpsTime == 0L || elapsedMs >= 10_000L) return 0f
-        if (elapsedMs <= 3000L) return lastGpsSpeed
+        val baseGps = (lastGpsSpeed * calibFactor).coerceAtLeast(0f)
+        if (elapsedMs <= 3000L) return baseGps
         val decayFraction = (1f - ((elapsedMs - 3000f) / 7000f)).coerceIn(0f, 1f)
-        return lastGpsSpeed * decayFraction
+        return baseGps * decayFraction
     }
 
     private fun updateMainLoop() {
@@ -483,7 +503,7 @@ class SmartDriveService : Service(), LocationListener {
         val calibratedSpeed = when (effectiveSourceMode) {
             SpeedSourceMode.GPS_ONLY -> {
                 SettingsStore.activeSpeedSource = if (gpsFresh || SettingsStore.lastLatitude != null) "GPS" else "ПОИСК"
-                resolveEffectiveGpsSpeed(now)
+                resolveEffectiveGpsSpeed(now, calibFactor)
             }
             SpeedSourceMode.CAN_ONLY -> {
                 SettingsStore.activeSpeedSource = if (canValid) "CAN" else "НЕТ CAN"
@@ -496,7 +516,7 @@ class SmartDriveService : Service(), LocationListener {
                 }
                 gpsTunnelActive || SettingsStore.lastLatitude != null -> {
                     SettingsStore.activeSpeedSource = "GPS"
-                    resolveEffectiveGpsSpeed(now)
+                    resolveEffectiveGpsSpeed(now, calibFactor)
                 }
                 else -> {
                     SettingsStore.activeSpeedSource = "ПОИСК"
@@ -520,11 +540,6 @@ class SmartDriveService : Service(), LocationListener {
         ProDriveFeaturesManager.checkValetGeofence(this)
         ProDriveFeaturesManager.recordTelemetrySample(this, calibratedSpeed)
 
-        // Потолок громкости = 5 в режиме «Автомойка / Сервис» (Valet Guard)
-        if (SettingsStore.isValetModeActive && VolumeController.getDisplayVolume(this) > 5) {
-            VolumeController.stepVolume(this, -1, showUi = false)
-        }
-
         if (!HardwareInfo.isHeadUnit() && SettingsStore.isAutoHotspotOnSpeed20Active && !SettingsStore.isHotspotActive && canValid) {
             if (calibratedSpeed > 20f) {
                 if (speedOver20Since == 0L) speedOver20Since = now
@@ -541,18 +556,20 @@ class SmartDriveService : Service(), LocationListener {
             val screenResized = dm.widthPixels != lastScreenWidth || dm.heightPixels != lastScreenHeight
             val effectiveScale = if (SettingsStore.isProActive) SettingsStore.overlayScale else 1.0f
             val effectiveAlpha = if (SettingsStore.isProActive) SettingsStore.overlayAlpha else 0.92f
-            val effectiveAnchor = if (SettingsStore.isProActive) SettingsStore.overlaySnapAnchor else SnapAnchor.RIGHT
+            val effectiveAnchor = if (SettingsStore.isProActive) SettingsStore.overlaySnapAnchor else null
             val effectivePinned = if (SettingsStore.isProActive) SettingsStore.overlayPinned else false
 
             val anchorChanged = lastOverlayAnchor != effectiveAnchor
-            val needRebuild = !overlayGuard.isShowing ||
-                screenResized ||
-                abs(lastOverlayScale - effectiveScale) > 0.02f ||
-                abs(lastOverlayAlpha - effectiveAlpha) > 0.02f ||
-                lastOverlayOrientation != SettingsStore.overlayOrientation ||
-                lastOverlayPinned != effectivePinned ||
-                anchorChanged ||
-                lastNightState != resolvedNight
+            val needRebuild = !isOverlayDragging && (
+                !overlayGuard.isShowing ||
+                    screenResized ||
+                    abs(lastOverlayScale - effectiveScale) > 0.02f ||
+                    abs(lastOverlayAlpha - effectiveAlpha) > 0.02f ||
+                    lastOverlayOrientation != SettingsStore.overlayOrientation ||
+                    lastOverlayPinned != effectivePinned ||
+                    anchorChanged ||
+                    lastNightState != resolvedNight
+                )
 
             if (needRebuild) {
                 lastScreenWidth = dm.widthPixels
@@ -571,7 +588,9 @@ class SmartDriveService : Service(), LocationListener {
                 ""
             }
             SettingsStore.currentTrackMarqueeText = newMarquee
-            overlayMarqueeText?.text = newMarquee
+            if (overlayMarqueeText?.text?.toString() != newMarquee) {
+                overlayMarqueeText?.text = newMarquee
+            }
             overlayMarqueeText?.visibility = if (newMarquee.isNotBlank()) View.VISIBLE else View.GONE
 
             val musicPlaying = MediaControlManager.isAnyMusicPlaying(this)
@@ -584,7 +603,16 @@ class SmartDriveService : Service(), LocationListener {
 
         syncVoiceEngineState(forceRestart = false)
 
-        if (!SettingsStore.isEnabled) {
+        // При активном Valet Guard жёстко удерживаем потолок громкости = 5 без борьбы с автогромкостью
+        if (SettingsStore.isValetModeActive) {
+            isTrafficMuted = false
+            stoppedSince = 0L
+            SettingsStore.currentVolumeBoost = 0
+            val curVol = VolumeController.getDisplayVolume(this)
+            if (curVol > 5) {
+                VolumeController.stepVolume(this, -1, showUi = false)
+            }
+        } else if (!SettingsStore.isEnabled) {
             SettingsStore.currentVolumeBoost = 0
             isTrafficMuted = false
             VolumeController.getDisplayVolume(this)
@@ -604,11 +632,7 @@ class SmartDriveService : Service(), LocationListener {
                 isTrafficMuted = false
             }
 
-            val baseSpeedBoost = if (!canValid && gpsFresh) {
-                latestGpsFilteredBoost
-            } else {
-                SettingsStore.calculateTargetBoost(calibratedSpeed)
-            }
+            val baseSpeedBoost = SettingsStore.calculateTargetBoost(calibratedSpeed)
             val effectiveBoost = if (isTrafficMuted) (baseSpeedBoost - 2) else baseSpeedBoost
             VolumeController.applyAutoVolumeTick(this, effectiveBoost)
         }
@@ -691,10 +715,20 @@ class SmartDriveService : Service(), LocationListener {
         val w = dm.widthPixels
         val h = dm.heightPixels
 
-        val anchor = if (SettingsStore.isProActive) SettingsStore.overlaySnapAnchor else SnapAnchor.RIGHT
+        val anchor = if (SettingsStore.isProActive) SettingsStore.overlaySnapAnchor else null
         if (anchor == null) {
-            val clampedX = SettingsStore.overlayX.coerceIn(0, (w - 110).coerceAtLeast(0))
-            val clampedY = SettingsStore.overlayY.coerceIn(0, (h - 110).coerceAtLeast(0))
+            val defaultX = if (SettingsStore.overlayX == 0 && SettingsStore.overlayY == 0) {
+                (w - 140).coerceAtLeast(12)
+            } else {
+                SettingsStore.overlayX
+            }
+            val defaultY = if (SettingsStore.overlayX == 0 && SettingsStore.overlayY == 0) {
+                (h / 3).coerceAtLeast(60)
+            } else {
+                SettingsStore.overlayY
+            }
+            val clampedX = defaultX.coerceIn(0, (w - 110).coerceAtLeast(0))
+            val clampedY = defaultY.coerceIn(0, (h - 110).coerceAtLeast(0))
             SettingsStore.overlayX = clampedX
             SettingsStore.overlayY = clampedY
             return clampedX to clampedY
@@ -723,7 +757,7 @@ class SmartDriveService : Service(), LocationListener {
 
             val sc = if (SettingsStore.isProActive) SettingsStore.overlayScale else 1.0f
             val alphaVal = if (SettingsStore.isProActive) SettingsStore.overlayAlpha else 0.92f
-            val effectiveAnchor = if (SettingsStore.isProActive) SettingsStore.overlaySnapAnchor else SnapAnchor.RIGHT
+            val effectiveAnchor = if (SettingsStore.isProActive) SettingsStore.overlaySnapAnchor else null
             val effectivePinned = if (SettingsStore.isProActive) SettingsStore.overlayPinned else false
             val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
             val isNight = SettingsStore.resolveIsNight(this)
@@ -817,7 +851,7 @@ class SmartDriveService : Service(), LocationListener {
 
                     val marqueeView = TextView(this).apply {
                         text = SettingsStore.currentTrackMarqueeText
-                        textSize = 11f * sc
+                        textSize = if (isHoriz) 11f * sc else 9.5f * sc
                         setTextColor(accentColorInt)
                         gravity = Gravity.CENTER
                         maxLines = 1
@@ -825,8 +859,8 @@ class SmartDriveService : Service(), LocationListener {
                         ellipsize = TextUtils.TruncateAt.MARQUEE
                         marqueeRepeatLimit = -1
                         isSelected = true
-                        maxWidth = (110 * sc).toInt()
-                        setPadding((6 * sc).toInt(), (2 * sc).toInt(), (6 * sc).toInt(), (2 * sc).toInt())
+                        maxWidth = if (isHoriz) (115 * sc).toInt() else (56 * sc).toInt()
+                        setPadding((4 * sc).toInt(), (2 * sc).toInt(), (4 * sc).toInt(), (2 * sc).toInt())
                         visibility = if (SettingsStore.isOverlayTrackMarqueeActive && text.isNotBlank()) View.VISIBLE else View.GONE
                     }
                     overlayMarqueeText = marqueeView
@@ -890,7 +924,6 @@ class SmartDriveService : Service(), LocationListener {
                     var initY = startY
                     var downX = 0f
                     var downY = 0f
-                    var isDragging = false
 
                     dragHandle.setOnTouchListener { _, event ->
                         if (SettingsStore.isProActive && SettingsStore.overlayPinned) return@setOnTouchListener false
@@ -900,14 +933,14 @@ class SmartDriveService : Service(), LocationListener {
                                 initY = SettingsStore.overlayY
                                 downX = event.rawX
                                 downY = event.rawY
-                                isDragging = false
+                                isOverlayDragging = false
                                 true
                             }
                             MotionEvent.ACTION_MOVE -> {
                                 val dx = event.rawX - downX
                                 val dy = event.rawY - downY
                                 if (abs(dx) > 6f || abs(dy) > 6f) {
-                                    isDragging = true
+                                    isOverlayDragging = true
                                     val (nx, ny) = overlayGuard.updatePosition(initX + dx.toInt(), initY + dy.toInt())
                                     SettingsStore.overlayX = nx
                                     SettingsStore.overlayY = ny
@@ -915,12 +948,10 @@ class SmartDriveService : Service(), LocationListener {
                                 true
                             }
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                if (isDragging) {
-                                    if (SettingsStore.isProActive) {
-                                        SettingsStore.overlaySnapAnchor = null
-                                    }
+                                if (isOverlayDragging) {
+                                    SettingsStore.overlaySnapAnchor = null
                                     SettingsStore.save(this)
-                                    isDragging = false
+                                    isOverlayDragging = false
                                 }
                                 true
                             }
@@ -934,11 +965,13 @@ class SmartDriveService : Service(), LocationListener {
                 y = startY
             )
         } catch (e: Throwable) {
+            isOverlayDragging = false
             AppLog.e("OVERLAY", "Ошибка создания окна управления", e)
         }
     }
 
     private fun removeFloatingOverlay() {
+        isOverlayDragging = false
         runCatching { overlayGuard.removeSafely() }
         overlayVolText = null
         overlayPinBtn = null
@@ -1018,23 +1051,31 @@ class SmartDriveService : Service(), LocationListener {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val allowBgSensitiveTypes = !fromBoot || Settings.canDrawOverlays(this)
             var serviceTypes = 0
+            var grantedMicType = false
             if (allowBgSensitiveTypes) {
                 val hasLoc = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
                     ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 if (hasLoc) serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-                if (hasMic) serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                if (hasMic) {
+                    serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    grantedMicType = true
+                }
             }
             try {
                 if (serviceTypes != 0) {
                     startForeground(NOTIFICATION_ID, notification, serviceTypes)
+                    hasActiveMicFgsType = grantedMicType
                 } else {
                     startForeground(NOTIFICATION_ID, notification)
+                    hasActiveMicFgsType = false
                 }
             } catch (_: Throwable) {
+                hasActiveMicFgsType = false
                 runCatching { startForeground(NOTIFICATION_ID, notification) }
             }
         } else {
+            hasActiveMicFgsType = true
             runCatching { startForeground(NOTIFICATION_ID, notification) }
         }
     }
