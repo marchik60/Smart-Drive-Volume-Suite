@@ -42,6 +42,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import org.json.JSONArray
 import org.json.JSONObject
 
 object ProDriveFeaturesManager {
@@ -105,47 +106,86 @@ object ProDriveFeaturesManager {
     fun attachContext(context: Context) {
         val appCtx = context.applicationContext
         appContext = appCtx
-        ensureTtsInitialized(appCtx)
+        ioExecutor.execute {
+            ensureTtsInitialized(appCtx)
+        }
     }
 
+    // =========================================================================
+    // СИНТЕЗАТОР РЕЧИ (TTS) С АВТОПОДБОРОМ ДВИЖКА И ЯЗЫКА
+    // =========================================================================
     private fun ensureTtsInitialized(context: Context) {
         if (ttsEngine != null && ttsReady) return
         synchronized(this) {
             if (ttsEngine != null && ttsReady) return
-            val latch = CountDownLatch(1)
-            ttsInitLatch = latch
-            try {
-                ttsEngine?.shutdown()
-            } catch (_: Throwable) { }
 
-            try {
-                ttsEngine = TextToSpeech(context.applicationContext) { status ->
-                    if (status == TextToSpeech.SUCCESS) {
-                        val engine = ttsEngine
-                        if (engine != null) {
-                            val targetLocale = if (isRussianPreferred()) Locale("ru", "RU") else Locale.US
-                            val res = engine.setLanguage(targetLocale)
-                            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                                val fallbackRes = engine.setLanguage(Locale.getDefault())
-                                AppLog.w("TTS", "Основной язык TTS недоступен ($res), резервный статус: $fallbackRes")
-                            }
-                            engine.setSpeechRate(1.03f)
-                            engine.setPitch(1.0f)
-                        }
-                        ttsReady = true
-                        AppLog.i("TTS", "Голосовой синтезатор готов к работе")
-                    } else {
-                        ttsReady = false
-                        AppLog.e("TTS", "Ошибка инициализации TTS: status=$status")
-                    }
-                    latch.countDown()
-                }
-            } catch (t: Throwable) {
-                ttsReady = false
-                latch.countDown()
-                AppLog.e("TTS", "Не удалось создать TextToSpeech: ${t.message}")
+            // 1. Пробуем системный движок по умолчанию
+            if (tryInitTtsWithEngine(context, enginePackage = null)) return
+
+            // 2. Если по умолчанию не запустился — перебираем установленные движки (Google TTS и др.)
+            val probe = runCatching { TextToSpeech(context.applicationContext) { } }.getOrNull()
+            val installedEngines = runCatching { probe?.engines?.map { it.name }.orEmpty() }.getOrDefault(emptyList())
+            runCatching { probe?.shutdown() }
+
+            val prioritized = buildList {
+                if ("com.google.android.tts" in installedEngines) add("com.google.android.tts")
+                installedEngines.filterTo(this) { it != "com.google.android.tts" }
             }
+
+            for (pkg in prioritized) {
+                AppLog.i("TTS", "Пробую резервный движок синтеза речи: $pkg")
+                if (tryInitTtsWithEngine(context, enginePackage = pkg)) return
+            }
+
+            AppLog.e("TTS", "Ни один движок TTS не готов (установлено: ${installedEngines.joinToString().ifBlank { "нет" }})")
         }
+    }
+
+    private fun tryInitTtsWithEngine(context: Context, enginePackage: String?): Boolean {
+        val latch = CountDownLatch(1)
+        ttsInitLatch = latch
+        var initSuccess = false
+
+        runCatching { ttsEngine?.shutdown() }
+        ttsEngine = null
+        ttsReady = false
+
+        try {
+            val listener = TextToSpeech.OnInitListener { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    val engine = ttsEngine
+                    if (engine != null) {
+                        val targetLocale = if (isRussianPreferred()) Locale("ru", "RU") else Locale.US
+                        val res = engine.setLanguage(targetLocale)
+                        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            val fallbackRes = engine.setLanguage(Locale.getDefault())
+                            AppLog.w("TTS", "Основной язык TTS недоступен ($res), резервный статус: $fallbackRes")
+                        }
+                        engine.setSpeechRate(1.03f)
+                        engine.setPitch(1.0f)
+                    }
+                    ttsReady = true
+                    initSuccess = true
+                    AppLog.i("TTS", "Голосовой синтезатор готов (${enginePackage ?: "default"})")
+                } else {
+                    ttsReady = false
+                    AppLog.w("TTS", "Инициализация TTS (${enginePackage ?: "default"}) вернула status=$status")
+                }
+                latch.countDown()
+            }
+
+            ttsEngine = if (enginePackage.isNullOrBlank()) {
+                TextToSpeech(context.applicationContext, listener)
+            } else {
+                TextToSpeech(context.applicationContext, listener, enginePackage)
+            }
+
+            latch.await(3200L, TimeUnit.MILLISECONDS)
+        } catch (t: Throwable) {
+            ttsReady = false
+            AppLog.e("TTS", "Исключение при запуске TTS: ${t.message}")
+        }
+        return initSuccess
     }
 
     private fun isRussianPreferred(): Boolean {
@@ -157,7 +197,7 @@ object ProDriveFeaturesManager {
     }
 
     fun speakText(context: Context, text: String) {
-        val clean = text.trim()
+        val clean = sanitizeForSpeech(text)
         if (clean.isEmpty()) return
 
         val appCtx = context.applicationContext
@@ -169,11 +209,11 @@ object ProDriveFeaturesManager {
             try {
                 ensureTtsInitialized(appCtx)
                 if (!ttsReady) {
-                    ttsInitLatch?.await(2800L, TimeUnit.MILLISECONDS)
+                    ttsInitLatch?.await(2500L, TimeUnit.MILLISECONDS)
                 }
                 val engine = ttsEngine
                 if (engine == null || !ttsReady) {
-                    AppLog.w("TTS", "Озвучка пропущена: движок TTS не готов на устройстве")
+                    AppLog.w("TTS", "Озвучка невозможна: в системе отключён синтезатор речи (TTS)")
                     return@execute
                 }
 
@@ -189,7 +229,12 @@ object ProDriveFeaturesManager {
                     }
                     val code = engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, "sds_utterance_${System.currentTimeMillis()}")
                     if (code != TextToSpeech.SUCCESS) {
-                        AppLog.w("TTS", "engine.speak вернул код ошибки: $code")
+                        AppLog.w("TTS", "engine.speak вернул код $code, пробую через STREAM_MUSIC")
+                        val fallbackParams = Bundle().apply {
+                            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+                            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+                        }
+                        engine.speak(clean, TextToSpeech.QUEUE_FLUSH, fallbackParams, "sds_fb_${System.currentTimeMillis()}")
                     }
                 } else {
                     @Suppress("DEPRECATION")
@@ -201,10 +246,21 @@ object ProDriveFeaturesManager {
         }
     }
 
+    private fun sanitizeForSpeech(raw: String): String {
+        return raw
+            .replace(Regex("""https?://\S+"""), "")
+            .replace(Regex("""[*#_`~>\[\]()]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
     // Алиасы для совместимости с вызовами из OfflineVoiceEngine
     fun processOnlineVoiceQuery(context: Context, rawQuery: String) = handleOnlineVoiceQuery(context, rawQuery)
     fun answerOnlineQuery(context: Context, rawQuery: String) = handleOnlineVoiceQuery(context, rawQuery)
 
+    // =========================================================================
+    // УНИВЕРСАЛЬНЫЙ ОБРАБОТЧИК ЛЮБЫХ ВОПРОСОВ
+    // =========================================================================
     fun handleOnlineVoiceQuery(context: Context, rawQuery: String) {
         val query = rawQuery.trim()
         if (query.isEmpty()) return
@@ -213,41 +269,93 @@ object ProDriveFeaturesManager {
 
         ioExecutor.execute {
             try {
-                val lower = query.lowercase(Locale.getDefault())
-                val answer = when {
-                    isWeatherQuery(lower) -> buildWeatherReply(appCtx, query)
-                    isTimeOrDateQuery(lower) -> buildTimeDateReply(lower)
-                    else -> buildGeneralKnowledgeReply(query)
-                }
+                val answer = resolveSmartAnswer(appCtx, query)
                 speakText(appCtx, answer)
             } catch (t: Throwable) {
-                AppLog.e("VOICE", "Ошибка обработки онлайн-запроса: ${t.message}")
+                AppLog.e("VOICE", "Ошибка обработки запроса: ${t.message}")
                 val errMsg = if (isRussianPreferred()) {
-                    "Не удалось получить ответ из сети. Проверьте подключение к интернету."
+                    "Не удалось получить ответ. Проверьте подключение к интернету."
                 } else {
-                    "Could not fetch an online answer. Please check your internet connection."
+                    "Could not get an answer. Please check your internet connection."
                 }
                 speakText(appCtx, errMsg)
             }
         }
     }
 
-    private fun isWeatherQuery(lower: String): Boolean {
-        val keywords = listOf(
-            "погод", "температур", "градус", "дожд", "снег", "гололед", "гололёд",
-            "прогноз", "на улице", "ветер", "холодно", "тепло", "жарко",
-            "weather", "temperature", "forecast", "rain", "snow"
-        )
-        return keywords.any { lower.contains(it) }
+    private fun resolveSmartAnswer(context: Context, query: String): String {
+        val lower = query.lowercase(Locale.getDefault())
+            .replace('ё', 'е')
+            .trim()
+
+        // 1. Мгновенные разговорные фразы и справка по функциям
+        matchSmallTalkOrHelp(lower)?.let { return it }
+
+        // 2. Время и дата (офлайн)
+        if (isTimeOrDateQuery(lower)) {
+            return buildTimeDateReply(lower)
+        }
+
+        // 3. Голосовой калькулятор (офлайн: цифры и слова)
+        tryEvaluateMathQuery(lower)?.let { return it }
+
+        // 4. Актуальный курс валют (ЦБ РФ / ER-API)
+        if (isCurrencyQuery(lower)) {
+            return buildCurrencyReply(lower)
+        }
+
+        // 5. Погода (текущая и на завтра, по городу / GPS / IP)
+        if (isWeatherQuery(lower)) {
+            return buildWeatherReply(context, query, lower)
+        }
+
+        // 6. Любые произвольные вопросы: ИИ-помощник + резервный поиск по Wikipedia
+        fetchAiAssistantReply(query)?.let { return it }
+        fetchWikipediaSummaryReply(query)?.let { return it }
+
+        return if (isRussianPreferred()) {
+            "Не удалось найти ответ на этот вопрос. Попробуйте сформулировать иначе или проверьте интернет."
+        } else {
+            "Could not find an answer to that question. Please try rephrasing or check your internet connection."
+        }
     }
 
-    private fun isTimeOrDateQuery(lower: Boolean): Boolean = false
+    private fun matchSmallTalkOrHelp(lower: String): String? {
+        val ru = isRussianPreferred()
+        val wake = SettingsStore.wakeWord.ifBlank { "Марчик" }
+
+        if (lower in setOf("привет", "здравствуй", "здравствуйте", "хай", "здарова", "салют", "hello", "hi", "hey")) {
+            return if (ru) "Привет! Я $wake, готов помочь в дороге. О чём хотите спросить?" else "Hello! I am $wake, ready to assist on the road."
+        }
+        if (lower.startsWith("доброе утро") || lower.startsWith("добрый день") || lower.startsWith("добрый вечер")) {
+            return if (ru) "Доброго пути! Чем помочь?" else "Have a safe drive! How can I help?"
+        }
+        if (lower.contains("как дела") || lower.contains("как ты") || lower.contains("how are you")) {
+            return if (ru) "Всё отлично, слежу за скоростью и звуком. Куда держим путь?" else "Doing great, monitoring speed and audio. Where are we heading?"
+        }
+        if (lower.startsWith("спасибо") || lower.startsWith("благодар") || lower.startsWith("thank")) {
+            return if (ru) "Всегда рад помочь! Счастливого пути." else "You are welcome! Drive safely."
+        }
+        if (lower.contains("кто ты") || lower.contains("как тебя зовут") || lower.contains("who are you")) {
+            return if (ru) "Я $wake — ваш автомобильный голосовой помощник в Smart Drive Suite." else "I am $wake, your in-car voice assistant in Smart Drive Suite."
+        }
+        if (lower.contains("что ты умеешь") || lower.contains("какие команды") || lower.contains("помощь") || lower.contains("what can you do")) {
+            return if (ru) {
+                "Я управляю громкостью, музыкой и радио, строю маршруты по сохранённым точкам, ставлю лимит скорости, записываю гео-заметки, подсказываю погоду, курс валют, считаю на калькуляторе и отвечаю на любые вопросы."
+            } else {
+                "I control volume, music and radio, navigate to saved anchors, set speed limits, check weather and exchange rates, calculate math, and answer general questions."
+            }
+        }
+        return null
+    }
 
     private fun isTimeOrDateQuery(lower: String): Boolean {
         return lower.contains("сколько врем") ||
             lower.contains("который час") ||
+            lower.contains("точное время") ||
             lower.contains("какое число") ||
             lower.contains("какой сегодня день") ||
+            lower.contains("день недели") ||
             lower.contains("what time") ||
             lower.contains("what date")
     }
@@ -255,7 +363,7 @@ object ProDriveFeaturesManager {
     private fun buildTimeDateReply(lower: String): String {
         val now = Date()
         return if (isRussianPreferred()) {
-            if (lower.contains("число") || lower.contains("день")) {
+            if (lower.contains("число") || lower.contains("день") || lower.contains("дат")) {
                 val fmt = SimpleDateFormat("d MMMM, EEEE", Locale("ru", "RU"))
                 "Сегодня ${fmt.format(now)}."
             } else {
@@ -268,9 +376,196 @@ object ProDriveFeaturesManager {
         }
     }
 
+    // =========================================================================
+    // ГОЛОСОВОЙ КАЛЬКУЛЯТОР (ПОДДЕРЖКА ЦИФР И ПРОПИСНЫХ ЧИСЕЛ)
+    // =========================================================================
+    private fun tryEvaluateMathQuery(lower: String): String? {
+        val normalized = replaceRussianNumberWords(lower)
+            .replace(",", ".")
+            .replace("×", "*")
+            .replace("÷", "/")
+            .replace("х", "*")
+
+        // Вариант 1: Процент от числа ("20 процентов от 3500" / "15% от 2000")
+        val pctRegex = Regex("""(-?\d+(?:\.\d+)?)\s*(?:%|процент\w*)\s*(?:от|из|of)\s*(-?\d+(?:\.\d+)?)""")
+        pctRegex.find(normalized)?.let { m ->
+            val pct = m.groupValues[1].toDoubleOrNull() ?: return null
+            val base = m.groupValues[2].toDoubleOrNull() ?: return null
+            val res = base * pct / 100.0
+            val resStr = formatNumberClean(res)
+            return if (isRussianPreferred()) {
+                "${formatNumberClean(pct)} процентов от ${formatNumberClean(base)} — это $resStr."
+            } else {
+                "${formatNumberClean(pct)} percent of ${formatNumberClean(base)} is $resStr."
+            }
+        }
+
+        // Вариант 2: Бинарная операция A (+|-|*|/) B
+        val exprRegex = Regex(
+            """(-?\d+(?:\.\d+)?)\s*(плюс|\+|минус|-|умножить\s+на|умножить|\*|разделить\s+на|поделить\s+на|делить\s+на|/)\s*(-?\d+(?:\.\d+)?)"""
+        )
+        val match = exprRegex.find(normalized) ?: return null
+        val a = match.groupValues[1].toDoubleOrNull() ?: return null
+        val op = match.groupValues[2].trim()
+        val b = match.groupValues[3].toDoubleOrNull() ?: return null
+
+        val result = when {
+            op == "+" || op.startsWith("плюс") -> a + b
+            op == "-" || op.startsWith("минус") -> a - b
+            op == "*" || op.startsWith("умнож") -> a * b
+            op == "/" || op.contains("делит") -> {
+                if (abs(b) < 1e-9) {
+                    return if (isRussianPreferred()) "На ноль делить нельзя." else "Cannot divide by zero."
+                }
+                a / b
+            }
+            else -> return null
+        }
+
+        val formatted = formatNumberClean(result)
+        return if (isRussianPreferred()) {
+            "Получается $formatted."
+        } else {
+            "The answer is $formatted."
+        }
+    }
+
+    private fun formatNumberClean(v: Double): String {
+        val roundedInt = v.roundToInt()
+        return if (abs(v - roundedInt) < 1e-5) {
+            roundedInt.toString()
+        } else {
+            String.format(Locale.US, "%.2f", v).trimEnd('0').trimEnd('.')
+        }
+    }
+
+    private fun replaceRussianNumberWords(input: String): String {
+        val wordValues = mapOf(
+            "ноль" to 0, "один" to 1, "одна" to 1, "два" to 2, "две" to 2, "три" to 3,
+            "четыре" to 4, "пять" to 5, "шесть" to 6, "семь" to 7, "восемь" to 8, "девять" to 9,
+            "десять" to 10, "одиннадцать" to 11, "двенадцать" to 12, "тринадцать" to 13,
+            "четырнадцать" to 14, "пятнадцать" to 15, "шестнадцать" to 16, "семнадцать" to 17,
+            "восемнадцать" to 18, "девятнадцать" to 19, "двадцать" to 20, "тридцать" to 30,
+            "сорок" to 40, "пятьдесят" to 50, "шестьдесят" to 60, "семьдесят" to 70,
+            "восемьдесят" to 80, "девяносто" to 90, "сто" to 100, "двести" to 200,
+            "триста" to 300, "четыреста" to 400, "пятьсот" to 500, "шестьсот" to 600,
+            "семьсот" to 700, "восемьсот" to 800, "девятьсот" to 900, "тысяча" to 1000
+        )
+        val tokens = input.split(Regex("""\s+"""))
+        val out = mutableListOf<String>()
+        var acc = 0
+        var hasAcc = false
+
+        for (tok in tokens) {
+            val cleanTok = tok.trim(',', '.', '?', '!')
+            val num = wordValues[cleanTok]
+            if (num != null) {
+                acc += num
+                hasAcc = true
+            } else {
+                if (hasAcc) {
+                    out.add(acc.toString())
+                    acc = 0
+                    hasAcc = false
+                }
+                out.add(tok)
+            }
+        }
+        if (hasAcc) out.add(acc.toString())
+        return out.joinToString(" ")
+    }
+
+    // =========================================================================
+    // АКТУАЛЬНЫЙ КУРС ВАЛЮТ (ЦБ РФ + РЕЗЕРВНЫЙ ИСТОЧНИК)
+    // =========================================================================
+    private fun isCurrencyQuery(lower: String): Boolean {
+        return lower.contains("курс доллар") ||
+            lower.contains("курс евро") ||
+            lower.contains("курс юан") ||
+            lower.contains("курс валют") ||
+            lower.contains("сколько стоит доллар") ||
+            lower.contains("сколько стоит евро") ||
+            lower.contains("сколько стоит юань") ||
+            lower.contains("exchange rate") ||
+            lower.contains("dollar rate")
+    }
+
+    private fun buildCurrencyReply(lower: String): String {
+        try {
+            val raw = httpGetString("https://www.cbr-xml-daily.ru/daily_json.js")
+            if (!raw.isNullOrBlank()) {
+                val valute = JSONObject(raw).getJSONObject("Valute")
+                val usd = valute.getJSONObject("USD").getDouble("Value")
+                val eur = valute.getJSONObject("EUR").getDouble("Value")
+                val cny = valute.getJSONObject("CNY").getDouble("Value")
+
+                return if (isRussianPreferred()) {
+                    when {
+                        lower.contains("доллар") -> "Курс доллара по ЦБ: ${formatRublesRu(usd)}."
+                        lower.contains("евро") -> "Курс евро по ЦБ: ${formatRublesRu(eur)}."
+                        lower.contains("юан") -> "Курс юаня по ЦБ: ${formatRublesRu(cny)}."
+                        else -> "Курс ЦБ на сегодня: доллар ${formatRublesRu(usd)}, евро ${formatRublesRu(eur)}, юань ${formatRublesRu(cny)}."
+                    }
+                } else {
+                    String.format(Locale.US, "Official CBR rates: 1 USD is %.2f RUB, 1 EUR is %.2f RUB.", usd, eur)
+                }
+            }
+        } catch (t: Throwable) {
+            AppLog.w("NET", "Ошибка получения курса ЦБ РФ: ${t.message}")
+        }
+
+        // Резервный источник: open.er-api.com
+        try {
+            val raw = httpGetString("https://open.er-api.com/v6/latest/USD")
+            if (!raw.isNullOrBlank()) {
+                val rates = JSONObject(raw).getJSONObject("rates")
+                val usdRub = rates.getDouble("RUB")
+                val usdEur = rates.getDouble("EUR")
+                val eurRub = if (usdEur > 0) usdRub / usdEur else 0.0
+                return if (isRussianPreferred()) {
+                    "Биржевой курс: доллар ${formatRublesRu(usdRub)}, евро ${formatRublesRu(eurRub)}."
+                } else {
+                    String.format(Locale.US, "Market rate: 1 USD is %.2f RUB, 1 EUR is %.2f RUB.", usdRub, eurRub)
+                }
+            }
+        } catch (_: Throwable) { }
+
+        return if (isRussianPreferred()) {
+            "Не удалось загрузить курс валют. Проверьте подключение к интернету."
+        } else {
+            "Could not load exchange rates. Please check your internet connection."
+        }
+    }
+
+    private fun formatRublesRu(amount: Double): String {
+        val rub = amount.toInt()
+        val kop = ((amount - rub) * 100).roundToInt()
+        val mod100 = rub % 100
+        val mod10 = rub % 10
+        val rubWord = when {
+            mod100 in 11..14 -> "рублей"
+            mod10 == 1 -> "рубль"
+            mod10 in 2..4 -> "рубля"
+            else -> "рублей"
+        }
+        return if (kop > 0) "$rub $rubWord $kop копеек" else "$rub $rubWord"
+    }
+
+    // =========================================================================
+    // ПОГОДА (ТЕКУЩАЯ И ПРОГНОЗ НА ЗАВТРА)
+    // =========================================================================
+    private fun isWeatherQuery(lower: String): Boolean {
+        val keywords = listOf(
+            "погод", "температур", "градус", "дожд", "снег", "гололед",
+            "прогноз", "на улице", "ветер", "холодно", "тепло", "жарко",
+            "weather", "temperature", "forecast", "rain", "snow"
+        )
+        return keywords.any { lower.contains(it) }
+    }
+
     private fun extractCityFromWeatherQuery(query: String): String? {
         val patterns = listOf(
-            Regex("""(?:погода|прогноз|температура)\s+(?:в|во|по)\s+([а-яА-ЯёЁa-zA-Z\-]{3,}(?:\s+[а-яА-ЯёЁa-zA-Z\-]{3,})?)""", RegexOption.IGNORE_CASE),
+            Regex("""(?:погода|прогноз|температура)(?:\s+на\s+\S+)?\s+(?:в|во|по)\s+([а-яА-ЯёЁa-zA-Z\-]{3,}(?:\s+[а-яА-ЯёЁa-zA-Z\-]{3,})?)""", RegexOption.IGNORE_CASE),
             Regex("""(?:weather|forecast)\s+(?:in|for)\s+([a-zA-Z\-]{3,}(?:\s+[a-zA-Z\-]{3,})?)""", RegexOption.IGNORE_CASE)
         )
         for (regex in patterns) {
@@ -292,19 +587,16 @@ object ProDriveFeaturesManager {
 
     @SuppressLint("MissingPermission")
     private fun resolveLocationForWeather(context: Context, explicitCity: String?): ResolvedGeo? {
-        // 1. Если пользователь назвал город ("погода в Ногинске") — геокодируем через Open-Meteo
         if (!explicitCity.isNullOrBlank()) {
             geocodeCityOpenMeteo(explicitCity)?.let { return it }
         }
 
-        // 2. Текущие координаты из SettingsStore
         val savedLat = SettingsStore.lastLatitude
         val savedLon = SettingsStore.lastLongitude
         if (savedLat != null && savedLon != null && (abs(savedLat) > 0.01 || abs(savedLon) > 0.01)) {
             return ResolvedGeo(savedLat, savedLon, explicitCity ?: "")
         }
 
-        // 3. Последняя известная точка из LocationManager (GPS / Network / Passive)
         val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (hasFine || hasCoarse) {
@@ -330,7 +622,6 @@ object ProDriveFeaturesManager {
             }
         }
 
-        // 4. Резервное определение города и координат по IP (выручает в помещении до фикса GPS)
         return resolveLocationByIp()
     }
 
@@ -344,10 +635,11 @@ object ProDriveFeaturesManager {
             val results = json.optJSONArray("results") ?: return null
             if (results.length() == 0) return null
             val first = results.getJSONObject(0)
-            val lat = first.getDouble("latitude")
-            val lon = first.getDouble("longitude")
-            val resolvedName = first.optString("name", cityName)
-            ResolvedGeo(lat, lon, resolvedName)
+            ResolvedGeo(
+                lat = first.getDouble("latitude"),
+                lon = first.getDouble("longitude"),
+                placeLabel = first.optString("name", cityName)
+            )
         } catch (t: Throwable) {
             AppLog.w("WEATHER", "Геокодирование города '$cityName' не удалось: ${t.message}")
             null
@@ -355,7 +647,6 @@ object ProDriveFeaturesManager {
     }
 
     private fun resolveLocationByIp(): ResolvedGeo? {
-        // Попытка 1: ipwho.is (HTTPS, поддержка русского языка)
         try {
             val raw = httpGetString("https://ipwho.is/?lang=ru")
             if (!raw.isNullOrBlank()) {
@@ -374,7 +665,6 @@ object ProDriveFeaturesManager {
             }
         } catch (_: Throwable) { }
 
-        // Попытка 2: ip-api.com
         try {
             val raw = httpGetString("http://ip-api.com/json/?lang=ru")
             if (!raw.isNullOrBlank()) {
@@ -396,7 +686,7 @@ object ProDriveFeaturesManager {
         return null
     }
 
-    private fun buildWeatherReply(context: Context, query: String): String {
+    private fun buildWeatherReply(context: Context, query: String, lower: String): String {
         val explicitCity = extractCityFromWeatherQuery(query)
         val geo = resolveLocationForWeather(context, explicitCity)
         if (geo == null) {
@@ -408,10 +698,8 @@ object ProDriveFeaturesManager {
             }
         }
 
-        // Основной источник: Open-Meteo
-        fetchOpenMeteoWeather(geo)?.let { return it }
-
-        // Резервный источник: wttr.in
+        val isTomorrow = lower.contains("завтра") || lower.contains("tomorrow")
+        fetchOpenMeteoWeather(geo, isTomorrow)?.let { return it }
         fetchWttrWeather(geo)?.let { return it }
 
         AppLog.e("WEATHER", "Оба погодных сервиса (Open-Meteo и wttr.in) не ответили")
@@ -422,16 +710,36 @@ object ProDriveFeaturesManager {
         }
     }
 
-    private fun fetchOpenMeteoWeather(geo: ResolvedGeo): String? {
+    private fun fetchOpenMeteoWeather(geo: ResolvedGeo, isTomorrow: Boolean): String? {
         return try {
             val url = String.format(
                 Locale.US,
-                "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&wind_speed_unit=ms&timezone=auto",
+                "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min&wind_speed_unit=ms&timezone=auto&forecast_days=2",
                 geo.lat,
                 geo.lon
             )
             val raw = httpGetString(url) ?: return null
             val root = JSONObject(raw)
+
+            if (isTomorrow && root.has("daily")) {
+                val daily = root.getJSONObject("daily")
+                val maxArr = daily.getJSONArray("temperature_2m_max")
+                val minArr = daily.getJSONArray("temperature_2m_min")
+                val codeArr = daily.getJSONArray("weather_code")
+                if (maxArr.length() > 1 && minArr.length() > 1) {
+                    val tMax = maxArr.getDouble(1).roundToInt()
+                    val tMin = minArr.getDouble(1).roundToInt()
+                    val code = codeArr.optInt(1, 0)
+                    val desc = describeWmoWeatherCode(code)
+                    val where = if (geo.placeLabel.isNotBlank()) "в городе ${geo.placeLabel}" else ""
+                    return if (isRussianPreferred()) {
+                        "Завтра $where ожидается $desc, днём ${formatCelsiusRu(tMax)}, ночью ${formatCelsiusRu(tMin)}."
+                    } else {
+                        "Tomorrow ${geo.placeLabel} forecast: $desc, high $tMax, low $tMin degrees Celsius."
+                    }
+                }
+            }
+
             val current = root.getJSONObject("current")
             val temp = current.getDouble("temperature_2m").roundToInt()
             val feelsLike = current.optDouble("apparent_temperature", temp.toDouble()).roundToInt()
@@ -544,60 +852,109 @@ object ProDriveFeaturesManager {
         }
     }
 
-    private fun buildGeneralKnowledgeReply(query: String): String {
+    // =========================================================================
+    // УНИВЕРСАЛЬНЫЙ ИИ-ПОМОЩНИК + ПОИСК ПО WIKIPEDIA
+    // =========================================================================
+    private fun fetchAiAssistantReply(query: String): String? {
+        return try {
+            val sysPrompt = if (isRussianPreferred()) {
+                "Ты автомобильный голосовой ассистент. Ответь на вопрос водителя на русском языке максимально кратко, точно и по делу (1-2 коротких предложения). Не используй списки, markdown, звёздочки, ссылки и эмодзи — текст будет озвучен синтезатором речи."
+            } else {
+                "You are an in-car voice assistant. Answer the driver's question concisely in 1-2 short spoken sentences. Do not use lists, markdown, symbols, links, or emojis."
+            }
+
+            val payload = JSONObject().apply {
+                put("model", "openai")
+                put(
+                    "messages",
+                    JSONArray().apply {
+                        put(JSONObject().put("role", "system").put("content", sysPrompt))
+                        put(JSONObject().put("role", "user").put("content", query))
+                    }
+                )
+            }
+
+            val raw = httpPostJson("https://text.pollinations.ai/", payload.toString(), timeoutMs = 8500)
+            if (!raw.isNullOrBlank()) {
+                val trimmed = raw.trim()
+                val textAnswer = if (trimmed.startsWith("{")) {
+                    val obj = JSONObject(trimmed)
+                    obj.optJSONArray("choices")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("message")
+                        ?.optString("content")
+                        .orEmpty()
+                        .ifBlank { obj.optString("text", "") }
+                } else {
+                    trimmed
+                }
+
+                val clean = sanitizeForSpeech(textAnswer)
+                if (clean.length >= 4 && !clean.startsWith("<!DOCTYPE", ignoreCase = true) && !clean.startsWith("<html", ignoreCase = true)) {
+                    return clean.take(360)
+                }
+            }
+            null
+        } catch (t: Throwable) {
+            AppLog.w("AI", "ИИ-шлюз не ответил, переключаюсь на поиск Wikipedia: ${t.message}")
+            null
+        }
+    }
+
+    private fun fetchWikipediaSummaryReply(query: String): String? {
         val cleanedTopic = query
-            .replace(Regex("""^(что такое|кто такой|кто такая|расскажи про|найди|скажи|подскажи|what is|who is|tell me about)\s+""", RegexOption.IGNORE_CASE), "")
+            .replace(
+                Regex(
+                    """^(что такое|кто такой|кто такая|кто такие|расскажи про|расскажи о|найди|скажи|подскажи|зачем нужен|для чего нужен|what is|who is|tell me about)\s+""",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
             .trim()
             .ifBlank { query }
 
         val lang = if (isRussianPreferred()) "ru" else "en"
         try {
             val encoded = URLEncoder.encode(cleanedTopic, "UTF-8")
-            val searchUrl = "https://$lang.wikipedia.org/w/api.php?action=opensearch&search=$encoded&limit=1&namespace=0&format=json"
-            val searchRaw = httpGetString(searchUrl)
-            if (!searchRaw.isNullOrBlank()) {
-                val arr = org.json.JSONArray(searchRaw)
-                val titles = arr.optJSONArray(1)
-                val title = titles?.optString(0).orEmpty()
-                if (title.isNotBlank()) {
-                    val titleEncoded = URLEncoder.encode(title.replace(' ', '_'), "UTF-8")
-                    val summaryUrl = "https://$lang.wikipedia.org/api/rest_v1/page/summary/$titleEncoded"
-                    val summaryRaw = httpGetString(summaryUrl)
-                    if (!summaryRaw.isNullOrBlank()) {
-                        val summaryJson = JSONObject(summaryRaw)
-                        val extract = summaryJson.optString("extract", "").trim()
-                        if (extract.isNotBlank()) {
-                            val shortAnswer = extract.split(Regex("""(?<=[.!?])\s+"""))
-                                .take(2)
-                                .joinToString(" ")
-                                .take(260)
-                            return shortAnswer
-                        }
-                    }
-                }
+            val searchUrl = "https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&srlimit=1&format=json"
+            val searchRaw = httpGetString(searchUrl) ?: return null
+            val searchArr = JSONObject(searchRaw)
+                .optJSONObject("query")
+                ?.optJSONArray("search") ?: return null
+            if (searchArr.length() == 0) return null
+
+            val title = searchArr.getJSONObject(0).optString("title", "").trim()
+            if (title.isBlank()) return null
+
+            val titleEncoded = URLEncoder.encode(title.replace(' ', '_'), "UTF-8")
+            val summaryUrl = "https://$lang.wikipedia.org/api/rest_v1/page/summary/$titleEncoded"
+            val summaryRaw = httpGetString(summaryUrl) ?: return null
+            val extract = JSONObject(summaryRaw).optString("extract", "").trim()
+            if (extract.isNotBlank()) {
+                val shortAnswer = extract
+                    .split(Regex("""(?<=[.!?])\s+"""))
+                    .take(2)
+                    .joinToString(" ")
+                    .take(280)
+                return sanitizeForSpeech(shortAnswer)
             }
         } catch (t: Throwable) {
-            AppLog.w("VOICE", "Ошибка поиска ответа в Wikipedia: ${t.message}")
+            AppLog.w("WIKI", "Ошибка поиска в Wikipedia: ${t.message}")
         }
-
-        return if (isRussianPreferred()) {
-            "По запросу «$cleanedTopic» краткой справки не найдено."
-        } else {
-            "No summary found for \"$cleanedTopic\"."
-        }
+        return null
     }
 
-    private fun httpGetString(urlString: String): String? {
+    private fun httpGetString(urlString: String, timeoutMs: Int = 7000): String? {
         var conn: HttpURLConnection? = null
         return try {
             val url = URL(urlString)
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 6500
-                readTimeout = 6500
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "SmartDriveSuite/2.0 (Android)")
-                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Accept", "application/json, text/plain")
             }
             val code = conn.responseCode
             if (code in 200..299) {
@@ -608,6 +965,38 @@ object ProDriveFeaturesManager {
             }
         } catch (t: Throwable) {
             AppLog.w("NET", "Сетевая ошибка ($urlString): ${t.message}")
+            null
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
+    private fun httpPostJson(urlString: String, jsonBody: String, timeoutMs: Int = 8500): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL(urlString)
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                doOutput = true
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "SmartDriveSuite/2.0 (Android)")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "text/plain, application/json")
+            }
+            conn.outputStream.use { os ->
+                os.write(jsonBody.toByteArray(Charsets.UTF_8))
+            }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } else {
+                AppLog.w("NET", "POST HTTP $code для $urlString")
+                null
+            }
+        } catch (t: Throwable) {
+            AppLog.w("NET", "POST сетевая ошибка ($urlString): ${t.message}")
             null
         } finally {
             runCatching { conn?.disconnect() }
@@ -747,7 +1136,7 @@ object ProDriveFeaturesManager {
             if (now - lastSpeedLimitAlertMs > 12_000L) {
                 lastSpeedLimitAlertMs = now
                 playBeepTone(ToneGenerator.TONE_PROP_BEEP2, 220)
-                AppLog.w("LIMIT", "Превышение порога лимитаторa: ${speedKmh.roundToInt()} км/ч (лимит ${SettingsStore.speedLimitKmh})")
+                AppLog.w("LIMIT", "Превышение порога лимитатора: ${speedKmh.roundToInt()} км/ч (лимит ${SettingsStore.speedLimitKmh})")
             }
         }
     }
@@ -855,7 +1244,6 @@ object ProDriveFeaturesManager {
             }
         }
 
-        // Авто-фиксация резкого экстренного торможения (> 24 км/ч за секунду)
         if (decelKmhPerSec > 24f && (now - lastAutoIncidentMs) > 60_000L) {
             lastAutoIncidentMs = now
             AppLog.w("BLACKBOX", "Обнаружено резкое торможение (-${decelKmhPerSec.roundToInt()} км/ч/с)! Сохраняю трек.")
