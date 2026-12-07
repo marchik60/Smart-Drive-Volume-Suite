@@ -164,10 +164,11 @@ class VoiceAudioArbiter(
     private fun executeCommand(cmd: String): Boolean {
         // --- 1. Базовые команды (FREE) ---
         when {
-            containsAny(
+             containsAny(
                 cmd,
                 "включи музыку", "воспроизведи музыку", "воспроизвести музыку",
                 "запусти музыку", "играй музыку", "включить музыку",
+                "играй", "играть", "играю",
                 "продолжи", "продолжить", "play", "resume", "start music"
             ) -> {
                 MediaControlManager.play(appCtx)
@@ -473,16 +474,17 @@ class VoiceAudioArbiter(
         }
     }
 
-    private fun looksLikeKnownCommand(cmd: String): Boolean {
+        private fun looksLikeKnownCommand(cmd: String): Boolean {
         if (cmd.isBlank()) return false
         return containsAny(
             cmd,
-            "музык", "пауз", "стоп", "останов", "следующ", "предыдущ",
+            "музык", "игра", "пауз", "стоп", "останов", "следующ", "предыдущ",
             "громч", "тиш", "звук", "автомобил", "машин", "точк", "интернет",
             "лимит", "трасс", "поехал", "заправк", "заметк", "радио", "запис", "инцидент",
             "play", "pause", "stop", "next", "previous", "volume", "mute", "hotspot"
         ) || cmd == "сто" || cmd == "стол" || cmd == "стас"
     }
+
 
     private data class WakeMatch(
         val matched: Boolean,
