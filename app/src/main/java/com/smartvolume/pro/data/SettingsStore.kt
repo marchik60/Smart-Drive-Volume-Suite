@@ -69,7 +69,8 @@ object SettingsStore {
 
     var voiceAssistantEnabled by mutableStateOf(true)
     var voiceLanguage by mutableStateOf(VoiceLanguage.SYSTEM)
-    var voiceRequireWakeWord by mutableStateOf(true)
+    val voiceRequireWakeWord: Boolean
+        get() = true
     var wakeWord by mutableStateOf("марчик")
     var voiceEngineStatus by mutableStateOf("Инициализация...")
     var lastVoiceHeard by mutableStateOf("")
