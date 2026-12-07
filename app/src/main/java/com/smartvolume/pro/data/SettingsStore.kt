@@ -220,7 +220,6 @@ object SettingsStore {
 
         voiceAssistantEnabled = sp.getBoolean("voiceAssistantEnabled", true)
         voiceLanguage = runCatching { VoiceLanguage.valueOf(sp.getString("voiceLanguage", "SYSTEM")!!) }.getOrDefault(VoiceLanguage.SYSTEM)
-        voiceRequireWakeWord = sp.getBoolean("voiceRequireWakeWord", true)
         wakeWord = sp.getString("wakeWord", "марчик") ?: "марчик"
 
         autoHotspotOnBt = sp.getBoolean("autoHotspotOnBt", false)
@@ -270,7 +269,6 @@ object SettingsStore {
         val snapOvY = overlayY
         val snapVoiceEn = voiceAssistantEnabled
         val snapVoiceLang = voiceLanguage.name
-        val snapVoiceWakeReq = voiceRequireWakeWord
         val snapWakeWord = wakeWord
         val snapHsBt = autoHotspotOnBt
         val snapHs20 = autoHotspotOnSpeed20
@@ -318,7 +316,6 @@ object SettingsStore {
 
                     putBoolean("voiceAssistantEnabled", snapVoiceEn)
                     putString("voiceLanguage", snapVoiceLang)
-                    putBoolean("voiceRequireWakeWord", snapVoiceWakeReq)
                     putString("wakeWord", snapWakeWord)
 
                     putBoolean("autoHotspotOnBt", snapHsBt)
