@@ -41,14 +41,16 @@ class VoiceAudioArbiter(
         activeCommandWindowUntil = 0L
     }
 
+    fun setPaused(paused: Boolean) {
+        onPauseVosk(paused)
+    }
+
     fun onVoskHypothesis(rawText: String, isFinal: Boolean) {
         if (!isActive || !SettingsStore.voiceAssistantEnabled) return
 
         val cleaned = normalizePhrase(rawText)
         if (cleaned.isBlank()) return
 
-        // Промежуточные гипотезы обрабатываем только после финальной склейки фразы,
-        // чтобы не обрезать длинные команды вроде «техно включи музыку» на полуслове
         if (!isFinal) return
 
         val now = System.currentTimeMillis()
@@ -58,7 +60,6 @@ class VoiceAudioArbiter(
         val commandText: String? = when {
             wakeMatch.matched -> {
                 if (wakeMatch.remainingCommand.isBlank()) {
-                    // Произнесено только имя — открываем окно ожидания команды на 6 секунд
                     activeCommandWindowUntil = now + 6_000L
                     SettingsStore.lastVoiceHeard = SettingsStore.wakeWord
                     SettingsStore.voiceEngineStatus = AppStrings.tr(
@@ -84,7 +85,6 @@ class VoiceAudioArbiter(
 
         if (commandText.isNullOrBlank()) return
 
-        // Защита от повторного срабатывания на ту же фразу в течение 1.5 сек
         if (commandText == lastExecutedFingerprint && (now - lastExecutedAtMs) < 1_500L) {
             return
         }
@@ -96,12 +96,10 @@ class VoiceAudioArbiter(
         )
 
         val handledOffline = executeOfflineCommand(commandText)
-        if (handledOffline) {
-            lastExecutedFingerprint = commandText
-            lastExecutedAtMs = now
-        } else {
-            lastExecutedFingerprint = commandText
-            lastExecutedAtMs = now
+        lastExecutedFingerprint = commandText
+        lastExecutedAtMs = now
+
+        if (!handledOffline) {
             AppLog.i("VOICE", "Неизвестная команда, передаю в онлайн-поиск: $commandText")
             onOnlineQuery(commandText)
         }
@@ -109,7 +107,6 @@ class VoiceAudioArbiter(
 
     private fun executeOfflineCommand(cmd: String): Boolean {
         return when {
-            // 1. Воспроизведение музыки
             containsAny(
                 cmd,
                 "включи музыку", "воспроизведи музыку", "воспроизвести музыку",
@@ -121,7 +118,6 @@ class VoiceAudioArbiter(
                 true
             }
 
-            // 2. Пауза / Стоп
             containsAny(
                 cmd,
                 "пауза", "поставь на паузу", "стоп", "останови", "остановить",
@@ -132,7 +128,6 @@ class VoiceAudioArbiter(
                 true
             }
 
-            // 3. Следующий трек
             containsAny(
                 cmd,
                 "следующий", "дальше", "переключи трек", "следующая песня",
@@ -143,7 +138,6 @@ class VoiceAudioArbiter(
                 true
             }
 
-            // 4. Предыдущий трек
             containsAny(
                 cmd,
                 "предыдущий", "назад", "верни трек", "предыдущая песня",
@@ -154,7 +148,6 @@ class VoiceAudioArbiter(
                 true
             }
 
-            // 5. Выключить звук (Mute)
             containsAny(
                 cmd,
                 "без звука", "выключи звук", "выключить звук", "убери звук",
@@ -167,7 +160,6 @@ class VoiceAudioArbiter(
                 true
             }
 
-            // 6. Включить звук (Unmute)
             containsAny(
                 cmd,
                 "включи звук", "включить звук", "верни звук", "unmute"
@@ -179,7 +171,6 @@ class VoiceAudioArbiter(
                 true
             }
 
-            // 7. Громче
             containsAny(
                 cmd,
                 "громче", "прибавь", "добавь звук", "увеличь громкость",
@@ -190,7 +181,6 @@ class VoiceAudioArbiter(
                 true
             }
 
-            // 8. Тише
             containsAny(
                 cmd,
                 "тише", "убавь", "уменьши громкость", "потише",
@@ -201,7 +191,6 @@ class VoiceAudioArbiter(
                 true
             }
 
-            // 9. Поиск автомобиля
             containsAny(
                 cmd,
                 "найти автомобиль", "найди автомобиль", "где машина",
@@ -213,7 +202,6 @@ class VoiceAudioArbiter(
                 true
             }
 
-            // 10. Точка доступа Wi-Fi
             containsAny(
                 cmd,
                 "точка доступа", "раздай интернет", "раздача интернета",
@@ -234,10 +222,6 @@ class VoiceAudioArbiter(
         val remainingCommand: String
     )
 
-    /**
-     * Проверяет, начинается ли фраза с имени ассистента (включая случаи,
-     * когда Vosk разбивает слово на 2-3 слога, например «техно» -> «те окна» / «те к на»).
-     */
     private fun matchWakeWordPrefix(phrase: String, wakeWord: String): WakeMatch {
         val tokens = phrase.split(" ").filter { it.isNotBlank() }
         if (tokens.isEmpty()) return WakeMatch(false, "")
@@ -321,5 +305,40 @@ class VoiceAudioArbiter(
             .replace(Regex("[^a-zа-я0-9\\s]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+    }
+}
+
+object VoiceSessionBridge {
+    @Volatile
+    var arbiter: VoiceAudioArbiter? = null
+
+    @Volatile
+    var isSpeaking: Boolean = false
+
+    @Volatile
+    var isAssistantSpeaking: Boolean = false
+
+    @Volatile
+    var isBusy: Boolean = false
+
+    fun setSpeaking(speaking: Boolean) {
+        isSpeaking = speaking
+        isAssistantSpeaking = speaking
+        arbiter?.setPaused(speaking || isBusy)
+    }
+
+    fun setBusy(busy: Boolean) {
+        isBusy = busy
+        arbiter?.setPaused(busy || isSpeaking)
+    }
+
+    fun pauseListening() {
+        arbiter?.setPaused(true)
+    }
+
+    fun resumeListening() {
+        if (!isSpeaking && !isBusy) {
+            arbiter?.setPaused(false)
+        }
     }
 }
