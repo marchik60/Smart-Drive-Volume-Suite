@@ -24,6 +24,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 
@@ -271,7 +272,7 @@ class OfflineVoiceEngine(private val context: Context) {
                         if (parsed.text.isNotBlank()) {
                             AppLog.i(
                                 "VOICE",
-                                "Распознано: ${parsed.text} (minConf=${String.format("%.2f", parsed.minConfidence)})"
+                                "Распознано: ${parsed.text} (minConf=${String.format(Locale.US, "%.2f", parsed.minConfidence)})"
                             )
                             arbiter.onVoskHypothesis(
                                 rawText = parsed.text,
@@ -320,4 +321,293 @@ class OfflineVoiceEngine(private val context: Context) {
         }
         return try {
             val obj = JSONObject(json)
-            val
+            val text = obj.optString("text", "").trim()
+            val wordsArr = obj.optJSONArray("result")
+            if (wordsArr == null || wordsArr.length() == 0) {
+                return VoskParsedResult(text, 1.0f, 1.0f, "", text)
+            }
+
+            var minConf = 1.0f
+            var sumConf = 0f
+            var counted = 0
+            var lowestWord = ""
+            val confidentWords = mutableListOf<String>()
+
+            for (i in 0 until wordsArr.length()) {
+                val item = wordsArr.optJSONObject(i) ?: continue
+                val word = item.optString("word", "").trim()
+                val conf = item.optDouble("conf", 1.0).toFloat()
+                if (word.isEmpty()) continue
+
+                // Первое слово может быть именем ассистента — оцениваем уверенность смысловой части
+                val isFirstWord = (i == 0 && wordsArr.length() > 1)
+                if (!isFirstWord) {
+                    sumConf += conf
+                    counted++
+                    if (conf < minConf) {
+                        minConf = conf
+                        lowestWord = word
+                    }
+                    if (conf >= 0.65f) {
+                        confidentWords.add(word)
+                    }
+                }
+            }
+
+            val avgConf = if (counted > 0) sumConf / counted else 1.0f
+            VoskParsedResult(
+                text = text,
+                minConfidence = minConf,
+                avgConfidence = avgConf,
+                lowestWord = lowestWord,
+                confidentPrefix = confidentWords.joinToString(" ")
+            )
+        } catch (_: Throwable) {
+            VoskParsedResult(extractJsonField(json, "text"), 1.0f, 1.0f, "", "")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createBestAudioRecord(sampleRate: Int, bufferSize: Int): AudioRecord? {
+        val sources = listOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.DEFAULT
+        )
+        for (src in sources) {
+            try {
+                val candidate = AudioRecord(
+                    src,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+                if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    if (AutomaticGainControl.isAvailable()) {
+                        runCatching {
+                            AutomaticGainControl.create(candidate.audioSessionId)?.enabled = true
+                        }
+                    }
+                    if (NoiseSuppressor.isAvailable()) {
+                        runCatching {
+                            NoiseSuppressor.create(candidate.audioSessionId)?.enabled = false
+                        }
+                    }
+                    AppLog.i("VOICE", "Выбран аудиовход AudioSource=$src")
+                    return candidate
+                }
+                candidate.release()
+            } catch (t: Throwable) {
+                AppLog.w("VOICE", "AudioSource=$src недоступен: ${t.message}")
+            }
+        }
+        return null
+    }
+
+    private fun extractJsonField(json: String?, key: String): String {
+        if (json.isNullOrBlank()) return ""
+        return try {
+            JSONObject(json).optString(key, "").trim()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun ensureModelAvailable(langKey: String): File? {
+        val langDir = File(appCtx.filesDir, "vosk_models/$langKey")
+        findValidVoskDir(langDir)?.let { return it }
+
+        val rootAssets = runCatching { appCtx.assets.list("") }.getOrNull().orEmpty()
+        for (entry in rootAssets) {
+            if (entry.contains("vosk", ignoreCase = true) || entry.contains("model", ignoreCase = true)) {
+                val targetDir = File(appCtx.filesDir, entry)
+                if (copyAssetFolder(entry, targetDir)) {
+                    findValidVoskDir(targetDir)?.let { return it }
+                }
+            }
+        }
+
+        val downloadUrl = if (langKey == "ru") MODEL_URL_RU else MODEL_URL_EN
+        return downloadAndExtractModel(downloadUrl, langDir, langKey)
+    }
+
+    private fun downloadAndExtractModel(urlStr: String, targetLangDir: File, langKey: String): File? {
+        val tempZip = File(appCtx.cacheDir, "vosk_model_$langKey.zip.part")
+        var connection: HttpURLConnection? = null
+        try {
+            AppLog.i("VOICE", "Скачивание модели Vosk ($langKey): $urlStr")
+            SettingsStore.voiceEngineStatus = AppStrings.tr(
+                "Скачивание голосовой модели ($langKey): 0%...",
+                "Downloading voice model ($langKey): 0%..."
+            )
+
+            var currentUrl = urlStr
+            var redirects = 0
+            while (redirects < 5) {
+                val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20_000
+                    readTimeout = 30_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "SmartDriveSuite/2.0")
+                }
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (location.isNullOrBlank()) break
+                    currentUrl = location
+                    redirects++
+                } else {
+                    connection = conn
+                    break
+                }
+            }
+
+            val conn = connection ?: return null
+            if (conn.responseCode !in 200..299) {
+                AppLog.e("VOICE", "Ошибка сервера при скачивании модели: HTTP ${conn.responseCode}")
+                return null
+            }
+
+            val totalBytes = conn.contentLengthLong
+            var downloadedBytes = 0L
+            var lastReportedPct = -1
+
+            if (tempZip.exists()) tempZip.delete()
+
+            BufferedInputStream(conn.inputStream, 16_384).use { input ->
+                FileOutputStream(tempZip).use { output ->
+                    val chunk = ByteArray(16_384)
+                    while (true) {
+                        if (!isRunning.get() || Thread.currentThread().isInterrupted) {
+                            AppLog.w("VOICE", "Скачивание модели прервано")
+                            return null
+                        }
+                        val read = input.read(chunk)
+                        if (read == -1) break
+                        output.write(chunk, 0, read)
+                        downloadedBytes += read
+
+                        if (totalBytes > 0L) {
+                            val pct = ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                            if (pct != lastReportedPct && (pct % 5 == 0 || pct == 100)) {
+                                lastReportedPct = pct
+                                SettingsStore.voiceEngineStatus = AppStrings.tr(
+                                    "Скачивание голосовой модели ($langKey): $pct%...",
+                                    "Downloading voice model ($langKey): $pct%..."
+                                )
+                            }
+                        } else {
+                            val mb = downloadedBytes / (1024 * 1024)
+                            SettingsStore.voiceEngineStatus = AppStrings.tr(
+                                "Скачивание голосовой модели ($langKey): $mb МБ...",
+                                "Downloading voice model ($langKey): $mb MB..."
+                            )
+                        }
+                    }
+                    output.flush()
+                }
+            }
+
+            if (!isRunning.get()) return null
+
+            SettingsStore.voiceEngineStatus = AppStrings.tr(
+                "Распаковка голосовой модели...",
+                "Extracting voice model..."
+            )
+            AppLog.i("VOICE", "Архив скачан (${downloadedBytes / (1024 * 1024)} МБ), распаковка...")
+
+            if (targetLangDir.exists()) {
+                targetLangDir.deleteRecursively()
+            }
+            targetLangDir.mkdirs()
+
+            val destCanonical = targetLangDir.canonicalPath + File.separator
+            ZipInputStream(BufferedInputStream(FileInputStream(tempZip), 16_384)).use { zis ->
+                var entry = zis.nextEntry
+                val buf = ByteArray(16_384)
+                while (entry != null) {
+                    if (!isRunning.get() || Thread.currentThread().isInterrupted) {
+                        return null
+                    }
+                    val outFile = File(targetLangDir, entry.name)
+                    if (!outFile.canonicalPath.startsWith(destCanonical)) {
+                        throw SecurityException("Invalid zip entry path: ${entry.name}")
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            while (true) {
+                                val count = zis.read(buf)
+                                if (count == -1) break
+                                fos.write(buf, 0, count)
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+
+            tempZip.delete()
+            val readyDir = findValidVoskDir(targetLangDir)
+            if (readyDir != null) {
+                AppLog.i("VOICE", "Модель Vosk ($langKey) успешно распакована")
+            }
+            return readyDir
+        } catch (t: Throwable) {
+            AppLog.e("VOICE", "Сбой загрузки модели Vosk: ${t.message}")
+            return null
+        } finally {
+            runCatching { connection?.disconnect() }
+            if (tempZip.exists()) {
+                runCatching { tempZip.delete() }
+            }
+        }
+    }
+
+    private fun findValidVoskDir(dir: File): File? {
+        if (!dir.exists() || !dir.isDirectory) return null
+        val hasConf = File(dir, "conf/mfcc.conf").exists() || File(dir, "conf/model.conf").exists()
+        val hasAm = File(dir, "am/final.mdl").exists() || File(dir, "final.mdl").exists()
+        if (hasConf || hasAm) return dir
+
+        dir.listFiles()?.forEach { child ->
+            if (child.isDirectory) {
+                findValidVoskDir(child)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun copyAssetFolder(assetPath: String, destDir: File): Boolean {
+        return try {
+            val children = appCtx.assets.list(assetPath) ?: return false
+            if (children.isEmpty()) {
+                destDir.parentFile?.mkdirs()
+                appCtx.assets.open(assetPath).use { input ->
+                    FileOutputStream(destDir).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+            } else {
+                destDir.mkdirs()
+                for (child in children) {
+                    copyAssetFolder("$assetPath/$child", File(destDir, child))
+                }
+            }
+            true
+        } catch (t: Throwable) {
+            AppLog.w("VOICE", "Ошибка распаковки $assetPath: ${t.message}")
+            false
+        }
+    }
+
+    private fun dispatchOnlineQuery(query: String) {
+        AppLog.i("VOICE", "Онлайн-запрос: $query")
+        ProDriveFeaturesManager.handleOnlineVoiceQuery(appCtx, query)
+    }
+}
