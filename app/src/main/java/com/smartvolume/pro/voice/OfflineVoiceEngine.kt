@@ -244,6 +244,15 @@ class OfflineVoiceEngine(private val context: Context) {
 
                 val read = rec.read(buffer, 0, buffer.size)
                 if (read > 0) {
+                    if (SettingsStore.isInspectorRecordingNow) {
+        // Максимальная чувствительность микрофона (3.2x) с защитой от перегрузки
+        for (i in 0 until read) {
+            val boosted = (buffer[i].toInt() * 32) / 10
+            buffer[i] = boosted.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        // Параллельно пишем звук в .m4a без захвата второго микрофона
+        ProDriveFeaturesManager.feedInspectorPcmChunk(buffer, read)
+    }
                     if (recognizer.acceptWaveForm(buffer, read)) {
                         val text = extractJsonField(recognizer.result, "text")
                         if (text.isNotBlank()) {
