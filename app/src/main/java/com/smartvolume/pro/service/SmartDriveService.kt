@@ -15,7 +15,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.location.GnssStatus
 import android.location.Location
@@ -39,6 +43,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
 import com.smartvolume.pro.MainActivity
 import com.smartvolume.pro.audio.MediaControlManager
 import com.smartvolume.pro.audio.VolumeController
@@ -54,6 +59,7 @@ import com.smartvolume.pro.data.SpeedSourceMode
 import com.smartvolume.pro.network.HotspotController
 import com.smartvolume.pro.ui.OverlayLifecycleGuard
 import com.smartvolume.pro.voice.OfflineVoiceEngine
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.round
 
@@ -93,6 +99,12 @@ class SmartDriveService : Service(), LocationListener {
     private var speedOver20Since = 0L
     private var lastSpeedHotspotTriggerTime = 0L
     private var lastNotifText = ""
+
+    private var lastCanVoltageTime = 0L
+    private var lastCanVoltage = 0f
+    private var lastVoltagePollTime = 0L
+    private var lastNotifVoltageIconKey = ""
+    private var cachedVoltageIcon: IconCompat? = null
 
     private var overlayVolText: TextView? = null
     private var overlayPinBtn: TextView? = null
@@ -138,6 +150,7 @@ class SmartDriveService : Service(), LocationListener {
             val speedKeys = listOf("speed", "car_speed", "vehicle_speed", "value", "val", "data")
             for (k in speedKeys) {
                 if (extras.containsKey(k)) {
+                    @Suppress("DEPRECATION")
                     val v = extras.get(k)
                     val spd = when (v) {
                         is Float -> v
@@ -150,6 +163,43 @@ class SmartDriveService : Service(), LocationListener {
                         if (lastCanTime == 0L) AppLog.i("CAN", "Активен CAN-канал: $action")
                         lastCanSpeed = spd
                         lastCanTime = System.currentTimeMillis()
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    private val canVoltageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (!SettingsStore.voltageMonitorEnabled) return
+            val action = intent?.action ?: return
+            val extras = intent.extras ?: return
+
+            val voltKeys = listOf(
+                "voltage", "car_voltage", "battery_voltage",
+                "acc_voltage", "mcu_voltage", "volt", "value", "val", "data"
+            )
+            for (k in voltKeys) {
+                if (extras.containsKey(k)) {
+                    @Suppress("DEPRECATION")
+                    val v = extras.get(k)
+                    val raw = when (v) {
+                        is Float -> v
+                        is Int -> v.toFloat()
+                        is Double -> v.toFloat()
+                        is String -> v.trim().replace(",", ".").toFloatOrNull() ?: -1f
+                        else -> -1f
+                    }
+                    val volts = VolumeController.normalizeVoltage(raw)
+                    if (volts != null) {
+                        if (lastCanVoltageTime == 0L) {
+                            AppLog.i("VOLT", "Активен CAN/MCU канал вольтажа: $action ($volts В)")
+                        }
+                        lastCanVoltage = volts
+                        lastCanVoltageTime = System.currentTimeMillis()
+                        SettingsStore.currentVoltageVolts = volts
+                        SettingsStore.activeVoltageSource = "CAN"
                         return
                     }
                 }
@@ -245,6 +295,14 @@ class SmartDriveService : Service(), LocationListener {
     override fun onCreate() {
         super.onCreate()
         runCatching { SettingsStore.load(this) }
+        if (SettingsStore.voltageMonitorEnabled) {
+            runCatching {
+                VolumeController.readVehicleVoltage(this)?.let { (v, src) ->
+                    SettingsStore.currentVoltageVolts = v
+                    SettingsStore.activeVoltageSource = src
+                }
+            }
+        }
         ProDriveFeaturesManager.attachContext(this)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -387,6 +445,21 @@ class SmartDriveService : Service(), LocationListener {
                 addAction("com.microntek.speed")
                 addAction("android.intent.action.CAR_SPEED")
             }
+            val voltageFilter = IntentFilter().apply {
+                addAction("com.syu.ms.canbus.voltage")
+                addAction("com.syu.ms.action.VOLTAGE")
+                addAction("com.syu.ms.action.BATTERY")
+                addAction("com.dudu.canbus.VOLTAGE_CHANGED")
+                addAction("com.dudu.action.VOLTAGE")
+                addAction("com.dudu.carinfo.VOLTAGE")
+                addAction("com.ts.can.VOLTAGE_INFO")
+                addAction("com.ts.can.BATTERY_INFO")
+                addAction("com.tw.canbus.VOLTAGE")
+                addAction("com.tw.carinfoservice.action.VOLTAGE")
+                addAction("com.microntek.voltage")
+                addAction("com.microntek.battery")
+                addAction("android.intent.action.CAR_VOLTAGE")
+            }
             val driveFilter = IntentFilter().apply {
                 addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
                 addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
@@ -397,10 +470,12 @@ class SmartDriveService : Service(), LocationListener {
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 registerReceiver(canSpeedReceiver, sysFilter, RECEIVER_EXPORTED)
+                registerReceiver(canVoltageReceiver, voltageFilter, RECEIVER_EXPORTED)
                 registerReceiver(driveEventsReceiver, driveFilter, RECEIVER_EXPORTED)
                 registerReceiver(externalVolumeReceiver, volFilter, RECEIVER_EXPORTED)
             } else {
                 registerReceiver(canSpeedReceiver, sysFilter)
+                registerReceiver(canVoltageReceiver, voltageFilter)
                 registerReceiver(driveEventsReceiver, driveFilter)
                 registerReceiver(externalVolumeReceiver, volFilter)
             }
@@ -646,8 +721,33 @@ class SmartDriveService : Service(), LocationListener {
             overlayVolText?.text = if (SettingsStore.isMuted || dispVol == 0) "MUTE" else "$dispVol"
         }
 
+        if (SettingsStore.voltageMonitorEnabled) {
+            if ((now - lastCanVoltageTime) < 10_000L && lastCanVoltage in 6.0f..32.0f) {
+                SettingsStore.currentVoltageVolts = lastCanVoltage
+                SettingsStore.activeVoltageSource = "CAN"
+            } else if ((now - lastVoltagePollTime) >= 1500L) {
+                lastVoltagePollTime = now
+                val polled = runCatching { VolumeController.readVehicleVoltage(this) }.getOrNull()
+                if (polled != null) {
+                    SettingsStore.currentVoltageVolts = polled.first
+                    SettingsStore.activeVoltageSource = polled.second
+                } else if ((now - lastCanVoltageTime) > 30_000L) {
+                    SettingsStore.currentVoltageVolts = 0f
+                    SettingsStore.activeVoltageSource = ""
+                }
+            }
+        } else {
+            SettingsStore.currentVoltageVolts = 0f
+            SettingsStore.activeVoltageSource = ""
+        }
+
         val newNotifText = buildNotificationText()
-        if (newNotifText != lastNotifText) {
+        val desiredIconKey = if (SettingsStore.voltageMonitorEnabled) {
+            "${formatVoltageValue()}|${AppStrings.tr("В", "V")}"
+        } else {
+            ""
+        }
+        if (newNotifText != lastNotifText || desiredIconKey != lastNotifVoltageIconKey) {
             lastNotifText = newNotifText
             runCatching {
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -1004,6 +1104,54 @@ class SmartDriveService : Service(), LocationListener {
         }
     }
 
+    private fun formatVoltageValue(): String {
+        val v = SettingsStore.currentVoltageVolts
+        return if (v in 6.0f..32.0f) String.format(Locale.US, "%.1f", v) else "--.-"
+    }
+
+    private fun getStatusBarSmallIcon(): IconCompat {
+        if (!SettingsStore.voltageMonitorEnabled) {
+            lastNotifVoltageIconKey = ""
+            cachedVoltageIcon = null
+            return IconCompat.createWithResource(this, android.R.drawable.ic_lock_silent_mode_off)
+        }
+        val vStr = formatVoltageValue()
+        val unitStr = AppStrings.tr("В", "V")
+        val cacheKey = "$vStr|$unitStr"
+        cachedVoltageIcon?.let { existing ->
+            if (lastNotifVoltageIconKey == cacheKey) return existing
+        }
+        val icon = createVoltageStatusBarIcon(vStr, unitStr)
+        lastNotifVoltageIconKey = cacheKey
+        cachedVoltageIcon = icon
+        return icon
+    }
+
+    private fun createVoltageStatusBarIcon(voltageText: String, unitText: String): IconCompat {
+        val sizePx = 72
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textSize = if (voltageText.length >= 4) 30f else 34f
+        }
+
+        val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textSize = 20f
+        }
+
+        canvas.drawText(voltageText, sizePx / 2f, 34f, valuePaint)
+        canvas.drawText(unitText, sizePx / 2f, 62f, unitPaint)
+
+        return IconCompat.createWithBitmap(bitmap)
+    }
+
     private fun buildNotificationText(): String {
         val speed = round(SettingsStore.currentSpeedKmh).toInt()
         val vol = VolumeController.getDisplayVolume(this)
@@ -1011,6 +1159,10 @@ class SmartDriveService : Service(), LocationListener {
             AppStrings.tr("Скорость: $speed км/ч", "Speed: $speed km/h"),
             AppStrings.tr("Громкость: $vol", "Volume: $vol")
         )
+        if (SettingsStore.voltageMonitorEnabled) {
+            val vStr = formatVoltageValue()
+            parts.add(AppStrings.tr("АКБ: $vStr В", "Batt: $vStr V"))
+        }
         if (SettingsStore.overlayEnabled) {
             parts.add(AppStrings.tr("Окно управления: ВКЛ", "Control Window: ON"))
         }
@@ -1037,7 +1189,7 @@ class SmartDriveService : Service(), LocationListener {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Smart Drive Suite v. 2.0")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
+            .setSmallIcon(getStatusBarSmallIcon())
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -1107,6 +1259,7 @@ class SmartDriveService : Service(), LocationListener {
         isVoiceEngineStarted = false
         runCatching { CarFinderHelper.releaseBluetoothProxies(this) }
         runCatching { unregisterReceiver(canSpeedReceiver) }
+        runCatching { unregisterReceiver(canVoltageReceiver) }
         runCatching { unregisterReceiver(driveEventsReceiver) }
         runCatching { unregisterReceiver(externalVolumeReceiver) }
         runCatching { locationManager.removeUpdates(this) }
