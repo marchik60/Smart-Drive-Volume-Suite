@@ -183,7 +183,7 @@ object BackupManager {
 
             root.optJSONObject("audio")?.let { a ->
                 SettingsStore.isEnabled = a.optBoolean("isEnabled", SettingsStore.isEnabled)
-                runCatching { SettingsStore.audioControlMethod = AudioControlMethod.valueOf(a.optString("audioControlMethod")) }
+                SettingsStore.audioControlMethod = SettingsStore.parseAudioControlMethod(a.optString("audioControlMethod"))
                 SettingsStore.baseVolume = a.optInt("baseVolume", SettingsStore.baseVolume)
                 runCatching { SettingsStore.activePreset = PresetMode.valueOf(a.optString("activePreset")) }
                 SettingsStore.speedStep1 = a.optInt("speedStep1", SettingsStore.speedStep1)
