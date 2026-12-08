@@ -27,13 +27,13 @@ enum class ThemeScheduleMode { BY_TIME, BY_SUN, MANUAL }
 enum class ScreenOrientationMode { AUTO, LANDSCAPE, PORTRAIT }
 enum class AudioControlMethod {
     AUTO,
-    FYT_MCU,
-    STANDARD_STREAM,
-    STREAM_VOICE_CALL,
-    STREAM_SYSTEM,
-    STREAM_RING,
-    STREAM_ALARM,
-    STREAM_NOTIFICATION
+    FYT_TEYES_MCU,
+    TOPWAY_TW,
+    QF_ALLWINNER,
+    MTK_MICRONTEK,
+    ANDROID_STREAM_MUSIC,
+    ANDROID_ADJUST_STEP,
+    ROOT_SERVICE_AUDIO
 }
 
 data class NavAnchorPoint(
@@ -66,16 +66,23 @@ object SettingsStore {
     var appLanguage by mutableStateOf(AppLanguage.AUTO)
     var audioControlMethod by mutableStateOf(AudioControlMethod.AUTO)
 
+    val resolvedAudioMethod: AudioControlMethod
+        get() = if (audioControlMethod == AudioControlMethod.AUTO) {
+            if (HardwareInfo.isHeadUnit()) AudioControlMethod.FYT_TEYES_MCU else AudioControlMethod.ANDROID_STREAM_MUSIC
+        } else {
+            audioControlMethod
+        }
+
     val resolvedUseMcuAudio: Boolean
-        get() = when (audioControlMethod) {
-            AudioControlMethod.FYT_MCU -> true
-            AudioControlMethod.AUTO -> HardwareInfo.isHeadUnit()
-            AudioControlMethod.STANDARD_STREAM,
-            AudioControlMethod.STREAM_VOICE_CALL,
-            AudioControlMethod.STREAM_SYSTEM,
-            AudioControlMethod.STREAM_RING,
-            AudioControlMethod.STREAM_ALARM,
-            AudioControlMethod.STREAM_NOTIFICATION -> false
+        get() = when (resolvedAudioMethod) {
+            AudioControlMethod.FYT_TEYES_MCU,
+            AudioControlMethod.TOPWAY_TW,
+            AudioControlMethod.QF_ALLWINNER,
+            AudioControlMethod.MTK_MICRONTEK -> true
+            AudioControlMethod.AUTO,
+            AudioControlMethod.ANDROID_STREAM_MUSIC,
+            AudioControlMethod.ANDROID_ADJUST_STEP,
+            AudioControlMethod.ROOT_SERVICE_AUDIO -> false
         }
 
     var baseVolume by mutableIntStateOf(12)
@@ -203,6 +210,15 @@ object SettingsStore {
     var screenOrientationMode by mutableStateOf(ScreenOrientationMode.AUTO)
     var autoStartOnBoot by mutableStateOf(true)
 
+    fun parseAudioControlMethod(raw: String?): AudioControlMethod {
+        return when (raw?.trim()) {
+            "FYT_MCU" -> AudioControlMethod.FYT_TEYES_MCU
+            "STANDARD_STREAM" -> AudioControlMethod.ANDROID_STREAM_MUSIC
+            null, "" -> AudioControlMethod.AUTO
+            else -> runCatching { AudioControlMethod.valueOf(raw.trim()) }.getOrDefault(AudioControlMethod.AUTO)
+        }
+    }
+
     fun applyPreset(mode: PresetMode) {
         activePreset = mode
         when (mode) {
@@ -294,9 +310,7 @@ object SettingsStore {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         ProLicenseManager.loadLicenseState(context)
 
-        audioControlMethod = runCatching {
-            AudioControlMethod.valueOf(sp.getString("audioControlMethod", "AUTO")!!)
-        }.getOrDefault(AudioControlMethod.AUTO)
+        audioControlMethod = parseAudioControlMethod(sp.getString("audioControlMethod", "AUTO"))
 
         isEnabled = sp.getBoolean("isEnabled", true)
         appLanguage = runCatching { AppLanguage.valueOf(sp.getString("appLanguage", "AUTO")!!) }.getOrDefault(AppLanguage.AUTO)
