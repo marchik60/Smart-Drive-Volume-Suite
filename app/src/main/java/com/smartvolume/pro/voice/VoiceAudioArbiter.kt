@@ -12,7 +12,6 @@ import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.CarFinderHelper
-import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.network.HotspotController
 import com.smartvolume.pro.service.ProDriveFeaturesManager
@@ -88,15 +87,18 @@ class VoiceAudioArbiter(
     }
 
     fun setPaused(paused: Boolean) {
-        if (paused) {
+        onPauseVosk(paused)
+        if (!paused && !VoiceSessionBridge.isSpeaking && !VoiceSessionBridge.isBusy) {
             releaseVoiceDucking(restoreVolume = true)
         }
-        onPauseVosk(paused)
     }
 
-    /**
-     * Открывает окно ожидания ответа водителя после уточняющего вопроса ассистента.
-     */
+    fun onAssistantCycleFinished() {
+        if (!VoiceSessionBridge.isSpeaking && !VoiceSessionBridge.isBusy) {
+            releaseVoiceDucking(restoreVolume = true)
+        }
+    }
+
     fun openClarificationWindow(contextPrefix: String, delayAfterSpeechMs: Long) {
         if (!isActive || !SettingsStore.voiceAssistantEnabled) return
         pendingClarificationPrefix = normalizePhrase(contextPrefix)
@@ -161,7 +163,7 @@ class VoiceAudioArbiter(
 
         if (!isFinal) {
             if (wakeMatch.matched || now <= activeCommandWindowUntil) {
-                engageVoiceDucking()
+                engageVoiceDucking(timeoutMs = 6_000L)
                 if (wakeMatch.matched) {
                     activeCommandWindowUntil = now + 5_000L
                 }
@@ -178,7 +180,7 @@ class VoiceAudioArbiter(
         val extractedCommand: String? = when {
             wakeMatch.matched -> {
                 if (wakeMatch.remainingCommand.isBlank()) {
-                    engageVoiceDucking()
+                    engageVoiceDucking(timeoutMs = 6_000L)
                     activeCommandWindowUntil = now + 5_000L
                     SettingsStore.lastVoiceHeard = SettingsStore.wakeWord
                     SettingsStore.voiceEngineStatus = AppStrings.tr(
@@ -219,27 +221,27 @@ class VoiceAudioArbiter(
             return
         }
 
-        releaseVoiceDucking(restoreVolume = true)
-
         SettingsStore.lastVoiceHeard = "${SettingsStore.wakeWord} → $extractedCommand"
         SettingsStore.voiceEngineStatus = AppStrings.tr(
             "Микрофон активен — жду «${SettingsStore.wakeWord}»",
             "Mic active — waiting for \"${SettingsStore.wakeWord}\""
         )
 
-        // 1. Сначала проверяем локальные автокоманды (они устойчивы даже при среднем conf)
-        val handledLocally = executeCommand(extractedCommand)
+        // 1. Локальные автокоманды
+        val localResult = executeCommand(extractedCommand)
         lastExecutedFingerprint = extractedCommand
         lastExecutedAtMs = now
 
-        if (handledLocally) {
+        if (localResult.handled) {
             pendingClarificationPrefix = ""
             clarificationAttemptCount = 0
+            releaseVoiceDucking(restoreVolume = localResult.shouldRestoreVolume)
             return
         }
 
-        // 2. Проверка неполных запросов (например, сказали только «достопримечательности» или «погода в»)
+        // 2. Проверка неполных запросов (удерживаем приглушение музыки во время вопроса TTS)
         if (isIncompleteQuery(extractedCommand) && clarificationAttemptCount < 1) {
+            engageVoiceDucking(timeoutMs = 15_000L)
             val question = AppStrings.tr(
                 "Уточните, пожалуйста, о каком городе или объекте идёт речь?",
                 "Could you please clarify which city or place you mean?"
@@ -249,9 +251,10 @@ class VoiceAudioArbiter(
             return
         }
 
-        // 3. Проверка искажения слов при распознавании Vosk (низкий confidence)
+        // 3. Проверка искажения слов при распознавании Vosk
         val isLowConfidence = (minConfidence < 0.54f || avgConfidence < 0.64f)
         if (isLowConfidence && clarificationAttemptCount < 1) {
+            engageVoiceDucking(timeoutMs = 15_000L)
             val safePrefix = cleanPrefixFromWakeWord(confidentPrefix, wakeWord)
             val question = if (lowestConfidenceWord.length >= 3) {
                 AppStrings.tr(
@@ -269,10 +272,13 @@ class VoiceAudioArbiter(
             return
         }
 
-        // 4. Передаём в PRO онлайн-помощник (там также сработает семантическая проверка ИИ)
+        // 4. PRO онлайн-помощник: удерживаем приглушение до завершения ответа TTS
         if (SettingsStore.isOnlineAssistantActive) {
+            engageVoiceDucking(timeoutMs = 18_000L)
             AppLog.i("VOICE", "Передаю запрос в PRO онлайн-помощник: $extractedCommand")
             onOnlineQuery(extractedCommand)
+        } else {
+            releaseVoiceDucking(restoreVolume = true)
         }
     }
 
@@ -300,8 +306,12 @@ class VoiceAudioArbiter(
         return if (match.matched) match.remainingCommand else norm
     }
 
-    private fun executeCommand(cmd: String): Boolean {
-        // --- 1. Базовые команды (FREE) ---
+    private data class CommandExecResult(
+        val handled: Boolean,
+        val shouldRestoreVolume: Boolean = true
+    )
+
+    private fun executeCommand(cmd: String): CommandExecResult {
         when {
             containsAny(
                 cmd,
@@ -312,7 +322,7 @@ class VoiceAudioArbiter(
             ) -> {
                 MediaControlManager.play(appCtx)
                 AppLog.i("VOICE", "Выполнено: Воспроизвести музыку")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
 
             containsAny(
@@ -322,7 +332,7 @@ class VoiceAudioArbiter(
             ) || cmd == "сто" || cmd == "стол" || cmd == "стас" -> {
                 MediaControlManager.pause(appCtx)
                 AppLog.i("VOICE", "Выполнено: Пауза / Стоп")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
 
             containsAny(
@@ -332,7 +342,7 @@ class VoiceAudioArbiter(
             ) -> {
                 MediaControlManager.nextTrack(appCtx)
                 AppLog.i("VOICE", "Выполнено: Следующий трек")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
 
             containsAny(
@@ -342,7 +352,7 @@ class VoiceAudioArbiter(
             ) -> {
                 MediaControlManager.previousTrack(appCtx)
                 AppLog.i("VOICE", "Выполнено: Предыдущий трек")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
 
             containsAny(
@@ -354,7 +364,7 @@ class VoiceAudioArbiter(
                     VolumeController.toggleMute(appCtx)
                 }
                 AppLog.i("VOICE", "Выполнено: Без звука (Mute)")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = false)
             }
 
             containsAny(
@@ -365,7 +375,7 @@ class VoiceAudioArbiter(
                     VolumeController.toggleMute(appCtx)
                 }
                 AppLog.i("VOICE", "Выполнено: Включить звук (Unmute)")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = false)
             }
 
             containsAny(
@@ -373,9 +383,10 @@ class VoiceAudioArbiter(
                 "громче", "прибавь", "добавь звук", "увеличь громкость",
                 "погромче", "volume up", "louder"
             ) -> {
+                releaseVoiceDucking(restoreVolume = true)
                 VolumeController.stepVolume(appCtx, 2, showUi = true)
                 AppLog.i("VOICE", "Выполнено: Громче (+2)")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = false)
             }
 
             containsAny(
@@ -383,9 +394,10 @@ class VoiceAudioArbiter(
                 "тише", "убавь", "уменьши громкость", "потише",
                 "сделай тише", "volume down", "quieter"
             ) -> {
+                releaseVoiceDucking(restoreVolume = true)
                 VolumeController.stepVolume(appCtx, -2, showUi = true)
                 AppLog.i("VOICE", "Выполнено: Тише (-2)")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = false)
             }
 
             containsAny(
@@ -396,7 +408,7 @@ class VoiceAudioArbiter(
             ) -> {
                 CarFinderHelper.findMyCar(appCtx)
                 AppLog.i("VOICE", "Выполнено: Поиск автомобиля")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
 
             containsAny(
@@ -407,21 +419,21 @@ class VoiceAudioArbiter(
             ) -> {
                 HotspotController.triggerHotspotToggle(appCtx)
                 AppLog.i("VOICE", "Выполнено: Точка доступа Wi-Fi")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
         }
 
-        // --- 2. PRO-команды ---
+        // --- PRO-команды ---
         if (cmd.contains("лимит") || cmd.startsWith("трасса ")) {
             if (!SettingsStore.isProActive) {
                 AppLog.w("PRO", "Команда лимитатора доступна в PRO версии")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
             if (cmd.contains("выключ") || cmd.contains("отключ") || cmd.contains("сброс")) {
                 SettingsStore.speedLimiterEnabled = false
                 SettingsStore.save(appCtx)
                 AppLog.i("LIMITER", "Голосовой лимитатор выключен")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
             val parsedSpeed = Regex("\\d+").find(cmd)?.value?.toIntOrNull()
             if (parsedSpeed != null && parsedSpeed in 20..180) {
@@ -429,35 +441,35 @@ class VoiceAudioArbiter(
                 SettingsStore.speedLimitKmh = parsedSpeed
                 SettingsStore.save(appCtx)
                 AppLog.i("LIMITER", "Установлен лимит скорости: $parsedSpeed км/ч (+20)")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
         }
 
         if (cmd.startsWith("поехали ") || cmd.contains("ближайшая заправка") || cmd.contains("навигатор ")) {
             if (!SettingsStore.isProActive) {
                 AppLog.w("PRO", "Навигация по якорям доступна в PRO версии")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
             val target = cmd.removePrefix("поехали").removePrefix("навигатор").trim()
             if (ProDriveFeaturesManager.launchNavigationToAnchor(appCtx, target)) {
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
         }
 
         if (cmd.startsWith("заметка ") || cmd.startsWith("запомни точку ")) {
             if (!SettingsStore.isProActive) {
                 AppLog.w("PRO", "Гео-заметки водителя доступны в PRO версии")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
             val content = cmd.removePrefix("заметка").removePrefix("запомни точку").trim()
             ProDriveFeaturesManager.saveGeoNote(appCtx, content)
-            return true
+            return CommandExecResult(handled = true, shouldRestoreVolume = true)
         }
 
         if (cmd.contains("на радио") || cmd.contains("на музыку") || cmd.contains("карусель")) {
             if (!SettingsStore.isPlayerCarouselActive) {
                 AppLog.w("PRO", "Карусель плееров доступна в PRO версии")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
             val toRadio = when {
                 cmd.contains("на радио") -> true
@@ -465,42 +477,42 @@ class VoiceAudioArbiter(
                 else -> null
             }
             ProDriveFeaturesManager.switchPlayerCarousel(appCtx, toRadio)
-            return true
+            return CommandExecResult(handled = true, shouldRestoreVolume = true)
         }
 
         if (cmd.contains("включи запись") || cmd.contains("запиши разговор")) {
             if (!SettingsStore.isInspectorRecorderActive) {
                 AppLog.w("PRO", "Скрытый диктофон доступен в PRO версии")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
             ProDriveFeaturesManager.startInspectorRecording(appCtx)
-            return true
+            return CommandExecResult(handled = true, shouldRestoreVolume = true)
         }
         if (cmd.contains("останови запись") || cmd.contains("остановить запись") || cmd.contains("стоп запись")) {
             ProDriveFeaturesManager.stopInspectorRecording()
-            return true
+            return CommandExecResult(handled = true, shouldRestoreVolume = true)
         }
 
         if (cmd.contains("запиши инцидент") || cmd.contains("черный ящик")) {
             if (!SettingsStore.isBlackBoxActive) {
                 AppLog.w("PRO", "Чёрный ящик доступен в PRO версии")
-                return true
+                return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
             ProDriveFeaturesManager.exportBlackBoxIncident(
                 appCtx,
                 reason = "Голосовая команда водителя",
                 shareImmediately = false
             )
-            return true
+            return CommandExecResult(handled = true, shouldRestoreVolume = true)
         }
 
-        return false
+        return CommandExecResult(handled = false)
     }
 
-    private fun engageVoiceDucking() {
+    private fun engageVoiceDucking(timeoutMs: Long = 6_000L) {
         synchronized(duckLock) {
             mainHandler.removeCallbacks(autoRestoreRunnable)
-            mainHandler.postDelayed(autoRestoreRunnable, 5_000L)
+            mainHandler.postDelayed(autoRestoreRunnable, timeoutMs)
 
             if (isDucked) return
 
@@ -515,19 +527,19 @@ class VoiceAudioArbiter(
                     savedMusicStreamVol = -1
                 }
 
-                if (HardwareInfo.isHeadUnit()) {
+                if (SettingsStore.resolvedUseMcuAudio) {
                     val curDisplay = SettingsStore.currentDisplayVolume
                     if (curDisplay > 2) {
                         savedBaseVol = SettingsStore.baseVolume
                         savedDisplayVol = curDisplay
-                        setMcuVolumeSafe(2)
+                        VolumeController.setExactVolume(appCtx, 2, showUi = false)
                     } else {
                         savedDisplayVol = -1
                     }
                 }
 
                 isDucked = true
-                AppLog.i("VOICE", "Музыка приглушена на время приёма команды")
+                AppLog.i("VOICE", "Музыка приглушена на время приёма команды и ответа")
             } catch (t: Throwable) {
                 AppLog.w("VOICE", "Не удалось приглушить звук: ${t.message}")
             }
@@ -542,7 +554,7 @@ class VoiceAudioArbiter(
             try {
                 abandonDuckAudioFocus()
 
-                if (restoreVolume) {
+                if (restoreVolume && !SettingsStore.isMuted) {
                     if (savedMusicStreamVol >= 0) {
                         audioManager.setStreamVolume(
                             AudioManager.STREAM_MUSIC,
@@ -550,9 +562,9 @@ class VoiceAudioArbiter(
                             0
                         )
                     }
-                    if (HardwareInfo.isHeadUnit() && savedDisplayVol >= 0) {
+                    if (SettingsStore.resolvedUseMcuAudio && savedDisplayVol >= 0) {
                         SettingsStore.baseVolume = savedBaseVol
-                        setMcuVolumeSafe(savedDisplayVol)
+                        VolumeController.setExactVolume(appCtx, savedDisplayVol, showUi = false)
                     }
                 }
             } catch (t: Throwable) {
@@ -595,21 +607,6 @@ class VoiceAudioArbiter(
         } else {
             @Suppress("DEPRECATION")
             audioManager.abandonAudioFocus(null)
-        }
-    }
-
-    private fun setMcuVolumeSafe(targetVol: Int) {
-        runCatching {
-            val methods = VolumeController::class.java.methods
-            val exact3 = methods.firstOrNull { it.name == "setExactVolume" && it.parameterCount == 3 }
-            if (exact3 != null) {
-                exact3.invoke(VolumeController, appCtx, targetVol, false)
-                return
-            }
-            val exact2 = methods.firstOrNull { it.name == "setExactVolume" && it.parameterCount == 2 }
-            if (exact2 != null) {
-                exact2.invoke(VolumeController, appCtx, targetVol)
-            }
         }
     }
 
@@ -753,11 +750,17 @@ object VoiceSessionBridge {
     fun setSpeaking(speaking: Boolean) {
         speakingFlag = speaking
         arbiter?.setPaused(speaking || busyFlag)
+        if (!speaking && !busyFlag) {
+            arbiter?.onAssistantCycleFinished()
+        }
     }
 
     fun setBusy(busy: Boolean) {
         busyFlag = busy
         arbiter?.setPaused(busyFlag || speakingFlag)
+        if (!busyFlag && !speakingFlag) {
+            arbiter?.onAssistantCycleFinished()
+        }
     }
 
     fun openClarificationWindow(contextPrefix: String, speechDurationMs: Long) {
