@@ -129,6 +129,11 @@ object SettingsStore {
     val navAnchors = mutableStateListOf<NavAnchorPoint>()
     val geoNotes = mutableStateListOf<DriverGeoNote>()
 
+    // --- Вольтаж бортовой сети ---
+    var voltageMonitorEnabled by mutableStateOf(true)
+    var currentVoltageVolts by mutableFloatStateOf(0f)
+    var activeVoltageSource by mutableStateOf("")
+
     // --- Авто и Wi-Fi ---
     var autoParkingSaveEnabled by mutableStateOf(true)
     var autoHotspotOnBt by mutableStateOf(false)
@@ -321,6 +326,8 @@ object SettingsStore {
         onlineAssistantEnabled = sp.getBoolean("onlineAssistantEnabled", false)
         playerCarouselEnabled = sp.getBoolean("playerCarouselEnabled", false)
 
+        voltageMonitorEnabled = sp.getBoolean("voltageMonitorEnabled", true)
+
         autoParkingSaveEnabled = sp.getBoolean("autoParkingSaveEnabled", true)
         autoHotspotOnBt = sp.getBoolean("autoHotspotOnBt", false)
         autoHotspotOnSpeed20 = sp.getBoolean("autoHotspotOnSpeed20", false)
@@ -412,6 +419,8 @@ object SettingsStore {
         val snapOnline = onlineAssistantEnabled
         val snapCarousel = playerCarouselEnabled
 
+        val snapVoltageEn = voltageMonitorEnabled
+
         val snapAutoPark = autoParkingSaveEnabled
         val snapHsBt = autoHotspotOnBt
         val snapHs20 = autoHotspotOnSpeed20
@@ -494,6 +503,8 @@ object SettingsStore {
                     putString("wakeWord", snapWakeWord)
                     putBoolean("onlineAssistantEnabled", snapOnline)
                     putBoolean("playerCarouselEnabled", snapCarousel)
+
+                    putBoolean("voltageMonitorEnabled", snapVoltageEn)
 
                     putBoolean("autoParkingSaveEnabled", snapAutoPark)
                     putBoolean("autoHotspotOnBt", snapHsBt)
