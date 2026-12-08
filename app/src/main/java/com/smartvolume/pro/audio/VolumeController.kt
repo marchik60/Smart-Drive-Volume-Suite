@@ -14,6 +14,7 @@ import com.smartvolume.pro.data.AudioControlMethod
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -28,80 +29,72 @@ object VolumeController {
     @Volatile
     private var ignoreExternalUntilMs: Long = 0L
 
-    fun resolveAndroidStream(method: AudioControlMethod = SettingsStore.audioControlMethod): Int {
-        return when (method) {
-            AudioControlMethod.STREAM_VOICE_CALL -> AudioManager.STREAM_VOICE_CALL
-            AudioControlMethod.STREAM_SYSTEM -> AudioManager.STREAM_SYSTEM
-            AudioControlMethod.STREAM_RING -> AudioManager.STREAM_RING
-            AudioControlMethod.STREAM_ALARM -> AudioManager.STREAM_ALARM
-            AudioControlMethod.STREAM_NOTIFICATION -> AudioManager.STREAM_NOTIFICATION
-            AudioControlMethod.AUTO,
-            AudioControlMethod.FYT_MCU,
-            AudioControlMethod.STANDARD_STREAM -> AudioManager.STREAM_MUSIC
-        }
-    }
-
     fun getAudioMethodShortLabel(method: AudioControlMethod = SettingsStore.audioControlMethod): String {
         return when (method) {
             AudioControlMethod.AUTO -> AppStrings.tr(
-                "Авто (${if (HardwareInfo.isHeadUnit()) "FYT MCU" else "Музыка"})",
-                "Auto (${if (HardwareInfo.isHeadUnit()) "FYT MCU" else "Music"})"
+                "Авто (${if (HardwareInfo.isHeadUnit()) "Teyes/FYT" else "Android"})",
+                "Auto (${if (HardwareInfo.isHeadUnit()) "Teyes/FYT" else "Android"})"
             )
-            AudioControlMethod.FYT_MCU -> "FYT MCU"
-            AudioControlMethod.STANDARD_STREAM -> AppStrings.tr("Мультимедиа", "Media")
-            AudioControlMethod.STREAM_VOICE_CALL -> AppStrings.tr("Вызов", "Voice Call")
-            AudioControlMethod.STREAM_SYSTEM -> AppStrings.tr("Система", "System")
-            AudioControlMethod.STREAM_RING -> AppStrings.tr("Звонок", "Ring")
-            AudioControlMethod.STREAM_ALARM -> AppStrings.tr("Будильник", "Alarm")
-            AudioControlMethod.STREAM_NOTIFICATION -> AppStrings.tr("Уведомления", "Notifications")
+            AudioControlMethod.FYT_TEYES_MCU -> "Teyes / FYT / SYU"
+            AudioControlMethod.TOPWAY_TW -> "Topway / TS10 / TS18"
+            AudioControlMethod.QF_ALLWINNER -> "Allwinner / QF / T3"
+            AudioControlMethod.MTK_MICRONTEK -> "MTK / Microntek"
+            AudioControlMethod.ANDROID_STREAM_MUSIC -> "Android Stream"
+            AudioControlMethod.ANDROID_ADJUST_STEP -> AppStrings.tr("Кнопки +/−", "Step Adjust +/−")
+            AudioControlMethod.ROOT_SERVICE_AUDIO -> "Root AudioService"
         }
     }
 
     fun getAudioMethodFullLabel(method: AudioControlMethod): String {
         return when (method) {
             AudioControlMethod.AUTO -> AppStrings.tr(
-                "Авто (${if (HardwareInfo.isHeadUnit()) "FYT MCU 0..36" else "Музыка"})",
-                "Auto (${if (HardwareInfo.isHeadUnit()) "FYT MCU 0..36" else "Music"})"
+                "Авто (${if (HardwareInfo.isHeadUnit()) "Teyes/FYT 0..36" else "Android Stream"})",
+                "Auto (${if (HardwareInfo.isHeadUnit()) "Teyes/FYT 0..36" else "Android Stream"})"
             )
-            AudioControlMethod.FYT_MCU -> AppStrings.tr(
-                "FYT MCU / CAN (0..36)",
-                "FYT MCU / CAN (0..36)"
+            AudioControlMethod.FYT_TEYES_MCU -> AppStrings.tr(
+                "Teyes / FYT / SYU MCU (0..36)",
+                "Teyes / FYT / SYU MCU (0..36)"
             )
-            AudioControlMethod.STANDARD_STREAM -> AppStrings.tr(
-                "Мультимедиа (STREAM_MUSIC)",
-                "Media (STREAM_MUSIC)"
+            AudioControlMethod.TOPWAY_TW -> AppStrings.tr(
+                "Topway / TS9 / TS10 / TS18 (0..30)",
+                "Topway / TS9 / TS10 / TS18 (0..30)"
             )
-            AudioControlMethod.STREAM_VOICE_CALL -> AppStrings.tr(
-                "Голосовой вызов (STREAM_VOICE_CALL)",
-                "Voice Call (STREAM_VOICE_CALL)"
+            AudioControlMethod.QF_ALLWINNER -> AppStrings.tr(
+                "Allwinner / QF / T3 / T5 (0..40)",
+                "Allwinner / QF / T3 / T5 (0..40)"
             )
-            AudioControlMethod.STREAM_SYSTEM -> AppStrings.tr(
-                "Системные звуки (STREAM_SYSTEM)",
-                "System Sounds (STREAM_SYSTEM)"
+            AudioControlMethod.MTK_MICRONTEK -> AppStrings.tr(
+                "MTK / Microntek / HCT (0..30)",
+                "MTK / Microntek / HCT (0..30)"
             )
-            AudioControlMethod.STREAM_RING -> AppStrings.tr(
-                "Звонок (STREAM_RING)",
-                "Ringtone (STREAM_RING)"
+            AudioControlMethod.ANDROID_STREAM_MUSIC -> AppStrings.tr(
+                "Android STREAM_MUSIC (прямой)",
+                "Android STREAM_MUSIC (direct)"
             )
-            AudioControlMethod.STREAM_ALARM -> AppStrings.tr(
-                "Будильник (STREAM_ALARM)",
-                "Alarm (STREAM_ALARM)"
+            AudioControlMethod.ANDROID_ADJUST_STEP -> AppStrings.tr(
+                "Android Кнопки +/− (adjustStreamVolume)",
+                "Android Step +/− (adjustStreamVolume)"
             )
-            AudioControlMethod.STREAM_NOTIFICATION -> AppStrings.tr(
-                "Уведомления (STREAM_NOTIFICATION)",
-                "Notifications (STREAM_NOTIFICATION)"
+            AudioControlMethod.ROOT_SERVICE_AUDIO -> AppStrings.tr(
+                "Root / Системный сервис (service call audio)",
+                "Root / System AudioService (su)"
             )
         }
     }
 
     fun getMaxVolumeSteps(context: Context): Int {
-        return if (SettingsStore.resolvedUseMcuAudio) {
-            36
-        } else {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val stream = resolveAndroidStream()
-            val minFallback = if (stream == AudioManager.STREAM_MUSIC) 15 else 1
-            am.getStreamMaxVolume(stream).coerceAtLeast(minFallback)
+        return when (SettingsStore.resolvedAudioMethod) {
+            AudioControlMethod.FYT_TEYES_MCU -> 36
+            AudioControlMethod.TOPWAY_TW -> 30
+            AudioControlMethod.QF_ALLWINNER -> 40
+            AudioControlMethod.MTK_MICRONTEK -> 30
+            AudioControlMethod.AUTO,
+            AudioControlMethod.ANDROID_STREAM_MUSIC,
+            AudioControlMethod.ANDROID_ADJUST_STEP,
+            AudioControlMethod.ROOT_SERVICE_AUDIO -> {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(15)
+            }
         }
     }
 
@@ -223,43 +216,77 @@ object VolumeController {
         SettingsStore.save(context)
     }
 
+    private fun readKeysInRange(context: Context, keys: List<String>, maxVal: Int): Int? {
+        for (key in keys) {
+            val sysVal = runCatching { Settings.System.getInt(context.contentResolver, key, -1) }.getOrDefault(-1)
+            if (sysVal in 0..maxVal) return sysVal
+
+            val globVal = runCatching { Settings.Global.getInt(context.contentResolver, key, -1) }.getOrDefault(-1)
+            if (globVal in 0..maxVal) return globVal
+        }
+        return null
+    }
+
+    private fun mapStreamToVirtualMax(am: AudioManager, virtualMax: Int): Int {
+        val streamMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val streamCur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, streamMax)
+        if (lastAppliedVolume in 0..virtualMax) {
+            val expectedStream = ((lastAppliedVolume.toFloat() / virtualMax.toFloat()) * streamMax.toFloat())
+                .roundToInt()
+                .coerceIn(0, streamMax)
+            if (expectedStream == streamCur) {
+                return lastAppliedVolume
+            }
+        }
+        return ((streamCur.toFloat() / streamMax.toFloat()) * virtualMax.toFloat())
+            .roundToInt()
+            .coerceIn(0, virtualMax)
+    }
+
     fun readCurrentSystemVolume(context: Context): Int {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (SettingsStore.resolvedUseMcuAudio) {
-            val sysKeys = listOf("av_volume", "fyt_volume", "syu_volume", "fyt_volume_music")
-            for (key in sysKeys) {
-                val v = try {
-                    Settings.System.getInt(context.contentResolver, key, -1)
-                } catch (_: Exception) {
-                    -1
+        return when (SettingsStore.resolvedAudioMethod) {
+            AudioControlMethod.FYT_TEYES_MCU -> {
+                readKeysInRange(context, listOf("av_volume", "fyt_volume", "syu_volume", "fyt_volume_music", "tw_volume"), 36)?.let { return it }
+                for (k in listOf("av_volume", "fyt_volume", "syu_volume")) {
+                    val paramRaw = runCatching { am.getParameters(k) }.getOrNull().orEmpty()
+                    val parsed = paramRaw.substringAfter("=", "").trim().toIntOrNull()
+                    if (parsed != null && parsed in 0..36) return parsed
                 }
-                if (v in 0..36) return v
+                mapStreamToVirtualMax(am, 36)
             }
-
-            val twVol = try {
-                Settings.Global.getInt(context.contentResolver, "tw_volume", -1)
-            } catch (_: Exception) {
-                -1
-            }
-            if (twVol in 0..36) return twVol
-
-            val paramRaw = am.getParameters("av_volume") ?: am.getParameters("fyt_volume") ?: ""
-            val parsed = paramRaw.substringAfter("=", "").trim().toIntOrNull()
-            if (parsed != null && parsed in 0..36) return parsed
-
-            val streamMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            val streamCur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, streamMax)
-            if (lastAppliedVolume in 0..36) {
-                val expectedStream = ((lastAppliedVolume.toFloat() / 36f) * streamMax.toFloat()).roundToInt().coerceIn(0, streamMax)
-                if (expectedStream == streamCur) {
-                    return lastAppliedVolume
+            AudioControlMethod.TOPWAY_TW -> {
+                readKeysInRange(context, listOf("tw_volume", "ts_volume", "car_volume", "av_volume"), 30)?.let { return it }
+                for (k in listOf("tw_volume", "ts_volume", "car_volume")) {
+                    val paramRaw = runCatching { am.getParameters(k) }.getOrNull().orEmpty()
+                    val parsed = paramRaw.substringAfter("=", "").trim().toIntOrNull()
+                    if (parsed != null && parsed in 0..30) return parsed
                 }
+                mapStreamToVirtualMax(am, 30)
             }
-            return ((streamCur.toFloat() / streamMax.toFloat()) * 36f).roundToInt().coerceIn(0, 36)
+            AudioControlMethod.QF_ALLWINNER -> {
+                readKeysInRange(context, listOf("qf_volume", "car_volume", "aw_volume", "av_volume"), 40)?.let { return it }
+                for (k in listOf("qf_volume", "car_volume")) {
+                    val paramRaw = runCatching { am.getParameters(k) }.getOrNull().orEmpty()
+                    val parsed = paramRaw.substringAfter("=", "").trim().toIntOrNull()
+                    if (parsed != null && parsed in 0..40) return parsed
+                }
+                mapStreamToVirtualMax(am, 40)
+            }
+            AudioControlMethod.MTK_MICRONTEK -> {
+                readKeysInRange(context, listOf("microntek_volume", "hct_volume", "mtk_volume", "car_volume"), 30)?.let { return it }
+                val paramRaw = runCatching { am.getParameters("av_volume=") }.getOrNull().orEmpty()
+                val parsed = paramRaw.substringAfter("=", "").trim().toIntOrNull()
+                if (parsed != null && parsed in 0..30) return parsed
+                mapStreamToVirtualMax(am, 30)
+            }
+            AudioControlMethod.AUTO,
+            AudioControlMethod.ANDROID_STREAM_MUSIC,
+            AudioControlMethod.ANDROID_ADJUST_STEP,
+            AudioControlMethod.ROOT_SERVICE_AUDIO -> {
+                am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            }
         }
-
-        val stream = resolveAndroidStream()
-        return am.getStreamVolume(stream)
     }
 
     private fun writeSystemVolume(context: Context, volume: Int, showUi: Boolean) {
@@ -271,38 +298,134 @@ object VolumeController {
 
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val flags = if (showUi) AudioManager.FLAG_SHOW_UI else 0
+        val streamMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
 
-        if (SettingsStore.resolvedUseMcuAudio) {
-            try {
-                am.setParameters("av_volume=$clamped")
-                am.setParameters("fyt_volume=$clamped")
-            } catch (_: Exception) { }
+        when (SettingsStore.resolvedAudioMethod) {
+            AudioControlMethod.FYT_TEYES_MCU -> {
+                runCatching {
+                    am.setParameters("av_volume=$clamped")
+                    am.setParameters("fyt_volume=$clamped")
+                    am.setParameters("syu_volume=$clamped")
+                }
+                runCatching {
+                    Settings.System.putInt(context.contentResolver, "av_volume", clamped)
+                    Settings.System.putInt(context.contentResolver, "fyt_volume", clamped)
+                }
+                runCatching {
+                    context.sendBroadcast(
+                        Intent("com.fyt.systemui.action.SET_VOLUME").apply {
+                            putExtra("volume", clamped)
+                            putExtra("type", 3)
+                        }
+                    )
+                    context.sendBroadcast(
+                        Intent("com.syu.ms.action.SET_VOLUME").apply {
+                            putExtra("volume", clamped)
+                            putExtra("val", clamped)
+                        }
+                    )
+                    context.sendBroadcast(
+                        Intent("com.dudu.action.SET_VOLUME").apply {
+                            putExtra("volume", clamped)
+                        }
+                    )
+                }
+                val mappedStream = ((clamped.toFloat() / 36f) * streamMax.toFloat()).roundToInt().coerceIn(0, streamMax)
+                runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, mappedStream, flags) }
+            }
 
-            try {
-                context.sendBroadcast(
-                    Intent("com.fyt.systemui.action.SET_VOLUME").apply {
-                        putExtra("volume", clamped)
-                        putExtra("type", 3)
-                    }
-                )
-                context.sendBroadcast(
-                    Intent("com.syu.ms.action.SET_VOLUME").apply {
-                        putExtra("volume", clamped)
-                        putExtra("val", clamped)
-                    }
-                )
-            } catch (_: Exception) { }
+            AudioControlMethod.TOPWAY_TW -> {
+                runCatching {
+                    am.setParameters("tw_volume=$clamped")
+                    am.setParameters("ts_volume=$clamped")
+                }
+                runCatching {
+                    Settings.System.putInt(context.contentResolver, "tw_volume", clamped)
+                    Settings.Global.putInt(context.contentResolver, "tw_volume", clamped)
+                }
+                runCatching {
+                    context.sendBroadcast(
+                        Intent("com.tw.carinfoservice.action.SET_VOLUME").apply {
+                            putExtra("volume", clamped)
+                            putExtra("val", clamped)
+                        }
+                    )
+                    context.sendBroadcast(
+                        Intent("com.ts.main.SET_VOLUME").apply {
+                            putExtra("volume", clamped)
+                        }
+                    )
+                }
+                val mappedStream = ((clamped.toFloat() / 30f) * streamMax.toFloat()).roundToInt().coerceIn(0, streamMax)
+                runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, mappedStream, flags) }
+            }
 
-            val streamMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            val mappedStream = ((clamped.toFloat() / 36f) * streamMax.toFloat()).roundToInt().coerceIn(0, streamMax)
-            try {
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, mappedStream, flags)
-            } catch (_: Exception) { }
-        } else {
-            val stream = resolveAndroidStream()
-            try {
-                am.setStreamVolume(stream, clamped, flags)
-            } catch (_: Exception) { }
+            AudioControlMethod.QF_ALLWINNER -> {
+                runCatching {
+                    am.setParameters("qf_volume=$clamped")
+                    am.setParameters("car_volume=$clamped")
+                }
+                runCatching {
+                    Settings.System.putInt(context.contentResolver, "qf_volume", clamped)
+                    Settings.System.putInt(context.contentResolver, "car_volume", clamped)
+                }
+                runCatching {
+                    context.sendBroadcast(
+                        Intent("com.qf.action.SET_VOLUME").apply {
+                            putExtra("volume", clamped)
+                            putExtra("value", clamped)
+                        }
+                    )
+                }
+                val mappedStream = ((clamped.toFloat() / 40f) * streamMax.toFloat()).roundToInt().coerceIn(0, streamMax)
+                runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, mappedStream, flags) }
+            }
+
+            AudioControlMethod.MTK_MICRONTEK -> {
+                runCatching {
+                    am.setParameters("av_volume=$clamped")
+                }
+                runCatching {
+                    Settings.System.putInt(context.contentResolver, "microntek_volume", clamped)
+                    Settings.System.putInt(context.contentResolver, "hct_volume", clamped)
+                }
+                runCatching {
+                    context.sendBroadcast(
+                        Intent("com.microntek.SET_VOLUME").apply {
+                            putExtra("volume", clamped)
+                            putExtra("val", clamped)
+                        }
+                    )
+                }
+                val mappedStream = ((clamped.toFloat() / 30f) * streamMax.toFloat()).roundToInt().coerceIn(0, streamMax)
+                runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, mappedStream, flags) }
+            }
+
+            AudioControlMethod.AUTO,
+            AudioControlMethod.ANDROID_STREAM_MUSIC -> {
+                runCatching {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, clamped, flags)
+                }
+            }
+
+            AudioControlMethod.ANDROID_ADJUST_STEP -> {
+                val curStream = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val diff = clamped - curStream
+                val steps = abs(diff).coerceAtMost(10)
+                val dir = if (diff > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                repeat(steps) {
+                    runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, flags) }
+                }
+            }
+
+            AudioControlMethod.ROOT_SERVICE_AUDIO -> {
+                runCatching {
+                    Runtime.getRuntime().exec(arrayOf("su", "-c", "service call audio 10 i32 3 i32 $clamped i32 $flags"))
+                }
+                runCatching {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, clamped, flags)
+                }
+            }
         }
     }
 
