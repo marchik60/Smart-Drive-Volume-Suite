@@ -415,15 +415,7 @@ fun MainScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        val isMcuActive = SettingsStore.resolvedUseMcuAudio
-                        val modePrefix = when (SettingsStore.audioControlMethod) {
-                            AudioControlMethod.AUTO -> AppStrings.tr(
-                                "Авто (${if (isMcuActive) "FYT MCU" else "Аудиопоток"})",
-                                "Auto (${if (isMcuActive) "FYT MCU" else "Audio Stream"})"
-                            )
-                            AudioControlMethod.FYT_MCU -> "FYT MCU"
-                            AudioControlMethod.STANDARD_STREAM -> AppStrings.tr("Аудиопоток", "Audio Stream")
-                        }
+                        val modePrefix = VolumeController.getAudioMethodShortLabel(SettingsStore.audioControlMethod)
                         val audioModeLabel = "$modePrefix • 0..${SettingsStore.maxVolumeSteps}"
 
                         Box {
@@ -458,20 +450,8 @@ fun MainScreen(
                                 expanded = audioMenuExpanded,
                                 onDismissRequest = { audioMenuExpanded = false }
                             ) {
-                                listOf(
-                                    AudioControlMethod.AUTO to AppStrings.tr(
-                                        "Авто (${if (HardwareInfo.isHeadUnit()) "FYT MCU" else "Аудиопоток"})",
-                                        "Auto (${if (HardwareInfo.isHeadUnit()) "FYT MCU" else "Audio Stream"})"
-                                    ),
-                                    AudioControlMethod.FYT_MCU to AppStrings.tr(
-                                        "FYT MCU / CAN (0..36)",
-                                        "FYT MCU / CAN (0..36)"
-                                    ),
-                                    AudioControlMethod.STANDARD_STREAM to AppStrings.tr(
-                                        "Стандартный аудиопоток (0..15)",
-                                        "Standard Audio Stream (0..15)"
-                                    )
-                                ).forEach { (method, title) ->
+                                AudioControlMethod.entries.forEach { method ->
+                                    val title = VolumeController.getAudioMethodFullLabel(method)
                                     val isSelected = SettingsStore.audioControlMethod == method
                                     DropdownMenuItem(
                                         text = {
@@ -1922,6 +1902,7 @@ private fun DrawScope.drawPerspectiveWheel(
         center = center
     )
 }
+
 @Composable
 private fun SettingsModalDialog(
     context: Context,
@@ -2138,11 +2119,8 @@ private fun SettingsModalDialog(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                listOf(
-                                    AudioControlMethod.AUTO to AppStrings.tr("Авто", "Auto"),
-                                    AudioControlMethod.FYT_MCU to "FYT MCU (0..36)",
-                                    AudioControlMethod.STANDARD_STREAM to AppStrings.tr("Аудиопоток (0..15)", "Stream (0..15)")
-                                ).forEach { (method, label) ->
+                                AudioControlMethod.entries.forEach { method ->
+                                    val label = VolumeController.getAudioMethodFullLabel(method)
                                     FilterChip(
                                         selected = SettingsStore.audioControlMethod == method,
                                         onClick = {
@@ -2259,24 +2237,6 @@ private fun SettingsModalDialog(
                                     SettingsStore.safeStartVolume = it.roundToInt()
                                     SettingsStore.save(context)
                                     dialogUiRevision++
-                                }
-                            }
-
-                            ProSwitchRow(
-                                title = AppStrings.tr("Умный светофор", "Traffic Light Mute"),
-                                subtitle = AppStrings.tr(
-                                    "Приглушать звук на −2 при остановке в пути дольше 5 сек",
-                                    "Lower volume by −2 when stopped in traffic for >5 sec"
-                                ),
-                                checked = isPro && SettingsStore.trafficLightMuteEnabled,
-                                isPro = isPro,
-                                textPrimary = textPrimary,
-                                textSecondary = textSecondary,
-                                accentAmber = accentAmber
-                            ) { desired ->
-                                requireProOrWarn {
-                                    SettingsStore.trafficLightMuteEnabled = desired
-                                    SettingsStore.save(context)
                                 }
                             }
 
@@ -3668,7 +3628,7 @@ private fun SettingsModalDialog(
                                         text = AppStrings.tr(
                                             "• 200 ₽ (разово) — 1 устройство: Телефон ИЛИ Автомагнитола\n" +
                                                 "• 300 ₽ (разово) — 2 устройства (Duo): Телефон + Автомагнитола\n\n" +
-                                                "Открывает все PRO-модули: свой график громкости, Умный светофор, Безопасный старт, Адаптивный бас, приглушение под антирадары, Лимитатор (+20 км/ч), Якоря навигации, Гео-заметки, Карусель радио/музыки, Valet Guard, Чёрный ящик, скрытый диктофон, Антисон, контроль гололёда, авто-Wi-Fi и Watchdog магнитолы.",
+                                                "Открывает все PRO-модули: свой график громкости, Безопасный старт, Адаптивный бас, приглушение под антирадары, Лимитатор (+20 км/ч), Якоря навигации, Гео-заметки, Карусель радио/музыки, Valet Guard, Чёрный ящик, скрытый диктофон, Антисон, контроль гололёда, авто-Wi-Fi и Watchdog магнитолы.",
                                             "• 200 ₽ (one-time) — 1 device: Phone OR Car Head Unit\n" +
                                                 "• 300 ₽ (one-time) — 2 devices (Duo): Phone + Car Head Unit"
                                         ),
