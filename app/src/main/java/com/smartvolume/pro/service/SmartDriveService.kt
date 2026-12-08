@@ -117,6 +117,10 @@ class SmartDriveService : Service(), LocationListener {
     private var lastScreenWidth = 0
     private var lastScreenHeight = 0
 
+    private fun resolveAndroidStream(): Int {
+        return AudioManager.STREAM_MUSIC
+    }
+
     private val gnssCallback = object : GnssStatus.Callback() {
         override fun onSatelliteStatusChanged(status: GnssStatus) {
             var usedCount = 0
@@ -131,7 +135,7 @@ class SmartDriveService : Service(), LocationListener {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == "android.media.VOLUME_CHANGED_ACTION") {
                 val stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
-                val targetStream = VolumeController.resolveAndroidStream()
+                val targetStream = resolveAndroidStream()
                 if (stream == targetStream || stream == AudioManager.STREAM_MUSIC || stream == -1) {
                     runCatching { VolumeController.onExternalVolumeChanged(this@SmartDriveService) }
                 }
@@ -398,7 +402,6 @@ class SmartDriveService : Service(), LocationListener {
                     return
                 }
 
-                // На смартфоне не держим WakeLock, если авто не подключено по BT и нет движения более 10 минут
                 val idleMs = System.currentTimeMillis() - lastActiveMovementTime
                 val shouldHoldWakeLock = HardwareInfo.isHeadUnit() || SettingsStore.isCarConnected || idleMs < 600_000L
                 if (shouldHoldWakeLock) {
@@ -605,7 +608,6 @@ class SmartDriveService : Service(), LocationListener {
             lastActiveMovementTime = now
         }
 
-        // PRO-модули телеметрии, акустики и безопасности
         ProDriveFeaturesManager.updateDynamicBass(calibratedSpeed)
         ProDriveFeaturesManager.checkSpeedLimiter(calibratedSpeed)
         ProDriveFeaturesManager.updateAntiSleepMonitor(calibratedSpeed, resolvedNight)
@@ -674,7 +676,6 @@ class SmartDriveService : Service(), LocationListener {
 
         syncVoiceEngineState(forceRestart = false)
 
-        // При активном Valet Guard жёстко удерживаем потолок громкости = 5 без борьбы с автогромкостью
         if (SettingsStore.isValetModeActive) {
             SettingsStore.currentVolumeBoost = 0
             val curVol = VolumeController.getDisplayVolume(this)
@@ -1070,7 +1071,7 @@ class SmartDriveService : Service(), LocationListener {
         try {
             audioManager.adjustSuggestedStreamVolume(
                 AudioManager.ADJUST_SAME,
-                VolumeController.resolveAndroidStream(),
+                resolveAndroidStream(),
                 AudioManager.FLAG_SHOW_UI
             )
             sendBroadcast(Intent("com.syu.ms.action.SHOW_VOLUME"))
