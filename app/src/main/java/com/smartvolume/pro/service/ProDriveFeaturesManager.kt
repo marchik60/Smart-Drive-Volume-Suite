@@ -17,6 +17,7 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.MediaScannerConnection
 import android.media.ToneGenerator
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
@@ -116,6 +117,7 @@ object ProDriveFeaturesManager {
     private var aacTrackIndex: Int = -1
     private var aacMuxerStarted: Boolean = false
     private var aacSamplesWritten: Long = 0L
+    private var gainScratchBuffer = ShortArray(4096)
 
     @Volatile
     private var isPcmStreamRecording: Boolean = false
@@ -148,9 +150,6 @@ object ProDriveFeaturesManager {
         }
     }
 
-    // =========================================================================
-    // СБРОС PRO-ЭФФЕКТОВ ПРИ ПЕРЕКЛЮЧЕНИИ НА FREE
-    // =========================================================================
     fun onDowngradedToFree() {
         releaseAudioEffects()
         stopInspectorRecording()
@@ -168,7 +167,7 @@ object ProDriveFeaturesManager {
     }
 
     // =========================================================================
-    // СИНТЕЗАТОР РЕЧИ (TTS) С АВТОПОДБОРОМ ДВИЖКА И ЯЗЫКА
+    // СИНТЕЗАТОР РЕЧИ (TTS)
     // =========================================================================
     private fun ensureTtsInitialized(context: Context) {
         if (ttsEngine != null && ttsReady) return
@@ -269,7 +268,6 @@ object ProDriveFeaturesManager {
     }
 
     fun speakText(context: Context, text: String) {
-        // Во время скрытой записи не озвучиваем ничего в эфир, чтобы не демаскировать запись
         if (SettingsStore.isInspectorRecordingNow) return
 
         val clean = sanitizeForSpeech(text)
@@ -288,11 +286,11 @@ object ProDriveFeaturesManager {
                 }
                 val engine = ttsEngine
                 if (engine == null || !ttsReady) {
+                    VoiceSessionBridge.setSpeaking(false)
                     AppLog.w("TTS", "Озвучка невозможна: в системе отключён синтезатор речи (TTS)")
                     return@execute
                 }
 
-                // Кратковременно ставим микрофон на паузу на время фразы + аварийный таймер сброса
                 val maxSpeechGuardMs = (clean.length * 75L + 1200L).coerceIn(1500L, 18_000L)
                 VoiceSessionBridge.setSpeaking(true)
                 mainHandler.removeCallbacks(releaseSpeakingFallback)
@@ -347,13 +345,9 @@ object ProDriveFeaturesManager {
             .trim()
     }
 
-    // Алиасы для совместимости с вызовами из OfflineVoiceEngine / VoiceAudioArbiter
     fun processOnlineVoiceQuery(context: Context, rawQuery: String) = handleOnlineVoiceQuery(context, rawQuery)
     fun answerOnlineQuery(context: Context, rawQuery: String) = handleOnlineVoiceQuery(context, rawQuery)
 
-    // =========================================================================
-    // УНИВЕРСАЛЬНЫЙ ОБРАБОТЧИК ЛЮБЫХ ВОПРОСОВ
-    // =========================================================================
     fun handleOnlineVoiceQuery(context: Context, rawQuery: String) {
         if (SettingsStore.isInspectorRecordingNow) return
         val query = rawQuery.trim()
@@ -361,6 +355,7 @@ object ProDriveFeaturesManager {
         val appCtx = context.applicationContext
         appContext = appCtx
 
+        VoiceSessionBridge.setBusy(true)
         ioExecutor.execute {
             try {
                 val answer = resolveSmartAnswer(appCtx, query)
@@ -385,6 +380,8 @@ object ProDriveFeaturesManager {
                     "Could not get an answer. Please check your internet connection."
                 }
                 speakText(appCtx, errMsg)
+            } finally {
+                VoiceSessionBridge.setBusy(false)
             }
         }
     }
@@ -1448,11 +1445,27 @@ object ProDriveFeaturesManager {
     }
 
     // =========================================================================
-    // СКРЫТЫЙ ДИКТОФОН «РАЗГОВОР С ИНСПЕКТОРОМ» (БЕЗ КОНФЛИКТА С VOSK)
+    // СКРЫТЫЙ ДИКТОФОН «РАЗГОВОР С ИНСПЕКТОРОМ» (ОТКРЫТАЯ ПАПКА MUSIC)
     // =========================================================================
     fun getInspectorRecordsDir(context: Context): File {
-        val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir
-        return File(baseDir, "InspectorRecords").apply { mkdirs() }
+        val publicMusic = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+        val publicDir = File(publicMusic, "SmartDriveSuite/Records")
+        if (publicDir.exists() || publicDir.mkdirs()) {
+            return publicDir
+        }
+        val fallbackBase = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir
+        return File(fallbackBase, "InspectorRecords").apply { mkdirs() }
+    }
+
+    private fun getAllInspectorSearchDirs(context: Context): List<File> {
+        val dirs = linkedSetOf<File>()
+        val publicMusic = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+        dirs.add(File(publicMusic, "SmartDriveSuite/Records"))
+        context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let {
+            dirs.add(File(it, "InspectorRecords"))
+        }
+        dirs.add(File(context.filesDir, "InspectorRecords"))
+        return dirs.filter { it.exists() && it.isDirectory }
     }
 
     fun isStopRecordingCommand(recognizedText: String, wakeWord: String): Boolean {
@@ -1513,7 +1526,7 @@ object ProDriveFeaturesManager {
                 currentRecordingFile = outFile
                 isPcmStreamRecording = true
                 SettingsStore.isInspectorRecordingNow = true
-                AppLog.i("REC", "Скрытая запись начата (режим повышенной чувствительности + голосовой стоп): ${outFile.name}")
+                AppLog.i("REC", "Скрытая запись начата: ${outFile.absolutePath}")
                 return
             }
 
@@ -1584,6 +1597,14 @@ object ProDriveFeaturesManager {
             if (!isPcmStreamRecording) return
             val codec = aacCodec ?: return
             try {
+                if (gainScratchBuffer.size < count) {
+                    gainScratchBuffer = ShortArray(count)
+                }
+                for (i in 0 until count) {
+                    val boosted = (samples[i].toInt() * 24) / 10
+                    gainScratchBuffer[i] = boosted.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                }
+
                 val inputIndex = codec.dequeueInputBuffer(10_000L)
                 if (inputIndex >= 0) {
                     val inputBuf = codec.getInputBuffer(inputIndex)
@@ -1592,7 +1613,7 @@ object ProDriveFeaturesManager {
                         val orderBuf = inputBuf.order(ByteOrder.LITTLE_ENDIAN)
                         val maxSamples = minOf(count, orderBuf.remaining() / 2)
                         for (i in 0 until maxSamples) {
-                            orderBuf.putShort(samples[i])
+                            orderBuf.putShort(gainScratchBuffer[i])
                         }
                         val ptsUs = (aacSamplesWritten * 1_000_000L) / 16_000L
                         aacSamplesWritten += maxSamples
@@ -1688,25 +1709,44 @@ object ProDriveFeaturesManager {
                 mediaRecorder = null
             }
 
+            val savedFile = currentRecordingFile
+            if (savedFile != null && savedFile.exists()) {
+                SettingsStore.lastInspectorRecordPath = savedFile.absolutePath
+                appContext?.let { ctx ->
+                    runCatching {
+                        MediaScannerConnection.scanFile(ctx, arrayOf(savedFile.absolutePath), arrayOf("audio/mp4"), null)
+                    }
+                }
+            }
+
             SettingsStore.isInspectorRecordingNow = false
             SettingsStore.inspectorRecordsVersion++
-            AppLog.i("REC", "Запись диктофона остановлена и сохранена: ${currentRecordingFile?.name ?: "OK"}")
+            AppLog.i("REC", "Запись диктофона остановлена и сохранена: ${savedFile?.name ?: "OK"}")
         }
     }
 
     // =========================================================================
-    // СПИСОК ПОСЛЕДНИХ ЗАПИСЕЙ, ПЛЕЕР, УДАЛЕНИЕ И ОТКРЫТИЕ ПАПКИ В НАСТРОЙКАХ
+    // СПИСОК ПОСЛЕДНИХ ЗАПИСЕЙ, ПЛЕЕР, ОТПРАВКА, УДАЛЕНИЕ И ОТКРЫТИЕ ПАПКИ
     // =========================================================================
     fun getLastInspectorRecordings(context: Context, limit: Int = 3): List<InspectorRecordItem> {
-        val dir = getInspectorRecordsDir(context)
         val displayFmt = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault())
         val parseFmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
 
-        val files = dir.listFiles { f ->
-            f.isFile && (f.extension.equals("m4a", ignoreCase = true) || f.extension.equals("mp4", ignoreCase = true) || f.extension.equals("wav", ignoreCase = true)) && f.length() > 512L
-        }?.sortedByDescending { it.lastModified() }?.take(limit).orEmpty()
+        val allFiles = getAllInspectorSearchDirs(context)
+            .flatMap { dir ->
+                dir.listFiles { f ->
+                    f.isFile && (
+                        f.extension.equals("m4a", ignoreCase = true) ||
+                            f.extension.equals("mp4", ignoreCase = true) ||
+                            f.extension.equals("wav", ignoreCase = true)
+                        ) && f.length() > 512L
+                }?.toList().orEmpty()
+            }
+            .distinctBy { it.absolutePath }
+            .sortedByDescending { it.lastModified() }
+            .take(limit)
 
-        return files.map { file ->
+        return allFiles.map { file ->
             val rawStamp = file.nameWithoutExtension.removePrefix("record_")
             val parsedDate = runCatching { parseFmt.parse(rawStamp) }.getOrNull() ?: Date(file.lastModified())
             InspectorRecordItem(
@@ -1779,10 +1819,37 @@ object ProDriveFeaturesManager {
         SettingsStore.inspectorRecordsVersion++
     }
 
+    fun shareInspectorRecording(context: Context, file: File) {
+        if (!file.exists()) return
+        try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "audio/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, file.name)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(
+                Intent.createChooser(shareIntent, AppStrings.tr("Отправить аудиозапись", "Share Audio Recording")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        } catch (t: Throwable) {
+            Toast.makeText(context, file.absolutePath, Toast.LENGTH_LONG).show()
+            AppLog.w("REC", "Ошибка отправки файла: ${t.message}")
+        }
+    }
+
     fun openInspectorRecordsFolder(context: Context) {
         val dir = getInspectorRecordsDir(context)
+        val isPublicMusic = dir.absolutePath.contains("/Music/SmartDriveSuite/Records")
+        val docId = if (isPublicMusic) {
+            "primary:Music/SmartDriveSuite/Records"
+        } else {
+            "primary:Android/data/${context.packageName}/files/Music/InspectorRecords"
+        }
+
         try {
-            val docId = "primary:Android/data/${context.packageName}/files/Music/InspectorRecords"
             val docUri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", docId)
             val docIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
@@ -1871,23 +1938,27 @@ object ProDriveFeaturesManager {
         val text = noteText.trim()
         if (text.isEmpty()) return
         val stamp = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
-        val coords = if (SettingsStore.lastLatitude != null && SettingsStore.lastLongitude != null) {
-            String.format(Locale.US, " (%.5f, %.5f)", SettingsStore.lastLatitude, SettingsStore.lastLongitude)
-        } else {
-            ""
-        }
-        val entry = "[$stamp] $text$coords"
-        @Suppress("UNCHECKED_CAST")
-        runCatching {
-            (SettingsStore.geoNotes as MutableList<String>).add(entry)
-        }
+        val entry = com.smartvolume.pro.data.DriverGeoNote(
+            text = text,
+            timestamp = stamp,
+            lat = SettingsStore.lastLatitude,
+            lon = SettingsStore.lastLongitude
+        )
+        SettingsStore.geoNotes.add(entry)
         SettingsStore.save(context)
-        AppLog.i("NOTE", "Гео-заметка сохранена: $entry")
+        AppLog.i("NOTE", "Гео-заметка сохранена: [$stamp] $text")
     }
 
     fun shareNotesToTelegram(context: Context) {
         if (SettingsStore.geoNotes.isEmpty()) return
-        val body = SettingsStore.geoNotes.toList().joinToString("\n") { it.toString() }
+        val body = SettingsStore.geoNotes.toList().joinToString("\n") { note ->
+            val coords = if (note.lat != null && note.lon != null) {
+                String.format(Locale.US, " (%.5f, %.5f)", note.lat, note.lon)
+            } else {
+                ""
+            }
+            "[${note.timestamp}] ${note.text}$coords"
+        }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, "Smart Drive Suite — Гео-заметки:\n\n$body")
