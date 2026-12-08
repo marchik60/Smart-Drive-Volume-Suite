@@ -25,7 +25,16 @@ enum class OverlayOrientation { VERTICAL, HORIZONTAL }
 enum class SnapAnchor { LEFT, CENTER_V, RIGHT, TOP, CENTER_H, BOTTOM }
 enum class ThemeScheduleMode { BY_TIME, BY_SUN, MANUAL }
 enum class ScreenOrientationMode { AUTO, LANDSCAPE, PORTRAIT }
-enum class AudioControlMethod { AUTO, FYT_MCU, STANDARD_STREAM }
+enum class AudioControlMethod {
+    AUTO,
+    FYT_MCU,
+    STANDARD_STREAM,
+    STREAM_VOICE_CALL,
+    STREAM_SYSTEM,
+    STREAM_RING,
+    STREAM_ALARM,
+    STREAM_NOTIFICATION
+}
 
 data class NavAnchorPoint(
     val name: String,
@@ -60,8 +69,13 @@ object SettingsStore {
     val resolvedUseMcuAudio: Boolean
         get() = when (audioControlMethod) {
             AudioControlMethod.FYT_MCU -> true
-            AudioControlMethod.STANDARD_STREAM -> false
             AudioControlMethod.AUTO -> HardwareInfo.isHeadUnit()
+            AudioControlMethod.STANDARD_STREAM,
+            AudioControlMethod.STREAM_VOICE_CALL,
+            AudioControlMethod.STREAM_SYSTEM,
+            AudioControlMethod.STREAM_RING,
+            AudioControlMethod.STREAM_ALARM,
+            AudioControlMethod.STREAM_NOTIFICATION -> false
         }
 
     var baseVolume by mutableIntStateOf(12)
@@ -88,17 +102,15 @@ object SettingsStore {
     var speedCalibrationPercent by mutableIntStateOf(0)
     var safeStartEnabled by mutableStateOf(true)
     var safeStartVolume by mutableIntStateOf(10)
-    var trafficLightMuteEnabled by mutableStateOf(true)
     var dynamicBassEnabled by mutableStateOf(false)
     var radarDuckingEnabled by mutableStateOf(false)
 
     val isSafeStartActive: Boolean get() = isProActive && safeStartEnabled
-    val isTrafficLightMuteActive: Boolean get() = isProActive && trafficLightMuteEnabled
     val isDynamicBassActive: Boolean get() = isProActive && dynamicBassEnabled
     val isRadarDuckingActive: Boolean get() = isProActive && radarDuckingEnabled
 
     // --- Окно управления (FREE + PRO) ---
-    var overlayEnabled by mutableStateOf(true)
+    var overlayEnabled by mutableStateOf(false)
     var overlayOrientation by mutableStateOf(OverlayOrientation.VERTICAL)
     var overlayScale by mutableFloatStateOf(1.0f)
     var overlayAlpha by mutableFloatStateOf(0.92f)
@@ -304,11 +316,10 @@ object SettingsStore {
         speedCalibrationPercent = sp.getInt("speedCalibrationPercent", 0)
         safeStartEnabled = sp.getBoolean("safeStartEnabled", true)
         safeStartVolume = sp.getInt("safeStartVolume", 10)
-        trafficLightMuteEnabled = sp.getBoolean("trafficLightMuteEnabled", true)
         dynamicBassEnabled = sp.getBoolean("dynamicBassEnabled", false)
         radarDuckingEnabled = sp.getBoolean("radarDuckingEnabled", false)
 
-        overlayEnabled = sp.getBoolean("overlayEnabled", true)
+        overlayEnabled = sp.getBoolean("overlayEnabled", false)
         overlayOrientation = runCatching { OverlayOrientation.valueOf(sp.getString("overlayOrientation", "VERTICAL")!!) }.getOrDefault(OverlayOrientation.VERTICAL)
         overlayScale = sp.getFloat("overlayScale", 1.0f)
         overlayAlpha = sp.getFloat("overlayAlpha", 0.92f)
@@ -398,7 +409,6 @@ object SettingsStore {
         val snapCalib = speedCalibrationPercent
         val snapSafeEn = safeStartEnabled
         val snapSafeVol = safeStartVolume
-        val snapTraffic = trafficLightMuteEnabled
         val snapBass = dynamicBassEnabled
         val snapRadar = radarDuckingEnabled
 
@@ -483,7 +493,6 @@ object SettingsStore {
                     putInt("speedCalibrationPercent", snapCalib)
                     putBoolean("safeStartEnabled", snapSafeEn)
                     putInt("safeStartVolume", snapSafeVol)
-                    putBoolean("trafficLightMuteEnabled", snapTraffic)
                     putBoolean("dynamicBassEnabled", snapBass)
                     putBoolean("radarDuckingEnabled", snapRadar)
 
