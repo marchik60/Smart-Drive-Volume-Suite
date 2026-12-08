@@ -1,14 +1,10 @@
 package com.smartvolume.pro.service
 
-import android.view.KeyEvent
-import android.media.AudioManager
-import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -28,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.smartvolume.pro.audio.MediaControlManager
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.SettingsStore
@@ -40,8 +37,8 @@ fun FloatingControlWindow3D(
     val context = LocalContext.current
     val isNight = SettingsStore.isNightActive
     val isVertical = SettingsStore.overlayOrientation == OverlayOrientation.VERTICAL
-    val scale = SettingsStore.overlayScale
-    val alphaVal = SettingsStore.overlayAlpha
+    val scale = if (SettingsStore.isProActive) SettingsStore.overlayScale else 1.0f
+    val alphaVal = if (SettingsStore.isProActive) SettingsStore.overlayAlpha else 0.92f
 
     val totalVol = VolumeController.getDisplayVolume(context)
     val maxVol = SettingsStore.maxVolumeSteps.coerceAtLeast(15)
@@ -62,13 +59,6 @@ fun FloatingControlWindow3D(
         Brush.verticalGradient(listOf(Color.White, Color(0xFF94A3B8)))
     }
 
-    fun sendMedia(code: Int) {
-        val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager
-        val now = SystemClock.uptimeMillis()
-        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0))
-        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0))
-    }
-
     var swipeAccum by remember { mutableFloatStateOf(0f) }
 
     Box(
@@ -82,12 +72,12 @@ fun FloatingControlWindow3D(
             .clip(capsuleShape)
             .background(capsuleBg)
             .border(BorderStroke(1.5.dp, rimBorder), capsuleShape)
-            .pointerInput(SettingsStore.overlaySwipesEnabled) {
-                if (SettingsStore.overlaySwipesEnabled) {
+            .pointerInput(SettingsStore.isOverlaySwipesActive) {
+                if (SettingsStore.isOverlaySwipesActive) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
-                            if (swipeAccum > 45f) sendMedia(KeyEvent.KEYCODE_MEDIA_NEXT)
-                            else if (swipeAccum < -45f) sendMedia(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                            if (swipeAccum > 45f) MediaControlManager.nextTrack(context)
+                            else if (swipeAccum < -45f) MediaControlManager.previousTrack(context)
                             swipeAccum = 0f
                         },
                         onHorizontalDrag = { _, dragAmount -> swipeAccum += dragAmount }
@@ -102,7 +92,6 @@ fun FloatingControlWindow3D(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.width(62.dp)
             ) {
-                // Кнопка "+" (3D)
                 TactileButton3D(
                     onClick = { VolumeController.stepVolume(context, 1, showUi = true) },
                     isNight = isNight,
@@ -113,7 +102,6 @@ fun FloatingControlWindow3D(
                     Icon(Icons.Rounded.Add, contentDescription = "+", tint = Color.White, modifier = Modifier.size(26.dp))
                 }
 
-                // 3D-индикатор текущего уровня громкости
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -137,7 +125,6 @@ fun FloatingControlWindow3D(
                     )
                 }
 
-                // Кнопка "-" (3D)
                 TactileButton3D(
                     onClick = { VolumeController.stepVolume(context, -1, showUi = true) },
                     isNight = isNight,
@@ -147,7 +134,6 @@ fun FloatingControlWindow3D(
                     Icon(Icons.Rounded.Remove, contentDescription = "-", tint = textPrimary, modifier = Modifier.size(26.dp))
                 }
 
-                // Кнопка MUTE (3D)
                 TactileButton3D(
                     onClick = { VolumeController.toggleMute(context) },
                     isNight = isNight,
@@ -163,7 +149,6 @@ fun FloatingControlWindow3D(
                     )
                 }
 
-                // Индикатор / кнопка быстрого перехода в настройки
                 TactileButton3D(
                     onClick = onOpenAppSettings,
                     isNight = isNight,
