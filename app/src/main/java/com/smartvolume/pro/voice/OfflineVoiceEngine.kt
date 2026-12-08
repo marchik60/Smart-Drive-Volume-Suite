@@ -231,7 +231,6 @@ class OfflineVoiceEngine(private val context: Context) {
 
             audioRecord = rec
             recognizer = Recognizer(model, sampleRate.toFloat()).apply {
-                // Включаем пословную оценку уверенности распознавания (conf)
                 runCatching { setWords(true) }
             }
 
@@ -261,10 +260,6 @@ class OfflineVoiceEngine(private val context: Context) {
                 val read = rec.read(buffer, 0, buffer.size)
                 if (read > 0) {
                     if (SettingsStore.isInspectorRecordingNow) {
-                        for (i in 0 until read) {
-                            val boosted = (buffer[i].toInt() * 32) / 10
-                            buffer[i] = boosted.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                        }
                         ProDriveFeaturesManager.feedInspectorPcmChunk(buffer, read)
                     }
                     if (recognizer.acceptWaveForm(buffer, read)) {
@@ -339,7 +334,6 @@ class OfflineVoiceEngine(private val context: Context) {
                 val conf = item.optDouble("conf", 1.0).toFloat()
                 if (word.isEmpty()) continue
 
-                // Первое слово может быть именем ассистента — оцениваем уверенность смысловой части
                 val isFirstWord = (i == 0 && wordsArr.length() > 1)
                 if (!isFirstWord) {
                     sumConf += conf
