@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Path
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -214,15 +215,15 @@ class HotspotAccessibilityService : AccessibilityService() {
                 } else {
                     AppStrings.tr("Точка доступа Wi-Fi выключена", "Wi-Fi Hotspot disabled")
                 }
+                finishAutomation(clicked = true, expectedState = targetEnable)
             } else {
                 SettingsStore.isHotspotActive = alreadyOn
                 SettingsStore.hotspotStatusText = AppStrings.tr(
                     "Точка доступа Wi-Fi уже в нужном состоянии",
                     "Wi-Fi Hotspot already in target state"
                 )
+                finishAutomation(clicked = false, expectedState = targetEnable)
             }
-
-            finishAutomation()
         }
     }
 
@@ -240,13 +241,38 @@ class HotspotAccessibilityService : AccessibilityService() {
         return labelNode
     }
 
-    private fun finishAutomation() {
+    private fun finishAutomation(clicked: Boolean, expectedState: Boolean) {
         handler.removeCallbacks(timeoutRunnable)
         handler.removeCallbacks(debouncedScanRunnable)
         isProcessing = false
         pendingAction = null
         swipedSecondPage = false
-        handler.postDelayed({ closeShadeOrSettings() }, 400L)
+
+        if (!clicked) {
+            handler.postDelayed({ closeShadeOrSettings() }, 400L)
+            return
+        }
+
+        handler.postDelayed({
+            val currentEnabled = isHotspotCurrentlyEnabled()
+            SettingsStore.isHotspotActive = currentEnabled
+            if (currentEnabled == expectedState) {
+                closeShadeOrSettings()
+            } else {
+                AppLog.i("HOTSPOT", "Ожидание подтверждения системного диалога точки доступа")
+            }
+        }, 1600L)
+    }
+
+    private fun isHotspotCurrentlyEnabled(): Boolean {
+        return try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return false
+            val method = wm.javaClass.getDeclaredMethod("isWifiApEnabled")
+            method.isAccessible = true
+            method.invoke(wm) as? Boolean ?: false
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun closeShadeOrSettings() {
