@@ -127,6 +127,7 @@ import com.smartvolume.pro.data.SpeedSourceMode
 import com.smartvolume.pro.data.ThemeScheduleMode
 import com.smartvolume.pro.data.VoiceLanguage
 import com.smartvolume.pro.network.HotspotController
+import com.smartvolume.pro.service.HotspotAccessibilityService
 import com.smartvolume.pro.service.MediaNotificationListener
 import com.smartvolume.pro.service.ProDriveFeaturesManager
 import com.smartvolume.pro.service.SmartDriveService
@@ -150,7 +151,8 @@ fun MainScreen(
 ) {
     val context = LocalContext.current
     var mainUiRevision by remember { mutableIntStateOf(0) }
-    val isNight = SettingsStore.isNightActive
+    val revisionTick = mainUiRevision
+    val isNight = remember(revisionTick) { SettingsStore.resolveIsNight(context) }
 
     val bgPrimary = if (isNight) Color(0xFF070D19) else Color(0xFFF1F5F9)
     val cardBg = if (isNight) Color(0xFF0F172A) else Color(0xFFFFFFFF)
@@ -184,6 +186,9 @@ fun MainScreen(
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasAccessibilityService by remember {
+        mutableStateOf(HotspotAccessibilityService.instance != null)
+    }
 
     LaunchedEffect(Unit) {
         if (showSplash) {
@@ -201,6 +206,7 @@ fun MainScreen(
                     MediaControlManager.isNotificationListenerEnabled(context)
                 hasWriteSettingsPermission = Settings.System.canWrite(context)
                 hasBtConnectPermission = HotspotController.hasBluetoothPermission(context)
+                hasAccessibilityService = HotspotAccessibilityService.instance != null
 
                 val nowHasMic = ContextCompat.checkSelfPermission(
                     context,
@@ -283,7 +289,6 @@ fun MainScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        val revisionTick = mainUiRevision
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = bgPrimary
@@ -1029,7 +1034,9 @@ fun MainScreen(
             hasWriteSettingsPermission = hasWriteSettingsPermission,
             hasBtConnectPermission = hasBtConnectPermission,
             hasMicPermission = hasMicPermission,
+            hasAccessibilityService = hasAccessibilityService,
             onRequestAllPermissions = requestAllPermissions,
+            onThemeUpdated = { mainUiRevision++ },
             onDismiss = {
                 mainUiRevision++
                 showSettingsDialog = false
@@ -1274,28 +1281,28 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
 
         // 5. Основной скульптурный 3D-кузов автомобиля
         val bodyPath = Path().apply {
-            moveTo(pt(-1.04f, 0.17f).x, pt(-1.04f, 0.17f).y) // Задний бампер низ
-            lineTo(pt(-1.08f, -0.04f).x, pt(-1.08f, -0.04f).y) // Заднее крыло
+            moveTo(pt(-1.04f, 0.17f).x, pt(-1.04f, 0.17f).y)
+            lineTo(pt(-1.08f, -0.04f).x, pt(-1.08f, -0.04f).y)
             cubicTo(
                 pt(-0.98f, -0.14f).x, pt(-0.98f, -0.14f).y,
                 pt(-0.84f, -0.36f).x, pt(-0.84f, -0.36f).y,
-                pt(-0.68f, -0.43f).x, pt(-0.68f, -0.43f).y // Задняя стойка крыши
+                pt(-0.68f, -0.43f).x, pt(-0.68f, -0.43f).y
             )
             cubicTo(
                 pt(-0.42f, -0.47f).x, pt(-0.42f, -0.47f).y,
                 pt(0.06f, -0.46f).x, pt(0.06f, -0.46f).y,
-                pt(0.32f, -0.40f).x, pt(0.32f, -0.40f).y // Правый верх лобового стекла
+                pt(0.32f, -0.40f).x, pt(0.32f, -0.40f).y
             )
-            lineTo(pt(0.75f, -0.13f).x, pt(0.75f, -0.13f).y) // Правая передняя стойка
+            lineTo(pt(0.75f, -0.13f).x, pt(0.75f, -0.13f).y)
             cubicTo(
                 pt(0.95f, -0.10f).x, pt(0.95f, -0.10f).y,
                 pt(1.08f, -0.07f).x, pt(1.08f, -0.07f).y,
-                pt(1.13f, -0.01f).x, pt(1.13f, -0.01f).y // Правый угол капота
+                pt(1.13f, -0.01f).x, pt(1.13f, -0.01f).y
             )
-            lineTo(pt(1.11f, 0.18f).x, pt(1.11f, 0.18f).y) // Правый край бампера
-            lineTo(pt(0.84f, 0.26f).x, pt(0.84f, 0.26f).y) // Центральный сплиттер бампера
-            lineTo(pt(0.45f, 0.25f).x, pt(0.45f, 0.25f).y) // Левый угол переднего бампера
-            lineTo(pt(-0.95f, 0.19f).x, pt(-0.95f, 0.19f).y) // Нижний порог
+            lineTo(pt(1.11f, 0.18f).x, pt(1.11f, 0.18f).y)
+            lineTo(pt(0.84f, 0.26f).x, pt(0.84f, 0.26f).y)
+            lineTo(pt(0.45f, 0.25f).x, pt(0.45f, 0.25f).y)
+            lineTo(pt(-0.95f, 0.19f).x, pt(-0.95f, 0.19f).y)
             close()
         }
 
@@ -1473,7 +1480,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
         val leftHeadlightCenter = pt(0.65f, 0.05f)
         val rightHeadlightCenter = pt(1.07f, -0.02f)
 
-        // Объёмные световые конусы (всегда лёгкий ближний свет + мощный пучок при моргании)
         val beamAlpha = 0.14f + blinkIntensity * 0.58f
         val beamReach = (1.15f + blinkIntensity * 0.85f) * u
 
@@ -1523,7 +1529,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             )
         )
 
-        // Острые LED-секции фар + дневные ходовые огни (ДХО)
         val leftHeadlightPath = Path().apply {
             moveTo(pt(0.55f, 0.05f).x, pt(0.55f, 0.05f).y)
             lineTo(pt(0.74f, 0.03f).x, pt(0.74f, 0.03f).y)
@@ -1543,7 +1548,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
         drawPath(path = leftHeadlightPath, color = lampCoreColor)
         drawPath(path = rightHeadlightPath, color = lampCoreColor)
 
-        // Ореол вспышки и анаморфные горизонтальные блики при моргании фарами
         if (blinkIntensity > 0.03f) {
             listOf(leftHeadlightCenter to 1.0f, rightHeadlightCenter to 0.85f).forEach { (lampPos, scale) ->
                 val haloRadius = (0.16f + blinkIntensity * 0.24f) * u * scale
@@ -1562,7 +1566,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
                     center = lampPos
                 )
 
-                // Горизонтальный анаморфный блик линзы
                 val flareHalfW = (0.28f + blinkIntensity * 0.42f) * u * scale
                 drawLine(
                     brush = Brush.horizontalGradient(
@@ -1593,7 +1596,6 @@ private fun DrawScope.drawPerspectiveWheel(
     wheelAngleDeg: Float,
     isNearSide: Boolean
 ) {
-    // Покрышка (3D эллипс в перспективе)
     drawOval(
         color = Color(0xFF050811),
         topLeft = Offset(center.x - rx, center.y - ry),
@@ -1608,7 +1610,6 @@ private fun DrawScope.drawPerspectiveWheel(
 
     if (!isNearSide) return
 
-    // Литой диск
     val rimRx = rx * 0.66f
     val rimRy = ry * 0.66f
     drawOval(
@@ -1627,7 +1628,6 @@ private fun DrawScope.drawPerspectiveWheel(
         style = Stroke(width = 1.5.dp.toPx())
     )
 
-    // Спортивный тормозной суппорт (янтарный акцент)
     drawArc(
         color = Color(0xFFFBBF24).copy(alpha = 0.85f),
         startAngle = 195f,
@@ -1638,7 +1638,6 @@ private fun DrawScope.drawPerspectiveWheel(
         style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
     )
 
-    // 5 вращающихся спиц диска с учётом эллиптической перспективы
     val radBase = (wheelAngleDeg * PI / 180.0).toFloat()
     for (i in 0 until 5) {
         val angle = radBase + (i * (2.0 * PI / 5.0)).toFloat()
@@ -1653,7 +1652,6 @@ private fun DrawScope.drawPerspectiveWheel(
         )
     }
 
-    // Центральный колпачок ступицы
     drawCircle(
         color = Color(0xFF38BDF8),
         radius = rx * 0.16f,
@@ -1671,7 +1669,9 @@ private fun SettingsModalDialog(
     hasWriteSettingsPermission: Boolean,
     hasBtConnectPermission: Boolean,
     hasMicPermission: Boolean,
+    hasAccessibilityService: Boolean,
     onRequestAllPermissions: () -> Unit,
+    onThemeUpdated: () -> Unit,
     onDismiss: () -> Unit,
     cardBg: Color,
     cardBorder: Color,
@@ -1697,6 +1697,8 @@ private fun SettingsModalDialog(
         if (uri != null) {
             val ok = BackupManager.importBackupFromUri(context, uri)
             freeNoticeMessage = if (ok) {
+                SettingsStore.resolveIsNight(context)
+                onThemeUpdated()
                 AppStrings.tr("Профиль настроек успешно загружен из файла!", "Settings backup imported successfully!")
             } else {
                 AppStrings.tr("Ошибка чтения файла настроек.", "Failed to read backup file.")
@@ -2239,11 +2241,25 @@ private fun SettingsModalDialog(
                                                     val lat = SettingsStore.lastLatitude
                                                     val lon = SettingsStore.lastLongitude
                                                     val name = newAnchorName.trim()
-                                                    if (name.isNotBlank() && lat != null && lon != null) {
-                                                        SettingsStore.navAnchors.removeAll { it.name.equals(name, ignoreCase = true) }
-                                                        SettingsStore.navAnchors.add(NavAnchorPoint(name, lat, lon))
-                                                        SettingsStore.save(context)
-                                                        newAnchorName = ""
+                                                    when {
+                                                        name.isBlank() -> {
+                                                            freeNoticeMessage = AppStrings.tr(
+                                                                "Введите название точки (например, Домой или Работа).",
+                                                                "Enter anchor name (e.g. Home or Work)."
+                                                            )
+                                                        }
+                                                        lat == null || lon == null -> {
+                                                            freeNoticeMessage = AppStrings.tr(
+                                                                "Ожидание GPS-координат для сохранения якоря...",
+                                                                "Waiting for GPS fix to save anchor..."
+                                                            )
+                                                        }
+                                                        else -> {
+                                                            SettingsStore.navAnchors.removeAll { it.name.equals(name, ignoreCase = true) }
+                                                            SettingsStore.navAnchors.add(NavAnchorPoint(name, lat, lon))
+                                                            SettingsStore.save(context)
+                                                            newAnchorName = ""
+                                                        }
                                                     }
                                                 }
                                             }
@@ -2299,21 +2315,39 @@ private fun SettingsModalDialog(
                             }
 
                             if (SettingsStore.geoNotes.isNotEmpty()) {
-                                OutlinedButton(
-                                    onClick = {
-                                        requireProOrWarn {
-                                            ProDriveFeaturesManager.shareNotesToTelegram(context)
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(
-                                        text = AppStrings.tr(
-                                            "Отправить гео-заметки в Telegram (${SettingsStore.geoNotes.size})",
-                                            "Share Geo-Notes to Telegram (${SettingsStore.geoNotes.size})"
-                                        ),
-                                        fontSize = 12.sp
-                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            requireProOrWarn {
+                                                ProDriveFeaturesManager.shareNotesToTelegram(context)
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = AppStrings.tr(
+                                                "В Telegram (${SettingsStore.geoNotes.size})",
+                                                "Share (${SettingsStore.geoNotes.size})"
+                                            ),
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            requireProOrWarn {
+                                                SettingsStore.geoNotes.clear()
+                                                SettingsStore.save(context)
+                                            }
+                                        }
+                                    ) {
+                                        Text(
+                                            text = AppStrings.tr("Очистить", "Clear"),
+                                            fontSize = 12.sp
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2613,6 +2647,7 @@ private fun SettingsModalDialog(
                                 }
                             }
 
+                            val a11yActive = hasAccessibilityService || HotspotAccessibilityService.instance != null
                             OutlinedButton(
                                 onClick = {
                                     runCatching {
@@ -2627,10 +2662,18 @@ private fun SettingsModalDialog(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = AppStrings.tr(
-                                        "Спец. возможности Android (для авто-точки доступа)",
-                                        "Android Accessibility (for auto-hotspot)"
-                                    ),
+                                    text = if (a11yActive) {
+                                        AppStrings.tr(
+                                            "Спец. возможности Android (Авто-Wi-Fi): ВКЛ",
+                                            "Android Accessibility (Auto-Hotspot): ON"
+                                        )
+                                    } else {
+                                        AppStrings.tr(
+                                            "Спец. возможности Android (для авто-точки доступа)",
+                                            "Android Accessibility (for auto-hotspot)"
+                                        )
+                                    },
+                                    color = if (a11yActive) accentGreen else Color.Unspecified,
                                     fontSize = 12.sp
                                 )
                             }
@@ -2889,7 +2932,9 @@ private fun SettingsModalDialog(
                                         selected = SettingsStore.themeScheduleMode == mode,
                                         onClick = {
                                             SettingsStore.themeScheduleMode = mode
+                                            SettingsStore.resolveIsNight(context)
                                             SettingsStore.save(context)
+                                            onThemeUpdated()
                                             dialogUiRevision++
                                         },
                                         label = { Text(label) }
@@ -2906,7 +2951,9 @@ private fun SettingsModalDialog(
                                     textSecondary = textSecondary
                                 ) {
                                     SettingsStore.manualDarkTheme = it
+                                    SettingsStore.resolveIsNight(context)
                                     SettingsStore.save(context)
+                                    onThemeUpdated()
                                     dialogUiRevision++
                                 }
                             }
