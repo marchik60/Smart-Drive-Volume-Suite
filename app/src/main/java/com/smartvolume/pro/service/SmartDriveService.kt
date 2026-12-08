@@ -93,9 +93,6 @@ class SmartDriveService : Service(), LocationListener {
     private var lastCanSpeed = 0f
     private var lastActiveMovementTime = System.currentTimeMillis()
 
-    private var hasDrivenSinceStart = false
-    private var stoppedSince = 0L
-    private var isTrafficMuted = false
     private var speedOver20Since = 0L
     private var lastSpeedHotspotTriggerTime = 0L
     private var lastNotifText = ""
@@ -134,7 +131,8 @@ class SmartDriveService : Service(), LocationListener {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == "android.media.VOLUME_CHANGED_ACTION") {
                 val stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
-                if (stream == AudioManager.STREAM_MUSIC || stream == -1) {
+                val targetStream = VolumeController.resolveAndroidStream()
+                if (stream == targetStream || stream == AudioManager.STREAM_MUSIC || stream == -1) {
                     runCatching { VolumeController.onExternalVolumeChanged(this@SmartDriveService) }
                 }
             }
@@ -606,9 +604,6 @@ class SmartDriveService : Service(), LocationListener {
         if (calibratedSpeed >= 5f) {
             lastActiveMovementTime = now
         }
-        if (calibratedSpeed >= 12f) {
-            hasDrivenSinceStart = true
-        }
 
         // PRO-модули телеметрии, акустики и безопасности
         ProDriveFeaturesManager.updateDynamicBass(calibratedSpeed)
@@ -681,8 +676,6 @@ class SmartDriveService : Service(), LocationListener {
 
         // При активном Valet Guard жёстко удерживаем потолок громкости = 5 без борьбы с автогромкостью
         if (SettingsStore.isValetModeActive) {
-            isTrafficMuted = false
-            stoppedSince = 0L
             SettingsStore.currentVolumeBoost = 0
             val curVol = VolumeController.getDisplayVolume(this)
             if (curVol > 5) {
@@ -693,27 +686,10 @@ class SmartDriveService : Service(), LocationListener {
             }
         } else if (!SettingsStore.isEnabled) {
             SettingsStore.currentVolumeBoost = 0
-            isTrafficMuted = false
             VolumeController.getDisplayVolume(this)
         } else {
-            if (SettingsStore.isTrafficLightMuteActive &&
-                hasDrivenSinceStart &&
-                calibratedSpeed < 1.5f &&
-                SettingsStore.activeSpeedSource != "ПОИСК"
-            ) {
-                if (stoppedSince == 0L) stoppedSince = now
-                if (!isTrafficMuted && (now - stoppedSince) > 5000L) {
-                    isTrafficMuted = true
-                    AppLog.i("AUDIO", "Умный светофор: приглушение -2")
-                }
-            } else {
-                stoppedSince = 0L
-                isTrafficMuted = false
-            }
-
-            val baseSpeedBoost = SettingsStore.calculateTargetBoost(calibratedSpeed)
-            val effectiveBoost = if (isTrafficMuted) (baseSpeedBoost - 2) else baseSpeedBoost
-            VolumeController.applyAutoVolumeTick(this, effectiveBoost)
+            val targetBoost = SettingsStore.calculateTargetBoost(calibratedSpeed)
+            VolumeController.applyAutoVolumeTick(this, targetBoost)
         }
 
         if (SettingsStore.overlayEnabled) {
@@ -1094,7 +1070,7 @@ class SmartDriveService : Service(), LocationListener {
         try {
             audioManager.adjustSuggestedStreamVolume(
                 AudioManager.ADJUST_SAME,
-                AudioManager.STREAM_MUSIC,
+                VolumeController.resolveAndroidStream(),
                 AudioManager.FLAG_SHOW_UI
             )
             sendBroadcast(Intent("com.syu.ms.action.SHOW_VOLUME"))
