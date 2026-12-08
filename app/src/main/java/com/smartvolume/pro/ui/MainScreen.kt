@@ -49,18 +49,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -113,6 +121,7 @@ import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLanguage
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
+import com.smartvolume.pro.data.AudioControlMethod
 import com.smartvolume.pro.data.BackupManager
 import com.smartvolume.pro.data.CarFinderHelper
 import com.smartvolume.pro.data.HardwareInfo
@@ -168,6 +177,7 @@ fun MainScreen(
     var showSplash by remember { mutableStateOf(!openedDirectlyToSettings) }
     var showSettingsDialog by remember { mutableStateOf(openedDirectlyToSettings) }
     var selectedTab by remember { mutableIntStateOf(0) }
+    var audioMenuExpanded by remember { mutableStateOf(false) }
 
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasMediaNotificationAccess by remember {
@@ -191,6 +201,9 @@ fun MainScreen(
     }
 
     LaunchedEffect(Unit) {
+        SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(context)
+        VolumeController.getDisplayVolume(context)
+        mainUiRevision++
         if (showSplash) {
             delay(2350L)
             showSplash = false
@@ -220,6 +233,8 @@ fun MainScreen(
                 if (!HardwareInfo.isHeadUnit()) {
                     runCatching { CarFinderHelper.isCarBluetoothActive(context) }
                 }
+                SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(context)
+                VolumeController.getDisplayVolume(context)
                 mainUiRevision++
             }
         }
@@ -400,21 +415,82 @@ fun MainScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        val audioModeLabel = if (HardwareInfo.isHeadUnit()) {
-                            "FYT MCU • 0..${SettingsStore.maxVolumeSteps}"
-                        } else {
-                            AppStrings.tr(
-                                "Аудиопоток • 0..${SettingsStore.maxVolumeSteps}",
-                                "Audio Stream • 0..${SettingsStore.maxVolumeSteps}"
+                        val isMcuActive = SettingsStore.resolvedUseMcuAudio
+                        val modePrefix = when (SettingsStore.audioControlMethod) {
+                            AudioControlMethod.AUTO -> AppStrings.tr(
+                                "Авто (${if (isMcuActive) "FYT MCU" else "Аудиопоток"})",
+                                "Auto (${if (isMcuActive) "FYT MCU" else "Audio Stream"})"
                             )
+                            AudioControlMethod.FYT_MCU -> "FYT MCU"
+                            AudioControlMethod.STANDARD_STREAM -> AppStrings.tr("Аудиопоток", "Audio Stream")
                         }
-                        Text(
-                            text = audioModeLabel,
-                            color = accentBlue,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
+                        val audioModeLabel = "$modePrefix • 0..${SettingsStore.maxVolumeSteps}"
+
+                        Box {
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = accentBlue.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.35f)),
+                                modifier = Modifier.clickable { audioMenuExpanded = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = audioModeLabel,
+                                        color = accentBlue,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.ArrowDropDown,
+                                        contentDescription = "Select Audio Stream",
+                                        tint = accentBlue,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = audioMenuExpanded,
+                                onDismissRequest = { audioMenuExpanded = false }
+                            ) {
+                                listOf(
+                                    AudioControlMethod.AUTO to AppStrings.tr(
+                                        "Авто (${if (HardwareInfo.isHeadUnit()) "FYT MCU" else "Аудиопоток"})",
+                                        "Auto (${if (HardwareInfo.isHeadUnit()) "FYT MCU" else "Audio Stream"})"
+                                    ),
+                                    AudioControlMethod.FYT_MCU to AppStrings.tr(
+                                        "FYT MCU / CAN (0..36)",
+                                        "FYT MCU / CAN (0..36)"
+                                    ),
+                                    AudioControlMethod.STANDARD_STREAM to AppStrings.tr(
+                                        "Стандартный аудиопоток (0..15)",
+                                        "Standard Audio Stream (0..15)"
+                                    )
+                                ).forEach { (method, title) ->
+                                    val isSelected = SettingsStore.audioControlMethod == method
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (isSelected) "✓ $title" else title,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (isSelected) accentBlue else textPrimary,
+                                                fontSize = 13.sp
+                                            )
+                                        },
+                                        onClick = {
+                                            audioMenuExpanded = false
+                                            applyAudioControlMethod(context, method)
+                                            mainUiRevision++
+                                        }
+                                    )
+                                }
+                            }
+                        }
 
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -1040,7 +1116,6 @@ fun MainScreen(
                         .statusBarsPadding(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Верхний блок: логотип, название, версия и платформа
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1103,7 +1178,6 @@ fun MainScreen(
                         )
                     }
 
-                    // Нижний блок: горизонтальная 2.5D/3D-трасса и авто с моргающими фарами
                     SplashCar3DScene(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1128,6 +1202,7 @@ fun MainScreen(
             onRequestAllPermissions = requestAllPermissions,
             onThemeUpdated = { mainUiRevision++ },
             onDismiss = {
+                ProDriveFeaturesManager.stopInspectorPlayback()
                 mainUiRevision++
                 showSettingsDialog = false
             },
@@ -1186,7 +1261,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
         label = "suspension_bounce"
     )
 
-    // Последовательность двойного «приветственного» моргания дальним светом (0f..1f за 2.15 сек)
     val blinkTimeline = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         blinkTimeline.animateTo(
@@ -1201,12 +1275,9 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
         return exp(-d * d)
     }
 
-    // Двойная вспышка дальним светом: первый импульс на ~0.34, второй более яркий на ~0.56
     val flash1 = gaussianPulse(center = 0.34f, width = 0.055f) * 0.88f
     val flash2 = gaussianPulse(center = 0.56f, width = 0.068f) * 1.0f
     val blinkIntensity = max(flash1, flash2).coerceIn(0f, 1f)
-
-    // Плавный накат автомобиля вперёд по трассе слева направо
     val carDriveShift = (t * 26f).coerceIn(0f, 26f)
 
     Canvas(modifier = modifier) {
@@ -1214,13 +1285,11 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
         val h = size.height
         if (w <= 10f || h <= 10f) return@Canvas
 
-        // Горизонтальная геометрия трассы (вид сбоку под небольшим углом 2.5D)
         val horizonY = h * 0.24f
         val roadTopY = h * 0.34f
         val roadBotY = h * 0.86f
         val roadHeight = (roadBotY - roadTopY).coerceAtLeast(20f)
 
-        // 1. Ночное небо и атмосферное свечение вдоль горизонта
         drawRect(
             brush = Brush.verticalGradient(
                 colors = listOf(
@@ -1249,7 +1318,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             size = Size(w, roadTopY)
         )
 
-        // 2. Дальний силуэт ночного города / холмов (параллакс справа налево)
         val blockStep = 64.dp.toPx()
         val skylineCount = (w / blockStep).toInt() + 4
         val skylineOffset = skylineProgress * blockStep
@@ -1262,7 +1330,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
                 topLeft = Offset(bx, horizonY - bh),
                 size = Size(blockStep * 0.82f, bh + (roadTopY - horizonY))
             )
-            // Светящиеся огоньки на горизонте
             if (i % 2 == 0) {
                 drawCircle(
                     color = Color(0xFF38BDF8).copy(alpha = 0.45f),
@@ -1272,7 +1339,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             }
         }
 
-        // Неоновая линия горизонта
         drawLine(
             brush = Brush.horizontalGradient(
                 colors = listOf(
@@ -1288,7 +1354,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             strokeWidth = 1.5.dp.toPx()
         )
 
-        // 3. Горизонтальное полотно шоссе (асфальт)
         drawRect(
             brush = Brush.verticalGradient(
                 colors = listOf(
@@ -1304,7 +1369,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             size = Size(w, roadHeight)
         )
 
-        // Нижняя обочина / бордюр трассы
         drawRect(
             brush = Brush.verticalGradient(
                 colors = listOf(
@@ -1318,7 +1382,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             size = Size(w, h - roadBotY)
         )
 
-        // 4. Дальний отбойник и фонарные опоры вдоль верхней кромки дороги (бегут справа налево)
         val guardrailY = roadTopY - 6.dp.toPx()
         drawLine(
             color = Color(0xFF38BDF8).copy(alpha = 0.55f),
@@ -1338,14 +1401,12 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
         val postShift = roadProgress * postPeriod
         for (i in 0 until postCount) {
             val px = i * postPeriod - postShift
-            // Стойка отбойника
             drawLine(
                 color = Color(0xFF475569),
                 start = Offset(px, guardrailY),
                 end = Offset(px, roadTopY),
                 strokeWidth = 2.dp.toPx()
             )
-            // Фонарный столб каждые 2 пролёта
             if (i % 2 == 0) {
                 val poleTopY = roadTopY - h * 0.20f
                 drawLine(
@@ -1354,7 +1415,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
                     end = Offset(px, poleTopY),
                     strokeWidth = 2.dp.toPx()
                 )
-                // Плафон фонаря и мягкий световой конус на дорогу
                 drawCircle(
                     color = Color(0xFFBAE6FD).copy(alpha = 0.85f),
                     radius = 2.5.dp.toPx(),
@@ -1375,7 +1435,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             }
         }
 
-        // 5. Горизонтальная разделительная разметка трассы (бежит справа налево)
         val laneDividerY = roadTopY + roadHeight * 0.44f
         val dashPeriod = 92.dp.toPx()
         val dashLength = 46.dp.toPx()
@@ -1394,7 +1453,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             )
         }
 
-        // Дополнительные скоростные штрихи на полотне дороги
         val streakY1 = roadTopY + roadHeight * 0.22f
         val streakY2 = roadTopY + roadHeight * 0.78f
         val streakPeriod = 150.dp.toPx()
@@ -1417,7 +1475,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             )
         }
 
-        // Ближняя неоновая кромка дороги и светоотражатели на бордюре
         drawLine(
             brush = Brush.horizontalGradient(
                 colors = listOf(
@@ -1442,7 +1499,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             )
         }
 
-        // 6. Масштаб и позиция 2.5D/3D-автомобиля строго на горизонтальной полосе движения
         val u = min(w * 0.34f, roadHeight * 0.88f)
         val bounceY = sin(suspensionPhase) * (1.8.dp.toPx())
         val cx = w * 0.41f + carDriveShift * 0.45f
@@ -1450,7 +1506,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
 
         fun pt(dx: Float, dy: Float): Offset = Offset(cx + dx * u, cy + dy * u)
 
-        // Тень под автомобилем и неоновая подсветка горизонтального асфальта
         drawOval(
             brush = Brush.radialGradient(
                 colors = listOf(
@@ -1470,7 +1525,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             size = Size(2.22f * u, 0.25f * u)
         )
 
-        // Дальнее переднее правое колесо
         drawPerspectiveWheel(
             center = pt(0.98f, 0.19f),
             rx = 0.10f * u,
@@ -1479,7 +1533,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             isNearSide = false
         )
 
-        // 7. Скульптурный 3D-кузов автомобиля (едет горизонтально вправо)
         val bodyPath = Path().apply {
             moveTo(pt(-1.04f, 0.17f).x, pt(-1.04f, 0.17f).y)
             lineTo(pt(-1.08f, -0.04f).x, pt(-1.08f, -0.04f).y)
@@ -1520,7 +1573,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             )
         )
 
-        // Верхний блик на крыше и капоте
         val hoodAndRoofHighlight = Path().apply {
             moveTo(pt(-0.66f, -0.42f).x, pt(-0.66f, -0.42f).y)
             cubicTo(
@@ -1548,7 +1600,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             )
         )
 
-        // Панорамное лобовое стекло
         val windshieldPath = Path().apply {
             moveTo(pt(-0.14f, -0.40f).x, pt(-0.14f, -0.40f).y)
             lineTo(pt(0.29f, -0.38f).x, pt(0.29f, -0.38f).y)
@@ -1580,7 +1631,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             color = Color.White.copy(alpha = 0.18f)
         )
 
-        // Боковое остекление
         val sideWindowPath = Path().apply {
             moveTo(pt(-0.66f, -0.38f).x, pt(-0.66f, -0.38f).y)
             lineTo(pt(-0.22f, -0.40f).x, pt(-0.22f, -0.40f).y)
@@ -1596,7 +1646,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
                 endY = pt(-0.11f, -0.11f).y
             )
         )
-        // Средняя стойка кузова
         drawLine(
             color = Color(0xFF070D19),
             start = pt(-0.44f, -0.39f),
@@ -1604,7 +1653,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             strokeWidth = 3.5.dp.toPx()
         )
 
-        // Боковое ребро жёсткости
         drawLine(
             brush = Brush.horizontalGradient(
                 colors = listOf(
@@ -1619,7 +1667,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             cap = StrokeCap.Round
         )
 
-        // Задний LED-фонарь (красный габаритный штрих)
         drawLine(
             color = Color(0xFFF87171),
             start = pt(-1.05f, -0.05f),
@@ -1628,7 +1675,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             cap = StrokeCap.Round
         )
 
-        // Боковое зеркало с повторителем поворота
         drawRoundRect(
             color = Color(0xFF1E40AF),
             topLeft = pt(0.06f, -0.18f),
@@ -1643,7 +1689,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             cap = StrokeCap.Round
         )
 
-        // Передняя решётка радиатора
         val grillePath = Path().apply {
             moveTo(pt(0.76f, 0.05f).x, pt(0.76f, 0.05f).y)
             lineTo(pt(1.03f, 0.00f).x, pt(1.03f, 0.00f).y)
@@ -1661,14 +1706,12 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             style = Stroke(width = 1.6.dp.toPx(), join = StrokeJoin.Round)
         )
 
-        // Неоновый контур кузова
         drawPath(
             path = bodyPath,
             color = Color(0xFF38BDF8).copy(alpha = 0.55f),
             style = Stroke(width = 1.4.dp.toPx(), join = StrokeJoin.Round)
         )
 
-        // 8. Ближние колёса с вращающимися спицами и тормозными суппортами
         drawPerspectiveWheel(
             center = pt(-0.72f, 0.17f),
             rx = 0.15f * u,
@@ -1684,14 +1727,12 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             isNearSide = true
         )
 
-        // 9. LED-фары и горизонтальные лучи света вдоль полосы дороги
         val leftHeadlightCenter = pt(0.65f, 0.05f)
         val rightHeadlightCenter = pt(1.07f, -0.02f)
 
         val beamAlpha = 0.16f + blinkIntensity * 0.58f
         val beamReach = (1.35f + blinkIntensity * 1.15f) * u
 
-        // Световой конус левой фары вдоль горизонтального асфальта
         val leftBeamPath = Path().apply {
             moveTo(leftHeadlightCenter.x, leftHeadlightCenter.y - 0.015f * u)
             lineTo(leftHeadlightCenter.x + beamReach * 1.15f, leftHeadlightCenter.y + 0.08f * u)
@@ -1715,7 +1756,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             )
         )
 
-        // Световой конус правой фары вдоль горизонтального асфальта
         val rightBeamPath = Path().apply {
             moveTo(rightHeadlightCenter.x, rightHeadlightCenter.y - 0.015f * u)
             lineTo(rightHeadlightCenter.x + beamReach * 1.25f, rightHeadlightCenter.y + 0.04f * u)
@@ -1739,7 +1779,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             )
         )
 
-        // Световое пятно от фар на горизонтальном асфальте впереди машины
         drawOval(
             brush = Brush.radialGradient(
                 colors = listOf(
@@ -1754,7 +1793,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
             size = Size(1.45f * u, 0.28f * u)
         )
 
-        // Оптические блоки LED-фар
         val leftHeadlightPath = Path().apply {
             moveTo(pt(0.55f, 0.05f).x, pt(0.55f, 0.05f).y)
             lineTo(pt(0.74f, 0.03f).x, pt(0.74f, 0.03f).y)
@@ -1774,7 +1812,6 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
         drawPath(path = leftHeadlightPath, color = lampCoreColor)
         drawPath(path = rightHeadlightPath, color = lampCoreColor)
 
-        // Вспышки бликов при двойном моргании дальним светом
         if (blinkIntensity > 0.03f) {
             listOf(leftHeadlightCenter to 1.0f, rightHeadlightCenter to 0.88f).forEach { (lampPos, scale) ->
                 val haloRadius = (0.16f + blinkIntensity * 0.24f) * u * scale
@@ -1885,7 +1922,6 @@ private fun DrawScope.drawPerspectiveWheel(
         center = center
     )
 }
-
 @Composable
 private fun SettingsModalDialog(
     context: Context,
@@ -2090,6 +2126,35 @@ private fun SettingsModalDialog(
                         // 0. ЗВУК (FREE сверху -> [ PRO ] -> PRO снизу)
                         // ==========================================
                         0 -> {
+                            Text(
+                                text = AppStrings.tr("Способ управления громкостью (аудиопоток)", "Audio Control Stream"),
+                                color = textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    AudioControlMethod.AUTO to AppStrings.tr("Авто", "Auto"),
+                                    AudioControlMethod.FYT_MCU to "FYT MCU (0..36)",
+                                    AudioControlMethod.STANDARD_STREAM to AppStrings.tr("Аудиопоток (0..15)", "Stream (0..15)")
+                                ).forEach { (method, label) ->
+                                    FilterChip(
+                                        selected = SettingsStore.audioControlMethod == method,
+                                        onClick = {
+                                            applyAudioControlMethod(context, method)
+                                            onThemeUpdated()
+                                            dialogUiRevision++
+                                        },
+                                        label = { Text(label, fontSize = 12.sp) }
+                                    )
+                                }
+                            }
+
                             Text(
                                 text = AppStrings.tr("Базовые профили автогромкости", "Base Speed Volume Presets"),
                                 color = textPrimary,
@@ -3084,26 +3149,178 @@ private fun SettingsModalDialog(
                                 }
                             }
 
-                            if (isPro && SettingsStore.inspectorRecorderEnabled) {
-                                OutlinedButton(
-                                    onClick = {
-                                        if (SettingsStore.isInspectorRecordingNow) {
-                                            ProDriveFeaturesManager.stopInspectorRecording()
-                                        } else {
-                                            ProDriveFeaturesManager.startInspectorRecording(context)
-                                        }
-                                        dialogUiRevision++
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
+                            if (isPro) {
+                                val recordsVersion = SettingsStore.inspectorRecordsVersion
+                                val isRecNow = SettingsStore.isInspectorRecordingNow
+                                val playingPath = SettingsStore.playingInspectorRecordPath
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(
-                                        text = if (SettingsStore.isInspectorRecordingNow) {
-                                            AppStrings.tr("⏹ Остановить запись диктофона", "⏹ Stop Audio Recording")
-                                        } else {
-                                            AppStrings.tr("⏺ Начать скрытую запись", "⏺ Start Audio Recording")
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (SettingsStore.isInspectorRecordingNow) {
+                                                ProDriveFeaturesManager.stopInspectorRecording()
+                                            } else {
+                                                if (!SettingsStore.inspectorRecorderEnabled) {
+                                                    SettingsStore.inspectorRecorderEnabled = true
+                                                    SettingsStore.save(context)
+                                                }
+                                                ProDriveFeaturesManager.startInspectorRecording(context)
+                                            }
+                                            dialogUiRevision++
                                         },
-                                        fontSize = 12.sp
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isRecNow) {
+                                                AppStrings.tr("⏹ Остановить запись", "⏹ Stop Recording")
+                                            } else {
+                                                AppStrings.tr("⏺ Начать запись", "⏺ Start Recording")
+                                            },
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            ProDriveFeaturesManager.openInspectorRecordsFolder(context)
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.FolderOpen,
+                                            contentDescription = "Records Folder",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = AppStrings.tr("Папка", "Folder"),
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+
+                                if (isRecNow) {
+                                    Text(
+                                        text = AppStrings.tr(
+                                            "● Идёт запись в Music/SmartDriveSuite/Records...",
+                                            "● Recording to Music/SmartDriveSuite/Records..."
+                                        ),
+                                        color = accentAmber,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
                                     )
+                                }
+
+                                val recentRecords = remember(recordsVersion, isRecNow, dialogUiRevision) {
+                                    ProDriveFeaturesManager.getLastInspectorRecordings(context, limit = 5)
+                                }
+
+                                if (recentRecords.isNotEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = cardBorder.copy(alpha = 0.22f),
+                                        border = BorderStroke(1.dp, cardBorder),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = AppStrings.tr(
+                                                    "Сохранённые записи (${recentRecords.size}):",
+                                                    "Saved recordings (${recentRecords.size}):"
+                                                ),
+                                                color = textPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+
+                                            recentRecords.forEach { rec ->
+                                                val isPlayingThis = playingPath == rec.file.absolutePath
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .padding(end = 6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = rec.file.name,
+                                                            color = if (isPlayingThis) accentGreen else textPrimary,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = "${rec.displayDateTime} • ${rec.sizeKb} КБ",
+                                                            color = textSecondary,
+                                                            fontSize = 10.sp
+                                                        )
+                                                    }
+
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                    ) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                ProDriveFeaturesManager.togglePlayInspectorRecording(context, rec.file)
+                                                                dialogUiRevision++
+                                                            },
+                                                            modifier = Modifier.size(32.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (isPlayingThis) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                                                contentDescription = "Play/Stop",
+                                                                tint = if (isPlayingThis) accentAmber else accentBlue,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        }
+
+                                                        IconButton(
+                                                            onClick = {
+                                                                ProDriveFeaturesManager.shareInspectorRecording(context, rec.file)
+                                                            },
+                                                            modifier = Modifier.size(32.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Share,
+                                                                contentDescription = "Share",
+                                                                tint = textSecondary,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+
+                                                        IconButton(
+                                                            onClick = {
+                                                                ProDriveFeaturesManager.deleteInspectorRecording(context, rec.file)
+                                                                dialogUiRevision++
+                                                            },
+                                                            modifier = Modifier.size(32.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Delete,
+                                                                contentDescription = "Delete",
+                                                                tint = Color(0xFFF87171),
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -4268,6 +4485,17 @@ private fun SettingSlider(
             valueRange = range
         )
     }
+}
+
+private fun applyAudioControlMethod(context: Context, method: AudioControlMethod) {
+    SettingsStore.audioControlMethod = method
+    val newMax = VolumeController.getMaxVolumeSteps(context)
+    SettingsStore.maxVolumeSteps = newMax
+    val current = VolumeController.readCurrentSystemVolume(context).coerceIn(0, newMax)
+    SettingsStore.baseVolume = (current - SettingsStore.currentVolumeBoost).coerceIn(0, newMax)
+    SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else current
+    SettingsStore.save(context)
+    AppLog.i("AUDIO", "Режим аудиопотока переключён на ${method.name} (0..$newMax)")
 }
 
 private fun openOverlayPermission(context: Context) {
