@@ -6,7 +6,6 @@ import android.media.AudioManager
 import android.os.SystemClock
 import android.provider.Settings
 import com.smartvolume.pro.data.AppLog
-import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -23,7 +22,7 @@ object VolumeController {
     private var ignoreExternalUntilMs: Long = 0L
 
     fun getMaxVolumeSteps(context: Context): Int {
-        return if (HardwareInfo.isHeadUnit()) {
+        return if (SettingsStore.resolvedUseMcuAudio) {
             36
         } else {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -32,11 +31,13 @@ object VolumeController {
     }
 
     fun getDisplayVolume(context: Context): Int {
+        val maxSteps = getMaxVolumeSteps(context)
+        SettingsStore.maxVolumeSteps = maxSteps
         if (SettingsStore.isMuted) {
             SettingsStore.currentDisplayVolume = 0
             return 0
         }
-        val vol = readCurrentSystemVolume(context)
+        val vol = readCurrentSystemVolume(context).coerceIn(0, maxSteps)
         SettingsStore.currentDisplayVolume = vol
         return vol
     }
@@ -45,7 +46,7 @@ object VolumeController {
         val maxSteps = getMaxVolumeSteps(context)
         SettingsStore.maxVolumeSteps = maxSteps
         val currentVol = readCurrentSystemVolume(context)
-        if (SettingsStore.safeStartEnabled && currentVol > SettingsStore.safeStartVolume) {
+        if (SettingsStore.isSafeStartActive && currentVol > SettingsStore.safeStartVolume) {
             val safeTarget = SettingsStore.safeStartVolume.coerceIn(0, maxSteps)
             SettingsStore.baseVolume = safeTarget
             SettingsStore.currentVolumeBoost = 0
@@ -67,6 +68,7 @@ object VolumeController {
         if (current == lastAppliedVolume) return
 
         val maxSteps = getMaxVolumeSteps(context)
+        SettingsStore.maxVolumeSteps = maxSteps
         val newBase = (current - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
         SettingsStore.baseVolume = newBase
         SettingsStore.isMuted = (current == 0)
@@ -105,8 +107,10 @@ object VolumeController {
 
     fun stepVolume(context: Context, delta: Int, showUi: Boolean = true) {
         val maxSteps = getMaxVolumeSteps(context)
+        SettingsStore.maxVolumeSteps = maxSteps
+        val effectiveMax = if (SettingsStore.isValetModeActive) min(5, maxSteps) else maxSteps
         val current = readCurrentSystemVolume(context)
-        val target = (current + delta).coerceIn(0, maxSteps)
+        val target = (current + delta).coerceIn(0, effectiveMax)
 
         SettingsStore.isMuted = (target == 0)
         SettingsStore.baseVolume = (target - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
@@ -115,8 +119,18 @@ object VolumeController {
         SettingsStore.save(context)
     }
 
+    fun setExactVolume(context: Context, volume: Int, showUi: Boolean = false) {
+        val maxSteps = getMaxVolumeSteps(context)
+        SettingsStore.maxVolumeSteps = maxSteps
+        val clamped = volume.coerceIn(0, maxSteps)
+        SettingsStore.isMuted = (clamped == 0)
+        writeSystemVolume(context, clamped, showUi = showUi)
+    }
+
     fun toggleMute(context: Context) {
         val maxSteps = getMaxVolumeSteps(context)
+        SettingsStore.maxVolumeSteps = maxSteps
+        val effectiveMax = if (SettingsStore.isValetModeActive) min(5, maxSteps) else maxSteps
         if (!SettingsStore.isMuted) {
             val current = readCurrentSystemVolume(context)
             if (current > 0) {
@@ -127,7 +141,7 @@ object VolumeController {
             writeSystemVolume(context, 0, showUi = true)
         } else {
             SettingsStore.isMuted = false
-            val restore = (SettingsStore.baseVolume + SettingsStore.currentVolumeBoost).coerceIn(1, maxSteps)
+            val restore = (SettingsStore.baseVolume + SettingsStore.currentVolumeBoost).coerceIn(1, effectiveMax)
             manualGraceUntilMs = SystemClock.elapsedRealtime() + 4000L
             writeSystemVolume(context, restore, showUi = true)
         }
@@ -136,7 +150,7 @@ object VolumeController {
 
     fun readCurrentSystemVolume(context: Context): Int {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (HardwareInfo.isHeadUnit()) {
+        if (SettingsStore.resolvedUseMcuAudio) {
             val sysKeys = listOf("av_volume", "fyt_volume", "syu_volume", "fyt_volume_music")
             for (key in sysKeys) {
                 val v = try {
@@ -182,7 +196,7 @@ object VolumeController {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val flags = if (showUi) AudioManager.FLAG_SHOW_UI else 0
 
-        if (HardwareInfo.isHeadUnit()) {
+        if (SettingsStore.resolvedUseMcuAudio) {
             try {
                 am.setParameters("av_volume=$clamped")
                 am.setParameters("fyt_volume=$clamped")
