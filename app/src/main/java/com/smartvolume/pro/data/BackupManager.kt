@@ -21,6 +21,7 @@ object BackupManager {
 
         val audio = JSONObject().apply {
             put("isEnabled", SettingsStore.isEnabled)
+            put("audioControlMethod", SettingsStore.audioControlMethod.name)
             put("baseVolume", SettingsStore.baseVolume)
             put("activePreset", SettingsStore.activePreset.name)
             put("speedStep1", SettingsStore.speedStep1)
@@ -34,7 +35,6 @@ object BackupManager {
             put("speedSourceMode", SettingsStore.speedSourceMode.name)
             put("safeStartEnabled", SettingsStore.safeStartEnabled)
             put("safeStartVolume", SettingsStore.safeStartVolume)
-            put("trafficLightMuteEnabled", SettingsStore.trafficLightMuteEnabled)
             put("dynamicBassEnabled", SettingsStore.dynamicBassEnabled)
             put("radarDuckingEnabled", SettingsStore.radarDuckingEnabled)
         }
@@ -183,6 +183,7 @@ object BackupManager {
 
             root.optJSONObject("audio")?.let { a ->
                 SettingsStore.isEnabled = a.optBoolean("isEnabled", SettingsStore.isEnabled)
+                runCatching { SettingsStore.audioControlMethod = AudioControlMethod.valueOf(a.optString("audioControlMethod")) }
                 SettingsStore.baseVolume = a.optInt("baseVolume", SettingsStore.baseVolume)
                 runCatching { SettingsStore.activePreset = PresetMode.valueOf(a.optString("activePreset")) }
                 SettingsStore.speedStep1 = a.optInt("speedStep1", SettingsStore.speedStep1)
@@ -196,7 +197,6 @@ object BackupManager {
                 runCatching { SettingsStore.speedSourceMode = SpeedSourceMode.valueOf(a.optString("speedSourceMode")) }
                 SettingsStore.safeStartEnabled = a.optBoolean("safeStartEnabled", SettingsStore.safeStartEnabled)
                 SettingsStore.safeStartVolume = a.optInt("safeStartVolume", SettingsStore.safeStartVolume)
-                SettingsStore.trafficLightMuteEnabled = a.optBoolean("trafficLightMuteEnabled", SettingsStore.trafficLightMuteEnabled)
                 SettingsStore.dynamicBassEnabled = a.optBoolean("dynamicBassEnabled", SettingsStore.dynamicBassEnabled)
                 SettingsStore.radarDuckingEnabled = a.optBoolean("radarDuckingEnabled", SettingsStore.radarDuckingEnabled)
             }
