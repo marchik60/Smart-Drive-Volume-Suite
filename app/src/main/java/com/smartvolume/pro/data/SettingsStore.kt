@@ -25,7 +25,7 @@ enum class OverlayOrientation { VERTICAL, HORIZONTAL }
 enum class SnapAnchor { LEFT, CENTER_V, RIGHT, TOP, CENTER_H, BOTTOM }
 enum class ThemeScheduleMode { BY_TIME, BY_SUN, MANUAL }
 enum class ScreenOrientationMode { AUTO, LANDSCAPE, PORTRAIT }
-enum class AudioControlMethod { FYT_MCU, STANDARD_STREAM }
+enum class AudioControlMethod { AUTO, FYT_MCU, STANDARD_STREAM }
 
 data class NavAnchorPoint(
     val name: String,
@@ -55,7 +55,14 @@ object SettingsStore {
     // --- Звук (FREE) ---
     var isEnabled by mutableStateOf(true)
     var appLanguage by mutableStateOf(AppLanguage.AUTO)
-    var audioControlMethod by mutableStateOf(AudioControlMethod.STANDARD_STREAM)
+    var audioControlMethod by mutableStateOf(AudioControlMethod.AUTO)
+
+    val resolvedUseMcuAudio: Boolean
+        get() = when (audioControlMethod) {
+            AudioControlMethod.FYT_MCU -> true
+            AudioControlMethod.STANDARD_STREAM -> false
+            AudioControlMethod.AUTO -> HardwareInfo.isHeadUnit()
+        }
 
     var baseVolume by mutableIntStateOf(12)
     var currentDisplayVolume by mutableIntStateOf(12)
@@ -270,7 +277,10 @@ object SettingsStore {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         ProLicenseManager.loadLicenseState(context)
 
-        audioControlMethod = if (HardwareInfo.isHeadUnit()) AudioControlMethod.FYT_MCU else AudioControlMethod.STANDARD_STREAM
+        audioControlMethod = runCatching {
+            AudioControlMethod.valueOf(sp.getString("audioControlMethod", "AUTO")!!)
+        }.getOrDefault(AudioControlMethod.AUTO)
+
         isEnabled = sp.getBoolean("isEnabled", true)
         appLanguage = runCatching { AppLanguage.valueOf(sp.getString("appLanguage", "AUTO")!!) }.getOrDefault(AppLanguage.AUTO)
         baseVolume = sp.getInt("baseVolume", 12)
@@ -370,6 +380,7 @@ object SettingsStore {
 
         val snapEnabled = isEnabled
         val snapLang = appLanguage.name
+        val snapAudioMethod = audioControlMethod.name
         val snapBaseVol = baseVolume
         val snapSrcMode = speedSourceMode.name
         val snapPreset = activePreset.name
@@ -449,6 +460,7 @@ object SettingsStore {
                 sp.edit().apply {
                     putBoolean("isEnabled", snapEnabled)
                     putString("appLanguage", snapLang)
+                    putString("audioControlMethod", snapAudioMethod)
                     putInt("baseVolume", snapBaseVol)
                     putString("speedSourceMode", snapSrcMode)
                     putString("activePreset", snapPreset)
