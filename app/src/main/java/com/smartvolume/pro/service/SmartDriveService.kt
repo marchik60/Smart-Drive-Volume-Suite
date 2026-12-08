@@ -91,6 +91,7 @@ class SmartDriveService : Service(), LocationListener {
     private var stoppedSince = 0L
     private var isTrafficMuted = false
     private var speedOver20Since = 0L
+    private var lastSpeedHotspotTriggerTime = 0L
     private var lastNotifText = ""
 
     private var overlayVolText: TextView? = null
@@ -464,6 +465,7 @@ class SmartDriveService : Service(), LocationListener {
             !HardwareInfo.isHeadUnit() &&
             !SettingsStore.isHotspotActive
         ) {
+            lastSpeedHotspotTriggerTime = lastGpsTime
             HotspotController.triggerHotspotToggle(this, true)
         }
     }
@@ -540,10 +542,11 @@ class SmartDriveService : Service(), LocationListener {
         ProDriveFeaturesManager.checkValetGeofence(this)
         ProDriveFeaturesManager.recordTelemetrySample(this, calibratedSpeed)
 
-        if (!HardwareInfo.isHeadUnit() && SettingsStore.isAutoHotspotOnSpeed20Active && !SettingsStore.isHotspotActive && canValid) {
+        if (!HardwareInfo.isHeadUnit() && SettingsStore.isAutoHotspotOnSpeed20Active && !SettingsStore.isHotspotActive) {
             if (calibratedSpeed > 20f) {
                 if (speedOver20Since == 0L) speedOver20Since = now
-                if ((now - speedOver20Since) > 4000L) {
+                if ((now - speedOver20Since) > 4000L && (now - lastSpeedHotspotTriggerTime) > 15_000L) {
+                    lastSpeedHotspotTriggerTime = now
                     HotspotController.triggerHotspotToggle(this, true)
                 }
             } else {
@@ -578,8 +581,6 @@ class SmartDriveService : Service(), LocationListener {
                 showFloatingOverlay()
             }
 
-            val dispVol = VolumeController.getDisplayVolume(this)
-            overlayVolText?.text = if (SettingsStore.isMuted || dispVol == 0) "MUTE" else "$dispVol"
             overlayPinBtn?.text = if (effectivePinned) "📌" else "🔓"
 
             val newMarquee = if (SettingsStore.isOverlayTrackMarqueeActive) {
@@ -610,7 +611,10 @@ class SmartDriveService : Service(), LocationListener {
             SettingsStore.currentVolumeBoost = 0
             val curVol = VolumeController.getDisplayVolume(this)
             if (curVol > 5) {
-                VolumeController.stepVolume(this, -1, showUi = false)
+                val stepsDown = (curVol - 5).coerceAtMost(4)
+                repeat(stepsDown) {
+                    VolumeController.stepVolume(this, -1, showUi = false)
+                }
             }
         } else if (!SettingsStore.isEnabled) {
             SettingsStore.currentVolumeBoost = 0
@@ -635,6 +639,11 @@ class SmartDriveService : Service(), LocationListener {
             val baseSpeedBoost = SettingsStore.calculateTargetBoost(calibratedSpeed)
             val effectiveBoost = if (isTrafficMuted) (baseSpeedBoost - 2) else baseSpeedBoost
             VolumeController.applyAutoVolumeTick(this, effectiveBoost)
+        }
+
+        if (SettingsStore.overlayEnabled) {
+            val dispVol = VolumeController.getDisplayVolume(this)
+            overlayVolText?.text = if (SettingsStore.isMuted || dispVol == 0) "MUTE" else "$dispVol"
         }
 
         val newNotifText = buildNotificationText()
@@ -897,6 +906,7 @@ class SmartDriveService : Service(), LocationListener {
                         if (SettingsStore.isProActive) {
                             SettingsStore.overlayPinned = !SettingsStore.overlayPinned
                             SettingsStore.save(this)
+                            overlayPinBtn?.text = if (SettingsStore.overlayPinned) "📌" else "🔓"
                         }
                     }
                     overlayPinBtn = pinBtn
@@ -1050,29 +1060,36 @@ class SmartDriveService : Service(), LocationListener {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val allowBgSensitiveTypes = !fromBoot || Settings.canDrawOverlays(this)
-            var serviceTypes = 0
-            var grantedMicType = false
-            if (allowBgSensitiveTypes) {
-                val hasLoc = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            val hasLoc = allowBgSensitiveTypes && (
+                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
                     ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                if (hasLoc) serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-                if (hasMic) {
-                    serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                    grantedMicType = true
-                }
-            }
+                )
+            val hasMic = allowBgSensitiveTypes &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+            var serviceTypes = 0
+            if (hasLoc) serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            if (hasMic) serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+
             try {
                 if (serviceTypes != 0) {
                     startForeground(NOTIFICATION_ID, notification, serviceTypes)
-                    hasActiveMicFgsType = grantedMicType
+                    hasActiveMicFgsType = hasMic
                 } else {
                     startForeground(NOTIFICATION_ID, notification)
                     hasActiveMicFgsType = false
                 }
             } catch (_: Throwable) {
                 hasActiveMicFgsType = false
-                runCatching { startForeground(NOTIFICATION_ID, notification) }
+                try {
+                    if (hasLoc) {
+                        startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+                    } else {
+                        startForeground(NOTIFICATION_ID, notification)
+                    }
+                } catch (_: Throwable) {
+                    runCatching { startForeground(NOTIFICATION_ID, notification) }
+                }
             }
         } else {
             hasActiveMicFgsType = true
@@ -1087,17 +1104,17 @@ class SmartDriveService : Service(), LocationListener {
         ProDriveFeaturesManager.releaseAudioEffects()
         ProDriveFeaturesManager.stopInspectorRecording()
         runCatching { voiceEngine?.stop() }
+        isVoiceEngineStarted = false
         runCatching { CarFinderHelper.releaseBluetoothProxies(this) }
-        try {
-            unregisterReceiver(canSpeedReceiver)
-            unregisterReceiver(driveEventsReceiver)
-            unregisterReceiver(externalVolumeReceiver)
-            locationManager.removeUpdates(this)
-            if (isGnssRegistered) {
-                locationManager.unregisterGnssStatusCallback(gnssCallback)
-                isGnssRegistered = false
-            }
-        } catch (_: Throwable) { }
+        runCatching { unregisterReceiver(canSpeedReceiver) }
+        runCatching { unregisterReceiver(driveEventsReceiver) }
+        runCatching { unregisterReceiver(externalVolumeReceiver) }
+        runCatching { locationManager.removeUpdates(this) }
+        isGpsListening = false
+        if (isGnssRegistered) {
+            runCatching { locationManager.unregisterGnssStatusCallback(gnssCallback) }
+            isGnssRegistered = false
+        }
         super.onDestroy()
     }
 
