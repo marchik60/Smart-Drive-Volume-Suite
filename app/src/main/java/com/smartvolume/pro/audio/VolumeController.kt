@@ -9,6 +9,9 @@ import android.os.BatteryManager
 import android.os.SystemClock
 import android.provider.Settings
 import com.smartvolume.pro.data.AppLog
+import com.smartvolume.pro.data.AppStrings
+import com.smartvolume.pro.data.AudioControlMethod
+import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import java.io.File
 import kotlin.math.min
@@ -25,12 +28,80 @@ object VolumeController {
     @Volatile
     private var ignoreExternalUntilMs: Long = 0L
 
+    fun resolveAndroidStream(method: AudioControlMethod = SettingsStore.audioControlMethod): Int {
+        return when (method) {
+            AudioControlMethod.STREAM_VOICE_CALL -> AudioManager.STREAM_VOICE_CALL
+            AudioControlMethod.STREAM_SYSTEM -> AudioManager.STREAM_SYSTEM
+            AudioControlMethod.STREAM_RING -> AudioManager.STREAM_RING
+            AudioControlMethod.STREAM_ALARM -> AudioManager.STREAM_ALARM
+            AudioControlMethod.STREAM_NOTIFICATION -> AudioManager.STREAM_NOTIFICATION
+            AudioControlMethod.AUTO,
+            AudioControlMethod.FYT_MCU,
+            AudioControlMethod.STANDARD_STREAM -> AudioManager.STREAM_MUSIC
+        }
+    }
+
+    fun getAudioMethodShortLabel(method: AudioControlMethod = SettingsStore.audioControlMethod): String {
+        return when (method) {
+            AudioControlMethod.AUTO -> AppStrings.tr(
+                "Авто (${if (HardwareInfo.isHeadUnit()) "FYT MCU" else "Музыка"})",
+                "Auto (${if (HardwareInfo.isHeadUnit()) "FYT MCU" else "Music"})"
+            )
+            AudioControlMethod.FYT_MCU -> "FYT MCU"
+            AudioControlMethod.STANDARD_STREAM -> AppStrings.tr("Мультимедиа", "Media")
+            AudioControlMethod.STREAM_VOICE_CALL -> AppStrings.tr("Вызов", "Voice Call")
+            AudioControlMethod.STREAM_SYSTEM -> AppStrings.tr("Система", "System")
+            AudioControlMethod.STREAM_RING -> AppStrings.tr("Звонок", "Ring")
+            AudioControlMethod.STREAM_ALARM -> AppStrings.tr("Будильник", "Alarm")
+            AudioControlMethod.STREAM_NOTIFICATION -> AppStrings.tr("Уведомления", "Notifications")
+        }
+    }
+
+    fun getAudioMethodFullLabel(method: AudioControlMethod): String {
+        return when (method) {
+            AudioControlMethod.AUTO -> AppStrings.tr(
+                "Авто (${if (HardwareInfo.isHeadUnit()) "FYT MCU 0..36" else "Музыка"})",
+                "Auto (${if (HardwareInfo.isHeadUnit()) "FYT MCU 0..36" else "Music"})"
+            )
+            AudioControlMethod.FYT_MCU -> AppStrings.tr(
+                "FYT MCU / CAN (0..36)",
+                "FYT MCU / CAN (0..36)"
+            )
+            AudioControlMethod.STANDARD_STREAM -> AppStrings.tr(
+                "Мультимедиа (STREAM_MUSIC)",
+                "Media (STREAM_MUSIC)"
+            )
+            AudioControlMethod.STREAM_VOICE_CALL -> AppStrings.tr(
+                "Голосовой вызов (STREAM_VOICE_CALL)",
+                "Voice Call (STREAM_VOICE_CALL)"
+            )
+            AudioControlMethod.STREAM_SYSTEM -> AppStrings.tr(
+                "Системные звуки (STREAM_SYSTEM)",
+                "System Sounds (STREAM_SYSTEM)"
+            )
+            AudioControlMethod.STREAM_RING -> AppStrings.tr(
+                "Звонок (STREAM_RING)",
+                "Ringtone (STREAM_RING)"
+            )
+            AudioControlMethod.STREAM_ALARM -> AppStrings.tr(
+                "Будильник (STREAM_ALARM)",
+                "Alarm (STREAM_ALARM)"
+            )
+            AudioControlMethod.STREAM_NOTIFICATION -> AppStrings.tr(
+                "Уведомления (STREAM_NOTIFICATION)",
+                "Notifications (STREAM_NOTIFICATION)"
+            )
+        }
+    }
+
     fun getMaxVolumeSteps(context: Context): Int {
         return if (SettingsStore.resolvedUseMcuAudio) {
             36
         } else {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(15)
+            val stream = resolveAndroidStream()
+            val minFallback = if (stream == AudioManager.STREAM_MUSIC) 15 else 1
+            am.getStreamMaxVolume(stream).coerceAtLeast(minFallback)
         }
     }
 
@@ -187,7 +258,8 @@ object VolumeController {
             return ((streamCur.toFloat() / streamMax.toFloat()) * 36f).roundToInt().coerceIn(0, 36)
         }
 
-        return am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val stream = resolveAndroidStream()
+        return am.getStreamVolume(stream)
     }
 
     private fun writeSystemVolume(context: Context, volume: Int, showUi: Boolean) {
@@ -227,8 +299,9 @@ object VolumeController {
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, mappedStream, flags)
             } catch (_: Exception) { }
         } else {
+            val stream = resolveAndroidStream()
             try {
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, clamped, flags)
+                am.setStreamVolume(stream, clamped, flags)
             } catch (_: Exception) { }
         }
     }
