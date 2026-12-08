@@ -1,12 +1,16 @@
 package com.smartvolume.pro.audio
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioManager
+import android.os.BatteryManager
 import android.os.SystemClock
 import android.provider.Settings
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.SettingsStore
+import java.io.File
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -227,5 +231,92 @@ object VolumeController {
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, clamped, flags)
             } catch (_: Exception) { }
         }
+    }
+
+    fun normalizeVoltage(raw: Float): Float? {
+        if (raw.isNaN() || raw.isInfinite() || raw <= 0f) return null
+        val volts = when {
+            raw in 6.0f..32.0f -> raw
+            raw in 60f..320f -> raw / 10f
+            raw in 600f..3200f -> raw / 100f
+            raw in 6000f..32000f -> raw / 1000f
+            else -> return null
+        }
+        return if (volts in 6.0f..32.0f) {
+            (volts * 10f).roundToInt() / 10f
+        } else {
+            null
+        }
+    }
+
+    fun readVehicleVoltage(context: Context): Pair<Float, String>? {
+        val sysKeys = listOf(
+            "car_voltage", "mcu_voltage", "battery_voltage",
+            "acc_voltage", "fyt_voltage", "syu_voltage", "tw_voltage"
+        )
+        for (key in sysKeys) {
+            val sysRaw = runCatching { Settings.System.getString(context.contentResolver, key) }.getOrNull()
+            sysRaw?.trim()?.replace(",", ".")?.toFloatOrNull()?.let { v ->
+                normalizeVoltage(v)?.let { return it to "SYS" }
+            }
+            val globRaw = runCatching { Settings.Global.getString(context.contentResolver, key) }.getOrNull()
+            globRaw?.trim()?.replace(",", ".")?.toFloatOrNull()?.let { v ->
+                normalizeVoltage(v)?.let { return it to "SYS" }
+            }
+        }
+
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val mcuKeys = listOf("car_voltage", "mcu_voltage", "voltage", "battery_voltage", "acc_voltage")
+        for (key in mcuKeys) {
+            val raw = runCatching { am.getParameters(key) }.getOrNull().orEmpty()
+            val cleaned = raw.substringAfter("=", raw)
+                .replace("V", "", ignoreCase = true)
+                .replace("В", "", ignoreCase = true)
+                .replace(",", ".")
+                .trim()
+            cleaned.toFloatOrNull()?.let { v ->
+                normalizeVoltage(v)?.let { return it to "MCU" }
+            }
+        }
+
+        val propKeys = listOf(
+            "sys.fyt.voltage", "persist.fyt.voltage",
+            "sys.syu.voltage", "sys.car.voltage", "sys.mcu.voltage"
+        )
+        for (prop in propKeys) {
+            val propVal = readSystemProperty(prop)
+            propVal?.replace(",", ".")?.toFloatOrNull()?.let { v ->
+                normalizeVoltage(v)?.let { return it to "MCU" }
+            }
+        }
+
+        val sysfsPaths = listOf(
+            "/sys/class/mcu/voltage",
+            "/sys/devices/platform/mcu/voltage",
+            "/proc/mcu_voltage"
+        )
+        for (path in sysfsPaths) {
+            val text = runCatching { File(path).takeIf { it.canRead() }?.readText()?.trim() }.getOrNull()
+            text?.replace(",", ".")?.toFloatOrNull()?.let { v ->
+                normalizeVoltage(v)?.let { return it to "MCU" }
+            }
+        }
+
+        val batIntent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val mv = batIntent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1) ?: -1
+        normalizeVoltage(mv.toFloat())?.let { return it to "BAT" }
+
+        return null
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun readSystemProperty(key: String): String? {
+        return runCatching {
+            val clazz = Class.forName("android.os.SystemProperties")
+            val getMethod = clazz.getMethod("get", String::class.java, String::class.java)
+            (getMethod.invoke(null, key, "") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
     }
 }
