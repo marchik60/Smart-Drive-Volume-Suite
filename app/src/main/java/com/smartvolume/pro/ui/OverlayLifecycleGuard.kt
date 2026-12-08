@@ -28,7 +28,6 @@ class OverlayLifecycleGuard(private val context: Context) {
         val currentParams = layoutParams
 
         if (currentView != null && currentParams != null && currentView.isAttachedToWindow) {
-            // Обновляем параметры на месте без пересоздания окна
             val clamped = clampCoordinates(x, y, currentView)
             currentParams.x = clamped.first
             currentParams.y = clamped.second
@@ -63,6 +62,17 @@ class OverlayLifecycleGuard(private val context: Context) {
         }
 
         val newView = viewFactory()
+        newView.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val p = layoutParams ?: return@addOnLayoutChangeListener
+            if (!v.isAttachedToWindow || v.width <= 0 || v.height <= 0) return@addOnLayoutChangeListener
+            val clamped = clampCoordinates(p.x, p.y, v)
+            if (clamped.first != p.x || clamped.second != p.y) {
+                p.x = clamped.first
+                p.y = clamped.second
+                runCatching { windowManager.updateViewLayout(v, p) }
+            }
+        }
+
         try {
             windowManager.addView(newView, params)
             attachedView = newView
@@ -103,8 +113,10 @@ class OverlayLifecycleGuard(private val context: Context) {
 
     private fun clampCoordinates(x: Int, y: Int, view: View): Pair<Int, Int> {
         val metrics = context.resources.displayMetrics
-        val maxX = (metrics.widthPixels - view.width.coerceAtLeast(60)).coerceAtLeast(0)
-        val maxY = (metrics.heightPixels - view.height.coerceAtLeast(60)).coerceAtLeast(0)
+        val viewW = if (view.width > 0) view.width else view.measuredWidth.coerceAtLeast(60)
+        val viewH = if (view.height > 0) view.height else view.measuredHeight.coerceAtLeast(60)
+        val maxX = (metrics.widthPixels - viewW).coerceAtLeast(0)
+        val maxY = (metrics.heightPixels - viewH).coerceAtLeast(0)
         return x.coerceIn(0, maxX) to y.coerceIn(0, maxY)
     }
 }
