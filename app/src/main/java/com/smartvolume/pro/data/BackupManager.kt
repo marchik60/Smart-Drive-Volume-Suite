@@ -272,4 +272,3 @@ object BackupManager {
         }
     }
 }
-}
