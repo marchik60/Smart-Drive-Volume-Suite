@@ -66,7 +66,7 @@ import kotlin.math.round
 class SmartDriveService : Service(), LocationListener {
 
     companion object {
-        private const val CHANNEL_ID = "smart_drive_suite_channel"
+        private const val CHANNEL_ID = "smart_drive_suite_channel_v2"
         private const val NOTIFICATION_ID = 1001
         const val ACTION_RELOAD_VOICE = "com.smartvolume.pro.ACTION_RELOAD_VOICE"
         const val ACTION_STOP_SERVICE = "com.smartvolume.pro.ACTION_STOP_SERVICE"
@@ -720,9 +720,9 @@ class SmartDriveService : Service(), LocationListener {
 
         val newNotifText = buildNotificationText()
         val desiredIconKey = if (SettingsStore.voltageMonitorEnabled) {
-            "${formatVoltageValue()}|${AppStrings.tr("В", "V")}"
+            "VOLT:${formatVoltageValue()}|${AppStrings.tr("В", "V")}"
         } else {
-            ""
+            "STD"
         }
         if (newNotifText != lastNotifText || desiredIconKey != lastNotifVoltageIconKey) {
             lastNotifText = newNotifText
@@ -1088,13 +1088,13 @@ class SmartDriveService : Service(), LocationListener {
 
     private fun getStatusBarSmallIcon(): IconCompat {
         if (!SettingsStore.voltageMonitorEnabled) {
-            lastNotifVoltageIconKey = ""
+            lastNotifVoltageIconKey = "STD"
             cachedVoltageIcon = null
             return IconCompat.createWithResource(this, android.R.drawable.ic_lock_silent_mode_off)
         }
         val vStr = formatVoltageValue()
         val unitStr = AppStrings.tr("В", "V")
-        val cacheKey = "$vStr|$unitStr"
+        val cacheKey = "VOLT:$vStr|$unitStr"
         cachedVoltageIcon?.let { existing ->
             if (lastNotifVoltageIconKey == cacheKey) return existing
         }
@@ -1105,7 +1105,7 @@ class SmartDriveService : Service(), LocationListener {
     }
 
     private fun createVoltageStatusBarIcon(voltageText: String, unitText: String): IconCompat {
-        val sizePx = 72
+        val sizePx = 96
         val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
@@ -1113,18 +1113,18 @@ class SmartDriveService : Service(), LocationListener {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textSize = if (voltageText.length >= 4) 30f else 34f
+            textSize = if (voltageText.length >= 4) 38f else 44f
         }
 
         val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textSize = 20f
+            textSize = 26f
         }
 
-        canvas.drawText(voltageText, sizePx / 2f, 34f, valuePaint)
-        canvas.drawText(unitText, sizePx / 2f, 62f, unitPaint)
+        canvas.drawText(voltageText, sizePx / 2f, 44f, valuePaint)
+        canvas.drawText(unitText, sizePx / 2f, 80f, unitPaint)
 
         return IconCompat.createWithBitmap(bitmap)
     }
@@ -1163,15 +1163,25 @@ class SmartDriveService : Service(), LocationListener {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val smallIcon = getStatusBarSmallIcon()
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Smart Drive Suite v. 2.0")
             .setContentText(text)
-            .setSmallIcon(getStatusBarSmallIcon())
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+
+        // Для DUDU / FYT статус-баров: сначала пробуем IconCompat; если smallIcon не применился, ставим системную иконку
+        runCatching {
+            builder.setSmallIcon(smallIcon)
+        }.onFailure {
+            builder.setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
+        }
+
+        return builder.build()
     }
 
     private fun startForegroundNotification(fromBoot: Boolean) {
@@ -1179,8 +1189,13 @@ class SmartDriveService : Service(), LocationListener {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
                 nm.createNotificationChannel(
-                    NotificationChannel(CHANNEL_ID, "Smart Drive Suite v. 2.0", NotificationManager.IMPORTANCE_LOW).apply {
-                        setShowBadge(false)
+                    NotificationChannel(
+                        CHANNEL_ID,
+                        "Smart Drive Suite v. 2.0",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    ).apply {
+                        setShowBadge(true)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     }
                 )
             }
