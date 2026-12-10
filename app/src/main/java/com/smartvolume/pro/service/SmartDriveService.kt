@@ -15,11 +15,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.location.GnssStatus
 import android.location.Location
@@ -39,12 +35,13 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import androidx.core.graphics.drawable.IconCompat
 import com.smartvolume.pro.MainActivity
+import com.smartvolume.pro.R
 import com.smartvolume.pro.audio.MediaControlManager
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
@@ -96,18 +93,17 @@ class SmartDriveService : Service(), LocationListener {
     private var speedOver20Since = 0L
     private var lastSpeedHotspotTriggerTime = 0L
     private var lastNotifText = ""
+    private var lastNotifSmallIconRes = 0
 
     private var lastCanVoltageTime = 0L
     private var lastCanVoltage = 0f
     private var lastVoltagePollTime = 0L
-    private var lastNotifVoltageIconKey = ""
-    private var cachedVoltageIcon: IconCompat? = null
 
     private var overlayVolText: TextView? = null
-    private var overlayPinBtn: TextView? = null
+    private var overlayPinBtn: ImageView? = null
     private var overlayMarqueeText: TextView? = null
-    private var btnPrevTrack: TextView? = null
-    private var btnNextTrack: TextView? = null
+    private var btnPrevTrack: ImageView? = null
+    private var btnNextTrack: ImageView? = null
     private var lastOverlayScale = 1.0f
     private var lastOverlayAlpha = 0.92f
     private var lastOverlayOrientation = OverlayOrientation.VERTICAL
@@ -653,7 +649,9 @@ class SmartDriveService : Service(), LocationListener {
                 showFloatingOverlay()
             }
 
-            overlayPinBtn?.text = if (effectivePinned) "📌" else "🔓"
+            overlayPinBtn?.setImageResource(
+                if (effectivePinned) R.drawable.ic_ov_pin_locked else R.drawable.ic_ov_pin_unlocked
+            )
 
             val newMarquee = if (SettingsStore.isOverlayTrackMarqueeActive) {
                 ProDriveFeaturesManager.queryCurrentTrackMarquee(this)
@@ -719,13 +717,10 @@ class SmartDriveService : Service(), LocationListener {
         }
 
         val newNotifText = buildNotificationText()
-        val desiredIconKey = if (SettingsStore.voltageMonitorEnabled) {
-            "VOLT:${formatVoltageValue()}|${AppStrings.tr("В", "V")}"
-        } else {
-            "STD"
-        }
-        if (newNotifText != lastNotifText || desiredIconKey != lastNotifVoltageIconKey) {
+        val desiredSmallIconRes = resolveStatusBarSmallIconRes()
+        if (newNotifText != lastNotifText || desiredSmallIconRes != lastNotifSmallIconRes) {
             lastNotifText = newNotifText
+            lastNotifSmallIconRes = desiredSmallIconRes
             runCatching {
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(NOTIFICATION_ID, buildNotification(newNotifText))
@@ -833,6 +828,25 @@ class SmartDriveService : Service(), LocationListener {
         return x to y
     }
 
+    private fun makeIconBtn(
+        drawableRes: Int,
+        tintColor: Int,
+        scale: Float,
+        onClick: () -> Unit
+    ): ImageView = ImageView(this).apply {
+        setImageResource(drawableRes)
+        setColorFilter(tintColor)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        val size = (34 * scale).toInt().coerceAtLeast(24)
+        val pad = (7 * scale).toInt().coerceAtLeast(4)
+        layoutParams = LinearLayout.LayoutParams(size, size).apply {
+            val margin = (2 * scale).toInt()
+            setMargins(margin, margin, margin, margin)
+        }
+        setPadding(pad, pad, pad, pad)
+        setOnClickListener { onClick() }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun showFloatingOverlay() {
         if (!Settings.canDrawOverlays(this)) return
@@ -904,7 +918,7 @@ class SmartDriveService : Service(), LocationListener {
                         }
                     }
 
-                    fun makeBtn(label: String, colorOverride: Int? = null, onClick: () -> Unit): TextView = TextView(this).apply {
+                    fun makeTextBtn(label: String, colorOverride: Int? = null, onClick: () -> Unit): TextView = TextView(this).apply {
                         text = label
                         textSize = 18f * sc
                         setTextColor(colorOverride ?: textColorInt)
@@ -921,15 +935,19 @@ class SmartDriveService : Service(), LocationListener {
                         setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
                     }
 
-                    val settingsBtn = makeBtn("⚙️", accentColorInt) {
+                    val settingsBtn = makeIconBtn(R.drawable.ic_ov_settings, accentColorInt, sc) {
                         openAppSettings()
                     }
 
                     val initialMusicVis = if (MediaControlManager.isAnyMusicPlaying(this)) View.VISIBLE else View.GONE
-                    val prevBtn = makeBtn("⏮") { MediaControlManager.previousTrack(this) }.apply {
+                    val prevBtn = makeIconBtn(R.drawable.ic_ov_prev, textColorInt, sc) {
+                        MediaControlManager.previousTrack(this)
+                    }.apply {
                         visibility = initialMusicVis
                     }
-                    val nextBtn = makeBtn("⏭") { MediaControlManager.nextTrack(this) }.apply {
+                    val nextBtn = makeIconBtn(R.drawable.ic_ov_next, textColorInt, sc) {
+                        MediaControlManager.nextTrack(this)
+                    }.apply {
                         visibility = initialMusicVis
                     }
                     btnPrevTrack = prevBtn
@@ -951,12 +969,12 @@ class SmartDriveService : Service(), LocationListener {
                     }
                     overlayMarqueeText = marqueeView
 
-                    val btnMinus = makeBtn("−") {
+                    val btnMinus = makeTextBtn("−") {
                         VolumeController.stepVolume(this, -1, showUi = true)
                         val v = VolumeController.getDisplayVolume(this)
                         overlayVolText?.text = if (SettingsStore.isMuted || v == 0) "MUTE" else "$v"
                     }
-                    val btnPlus = makeBtn("+") {
+                    val btnPlus = makeTextBtn("+") {
                         VolumeController.stepVolume(this, 1, showUi = true)
                         val v = VolumeController.getDisplayVolume(this)
                         overlayVolText?.text = if (SettingsStore.isMuted || v == 0) "MUTE" else "$v"
@@ -973,17 +991,23 @@ class SmartDriveService : Service(), LocationListener {
                     }
                     overlayVolText = volLabel
 
-                    val btnMute = makeBtn("🔇") {
+                    val btnMute = makeIconBtn(R.drawable.ic_ov_mute, textColorInt, sc) {
                         VolumeController.toggleMute(this)
                         val v = VolumeController.getDisplayVolume(this)
                         overlayVolText?.text = if (SettingsStore.isMuted || v == 0) "MUTE" else "$v"
                     }
 
-                    val pinBtn = makeBtn(if (effectivePinned) "📌" else "🔓", accentColorInt) {
+                    val pinRes = if (effectivePinned) R.drawable.ic_ov_pin_locked else R.drawable.ic_ov_pin_unlocked
+                    val pinBtn = makeIconBtn(pinRes, accentColorInt, sc) {
                         if (SettingsStore.isProActive) {
                             SettingsStore.overlayPinned = !SettingsStore.overlayPinned
                             SettingsStore.save(this)
-                            overlayPinBtn?.text = if (SettingsStore.overlayPinned) "📌" else "🔓"
+                            val nextPinRes = if (SettingsStore.overlayPinned) {
+                                R.drawable.ic_ov_pin_locked
+                            } else {
+                                R.drawable.ic_ov_pin_unlocked
+                            }
+                            overlayPinBtn?.setImageResource(nextPinRes)
                         }
                     }
                     overlayPinBtn = pinBtn
@@ -1086,47 +1110,12 @@ class SmartDriveService : Service(), LocationListener {
         return if (v in 6.0f..32.0f) String.format(Locale.US, "%.1f", v) else "--.-"
     }
 
-    private fun getStatusBarSmallIcon(): IconCompat {
-        if (!SettingsStore.voltageMonitorEnabled) {
-            lastNotifVoltageIconKey = "STD"
-            cachedVoltageIcon = null
-            return IconCompat.createWithResource(this, android.R.drawable.ic_lock_silent_mode_off)
+    private fun resolveStatusBarSmallIconRes(): Int {
+        return if (SettingsStore.voltageMonitorEnabled) {
+            R.drawable.ic_notif_voltage
+        } else {
+            R.drawable.ic_notif_drive
         }
-        val vStr = formatVoltageValue()
-        val unitStr = AppStrings.tr("В", "V")
-        val cacheKey = "VOLT:$vStr|$unitStr"
-        cachedVoltageIcon?.let { existing ->
-            if (lastNotifVoltageIconKey == cacheKey) return existing
-        }
-        val icon = createVoltageStatusBarIcon(vStr, unitStr)
-        lastNotifVoltageIconKey = cacheKey
-        cachedVoltageIcon = icon
-        return icon
-    }
-
-    private fun createVoltageStatusBarIcon(voltageText: String, unitText: String): IconCompat {
-        val sizePx = 96
-        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-
-        val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textSize = if (voltageText.length >= 4) 38f else 44f
-        }
-
-        val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textSize = 26f
-        }
-
-        canvas.drawText(voltageText, sizePx / 2f, 44f, valuePaint)
-        canvas.drawText(unitText, sizePx / 2f, 80f, unitPaint)
-
-        return IconCompat.createWithBitmap(bitmap)
     }
 
     private fun buildNotificationText(): String {
@@ -1163,8 +1152,11 @@ class SmartDriveService : Service(), LocationListener {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val smallIcon = getStatusBarSmallIcon()
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        val smallIconRes = resolveStatusBarSmallIconRes()
+        lastNotifSmallIconRes = smallIconRes
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(smallIconRes)
             .setContentTitle("Smart Drive Suite v. 2.0")
             .setContentText(text)
             .setContentIntent(pendingIntent)
@@ -1173,15 +1165,7 @@ class SmartDriveService : Service(), LocationListener {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-
-        // Для DUDU / FYT статус-баров: сначала пробуем IconCompat; если smallIcon не применился, ставим системную иконку
-        runCatching {
-            builder.setSmallIcon(smallIcon)
-        }.onFailure {
-            builder.setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
-        }
-
-        return builder.build()
+            .build()
     }
 
     private fun startForegroundNotification(fromBoot: Boolean) {
@@ -1200,7 +1184,9 @@ class SmartDriveService : Service(), LocationListener {
                 )
             }
         }
-        val notification = buildNotification()
+        val initialText = buildNotificationText()
+        lastNotifText = initialText
+        val notification = buildNotification(initialText)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val allowBgSensitiveTypes = !fromBoot || Settings.canDrawOverlays(this)
