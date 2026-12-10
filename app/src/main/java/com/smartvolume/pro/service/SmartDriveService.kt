@@ -106,6 +106,8 @@ class SmartDriveService : Service(), LocationListener {
     private var btnNextTrack: ImageView? = null
     private var lastOverlayScale = 1.0f
     private var lastOverlayAlpha = 0.92f
+    private var lastOverlayIconSizeDp = 34
+    private var lastOverlayIconSpacingDp = 4
     private var lastOverlayOrientation = OverlayOrientation.VERTICAL
     private var lastOverlayAnchor: SnapAnchor? = null
     private var lastOverlayPinned = false
@@ -115,6 +117,10 @@ class SmartDriveService : Service(), LocationListener {
 
     private fun resolveAndroidStream(): Int {
         return AudioManager.STREAM_MUSIC
+    }
+
+    private fun dpToPx(dp: Float): Int {
+        return (dp * resources.displayMetrics.density).toInt()
     }
 
     private val gnssCallback = object : GnssStatus.Callback() {
@@ -558,6 +564,35 @@ class SmartDriveService : Service(), LocationListener {
         return baseGps * decayFraction
     }
 
+    private fun applyMarqueeText(view: TextView?, text: String) {
+        view ?: return
+        if (text.isBlank()) {
+            if (view.visibility != View.GONE) {
+                view.visibility = View.GONE
+            }
+            if (view.text.isNotEmpty()) {
+                view.text = ""
+            }
+            return
+        }
+        val wasHidden = view.visibility != View.VISIBLE
+        if (wasHidden) {
+            view.visibility = View.VISIBLE
+        }
+        if (view.text?.toString() != text || wasHidden) {
+            view.text = text
+            // На Android сбрасываем и заново запускаем внутренний таймер Marquee после смены текста
+            view.isSelected = false
+            view.post {
+                if (view.visibility == View.VISIBLE) {
+                    view.isSelected = true
+                }
+            }
+        } else if (!view.isSelected) {
+            view.isSelected = true
+        }
+    }
+
     private fun updateMainLoop() {
         if (!isGpsListening) {
             startGpsUpdates()
@@ -627,6 +662,8 @@ class SmartDriveService : Service(), LocationListener {
             val screenResized = dm.widthPixels != lastScreenWidth || dm.heightPixels != lastScreenHeight
             val effectiveScale = if (SettingsStore.isProActive) SettingsStore.overlayScale else 1.0f
             val effectiveAlpha = if (SettingsStore.isProActive) SettingsStore.overlayAlpha else 0.92f
+            val effectiveIconSizeDp = SettingsStore.overlayIconSizeDp.coerceIn(22, 64)
+            val effectiveIconSpacingDp = SettingsStore.overlayIconSpacingDp.coerceIn(0, 24)
             val effectiveAnchor = if (SettingsStore.isProActive) SettingsStore.overlaySnapAnchor else null
             val effectivePinned = if (SettingsStore.isProActive) SettingsStore.overlayPinned else false
 
@@ -636,6 +673,8 @@ class SmartDriveService : Service(), LocationListener {
                     screenResized ||
                     abs(lastOverlayScale - effectiveScale) > 0.02f ||
                     abs(lastOverlayAlpha - effectiveAlpha) > 0.02f ||
+                    lastOverlayIconSizeDp != effectiveIconSizeDp ||
+                    lastOverlayIconSpacingDp != effectiveIconSpacingDp ||
                     lastOverlayOrientation != SettingsStore.overlayOrientation ||
                     lastOverlayPinned != effectivePinned ||
                     anchorChanged ||
@@ -654,15 +693,12 @@ class SmartDriveService : Service(), LocationListener {
             )
 
             val newMarquee = if (SettingsStore.isOverlayTrackMarqueeActive) {
-                ProDriveFeaturesManager.queryCurrentTrackMarquee(this)
+                ProDriveFeaturesManager.queryCurrentTrackMarquee(this).trim()
             } else {
                 ""
             }
             SettingsStore.currentTrackMarqueeText = newMarquee
-            if (overlayMarqueeText?.text?.toString() != newMarquee) {
-                overlayMarqueeText?.text = newMarquee
-            }
-            overlayMarqueeText?.visibility = if (newMarquee.isNotBlank()) View.VISIBLE else View.GONE
+            applyMarqueeText(overlayMarqueeText, newMarquee)
 
             val musicPlaying = MediaControlManager.isAnyMusicPlaying(this)
             val vis = if (musicPlaying) View.VISIBLE else View.GONE
@@ -828,20 +864,29 @@ class SmartDriveService : Service(), LocationListener {
         return x to y
     }
 
+    private fun applyItemSpacing(lp: LinearLayout.LayoutParams, isHoriz: Boolean, spacingPx: Int) {
+        val half = spacingPx / 2
+        if (isHoriz) {
+            lp.setMargins(half, 0, half, 0)
+        } else {
+            lp.setMargins(0, half, 0, half)
+        }
+    }
+
     private fun makeIconBtn(
         drawableRes: Int,
         tintColor: Int,
-        scale: Float,
+        iconBoxPx: Int,
+        spacingPx: Int,
+        isHoriz: Boolean,
         onClick: () -> Unit
     ): ImageView = ImageView(this).apply {
         setImageResource(drawableRes)
         setColorFilter(tintColor)
         scaleType = ImageView.ScaleType.FIT_CENTER
-        val size = (34 * scale).toInt().coerceAtLeast(24)
-        val pad = (7 * scale).toInt().coerceAtLeast(4)
-        layoutParams = LinearLayout.LayoutParams(size, size).apply {
-            val margin = (2 * scale).toInt()
-            setMargins(margin, margin, margin, margin)
+        val pad = (iconBoxPx * 0.2f).toInt().coerceAtLeast(3)
+        layoutParams = LinearLayout.LayoutParams(iconBoxPx, iconBoxPx).also { lp ->
+            applyItemSpacing(lp, isHoriz, spacingPx)
         }
         setPadding(pad, pad, pad, pad)
         setOnClickListener { onClick() }
@@ -857,6 +902,8 @@ class SmartDriveService : Service(), LocationListener {
 
             val sc = if (SettingsStore.isProActive) SettingsStore.overlayScale else 1.0f
             val alphaVal = if (SettingsStore.isProActive) SettingsStore.overlayAlpha else 0.92f
+            val iconSizeDp = SettingsStore.overlayIconSizeDp.coerceIn(22, 64)
+            val iconSpacingDp = SettingsStore.overlayIconSpacingDp.coerceIn(0, 24)
             val effectiveAnchor = if (SettingsStore.isProActive) SettingsStore.overlaySnapAnchor else null
             val effectivePinned = if (SettingsStore.isProActive) SettingsStore.overlayPinned else false
             val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
@@ -864,10 +911,16 @@ class SmartDriveService : Service(), LocationListener {
 
             lastOverlayScale = sc
             lastOverlayAlpha = alphaVal
+            lastOverlayIconSizeDp = iconSizeDp
+            lastOverlayIconSpacingDp = iconSpacingDp
             lastOverlayOrientation = SettingsStore.overlayOrientation
             lastOverlayAnchor = effectiveAnchor
             lastOverlayPinned = effectivePinned
             lastNightState = isNight
+
+            val iconBoxPx = dpToPx(iconSizeDp * sc).coerceAtLeast(24)
+            val spacingPx = dpToPx(iconSpacingDp * sc).coerceAtLeast(0)
+            val textScaleFactor = (iconSizeDp / 34f) * sc
 
             val (startX, startY) = computeAnchoredCoordinates()
 
@@ -904,48 +957,80 @@ class SmartDriveService : Service(), LocationListener {
                     }.apply {
                         orientation = if (isHoriz) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
                         gravity = Gravity.CENTER
-                        setPadding(
-                            (12 * sc).toInt(),
-                            (10 * sc).toInt(),
-                            (12 * sc).toInt(),
-                            (10 * sc).toInt()
-                        )
+                        val containerPad = dpToPx(8f * sc).coerceAtLeast(6)
+                        setPadding(containerPad, containerPad, containerPad, containerPad)
                         alpha = alphaVal
                         background = GradientDrawable().apply {
                             setColor(bgColorInt)
-                            cornerRadius = 42f * sc
-                            setStroke((2 * sc).toInt().coerceAtLeast(1), borderColorInt)
+                            cornerRadius = dpToPx(24f * sc).toFloat()
+                            setStroke(dpToPx(1.5f * sc).coerceAtLeast(1), borderColorInt)
                         }
                     }
 
                     fun makeTextBtn(label: String, colorOverride: Int? = null, onClick: () -> Unit): TextView = TextView(this).apply {
                         text = label
-                        textSize = 18f * sc
+                        textSize = (18f * textScaleFactor).coerceIn(12f, 34f)
                         setTextColor(colorOverride ?: textColorInt)
                         gravity = Gravity.CENTER
-                        setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
+                        includeFontPadding = false
+                        minWidth = iconBoxPx
+                        minHeight = iconBoxPx
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).also { lp ->
+                            applyItemSpacing(lp, isHoriz, spacingPx)
+                        }
+                        val pad = (iconBoxPx * 0.14f).toInt().coerceAtLeast(2)
+                        setPadding(pad, pad, pad, pad)
                         setOnClickListener { onClick() }
                     }
 
                     val dragHandle = TextView(this).apply {
                         text = if (isHoriz) "⋮⋮" else "⋯⋯"
-                        textSize = 15f * sc
+                        textSize = (14f * textScaleFactor).coerceIn(10f, 26f)
                         setTextColor(accentColorInt)
                         gravity = Gravity.CENTER
-                        setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
+                        includeFontPadding = false
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).also { lp ->
+                            applyItemSpacing(lp, isHoriz, spacingPx)
+                        }
+                        val pad = dpToPx(4f * sc).coerceAtLeast(2)
+                        setPadding(pad, pad, pad, pad)
                     }
 
-                    val settingsBtn = makeIconBtn(R.drawable.ic_ov_settings, accentColorInt, sc) {
+                    val settingsBtn = makeIconBtn(
+                        R.drawable.ic_ov_settings,
+                        accentColorInt,
+                        iconBoxPx,
+                        spacingPx,
+                        isHoriz
+                    ) {
                         openAppSettings()
                     }
 
                     val initialMusicVis = if (MediaControlManager.isAnyMusicPlaying(this)) View.VISIBLE else View.GONE
-                    val prevBtn = makeIconBtn(R.drawable.ic_ov_prev, textColorInt, sc) {
+                    val prevBtn = makeIconBtn(
+                        R.drawable.ic_ov_prev,
+                        textColorInt,
+                        iconBoxPx,
+                        spacingPx,
+                        isHoriz
+                    ) {
                         MediaControlManager.previousTrack(this)
                     }.apply {
                         visibility = initialMusicVis
                     }
-                    val nextBtn = makeIconBtn(R.drawable.ic_ov_next, textColorInt, sc) {
+                    val nextBtn = makeIconBtn(
+                        R.drawable.ic_ov_next,
+                        textColorInt,
+                        iconBoxPx,
+                        spacingPx,
+                        isHoriz
+                    ) {
                         MediaControlManager.nextTrack(this)
                     }.apply {
                         visibility = initialMusicVis
@@ -953,19 +1038,43 @@ class SmartDriveService : Service(), LocationListener {
                     btnPrevTrack = prevBtn
                     btnNextTrack = nextBtn
 
+                    // Фиксированная ширина заставляет Android Marquee стабильно скроллить длинное название трека
+                    val marqueeWidthPx = if (isHoriz) {
+                        dpToPx(96f * sc).coerceAtLeast(iconBoxPx * 2)
+                    } else {
+                        (iconBoxPx + dpToPx(12f * sc)).coerceAtLeast(dpToPx(46f))
+                    }
+                    val initialMarquee = if (SettingsStore.isOverlayTrackMarqueeActive) {
+                        SettingsStore.currentTrackMarqueeText.trim()
+                    } else {
+                        ""
+                    }
                     val marqueeView = TextView(this).apply {
-                        text = SettingsStore.currentTrackMarqueeText
-                        textSize = if (isHoriz) 11f * sc else 9.5f * sc
+                        text = initialMarquee
+                        textSize = (if (isHoriz) 11.5f else 10f) * sc
                         setTextColor(accentColorInt)
-                        gravity = Gravity.CENTER
+                        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                        includeFontPadding = false
                         maxLines = 1
                         isSingleLine = true
+                        setHorizontallyScrolling(true)
                         ellipsize = TextUtils.TruncateAt.MARQUEE
                         marqueeRepeatLimit = -1
-                        isSelected = true
-                        maxWidth = if (isHoriz) (115 * sc).toInt() else (56 * sc).toInt()
-                        setPadding((4 * sc).toInt(), (2 * sc).toInt(), (4 * sc).toInt(), (2 * sc).toInt())
-                        visibility = if (SettingsStore.isOverlayTrackMarqueeActive && text.isNotBlank()) View.VISIBLE else View.GONE
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+                        layoutParams = LinearLayout.LayoutParams(
+                            marqueeWidthPx,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).also { lp ->
+                            applyItemSpacing(lp, isHoriz, spacingPx)
+                        }
+                        val padH = dpToPx(4f * sc).coerceAtLeast(2)
+                        val padV = dpToPx(2f * sc).coerceAtLeast(1)
+                        setPadding(padH, padV, padH, padV)
+                        visibility = if (initialMarquee.isNotBlank()) View.VISIBLE else View.GONE
+                        if (initialMarquee.isNotBlank()) {
+                            post { isSelected = true }
+                        }
                     }
                     overlayMarqueeText = marqueeView
 
@@ -983,22 +1092,43 @@ class SmartDriveService : Service(), LocationListener {
                     val curVol = VolumeController.getDisplayVolume(this)
                     val volLabel = TextView(this).apply {
                         text = if (SettingsStore.isMuted || curVol == 0) "MUTE" else "$curVol"
-                        textSize = 16f * sc
+                        textSize = (15f * textScaleFactor).coerceIn(11f, 30f)
                         setTextColor(accentColorInt)
                         gravity = Gravity.CENTER
-                        setPadding((10 * sc).toInt(), (8 * sc).toInt(), (10 * sc).toInt(), (8 * sc).toInt())
+                        includeFontPadding = false
+                        minWidth = iconBoxPx
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).also { lp ->
+                            applyItemSpacing(lp, isHoriz, spacingPx)
+                        }
+                        val pad = dpToPx(4f * sc).coerceAtLeast(2)
+                        setPadding(pad, pad, pad, pad)
                         setOnClickListener { openSystemVolumeSliderBar() }
                     }
                     overlayVolText = volLabel
 
-                    val btnMute = makeIconBtn(R.drawable.ic_ov_mute, textColorInt, sc) {
+                    val btnMute = makeIconBtn(
+                        R.drawable.ic_ov_mute,
+                        textColorInt,
+                        iconBoxPx,
+                        spacingPx,
+                        isHoriz
+                    ) {
                         VolumeController.toggleMute(this)
                         val v = VolumeController.getDisplayVolume(this)
                         overlayVolText?.text = if (SettingsStore.isMuted || v == 0) "MUTE" else "$v"
                     }
 
                     val pinRes = if (effectivePinned) R.drawable.ic_ov_pin_locked else R.drawable.ic_ov_pin_unlocked
-                    val pinBtn = makeIconBtn(pinRes, accentColorInt, sc) {
+                    val pinBtn = makeIconBtn(
+                        pinRes,
+                        accentColorInt,
+                        iconBoxPx,
+                        spacingPx,
+                        isHoriz
+                    ) {
                         if (SettingsStore.isProActive) {
                             SettingsStore.overlayPinned = !SettingsStore.overlayPinned
                             SettingsStore.save(this)
