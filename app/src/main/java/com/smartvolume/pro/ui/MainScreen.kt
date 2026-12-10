@@ -2604,7 +2604,7 @@ private fun SettingsModalDialog(
                             }
                         }
 
-                        // ==========================================
+                                               // ==========================================
                         // 2. ОКНО УПРАВЛЕНИЯ (FREE сверху -> [ PRO ] -> PRO снизу)
                         // ==========================================
                         2 -> {
@@ -2702,6 +2702,36 @@ private fun SettingsModalDialog(
 
                             SettingSlider(
                                 label = AppStrings.tr(
+                                    "Размер значков: ${SettingsStore.overlayIconSizeDp} dp",
+                                    "Icon Size: ${SettingsStore.overlayIconSizeDp} dp"
+                                ),
+                                value = SettingsStore.overlayIconSizeDp.toFloat(),
+                                range = 22f..64f,
+                                textColor = textPrimary
+                            ) { v ->
+                                requireProOrWarn {
+                                    SettingsStore.overlayIconSizeDp = v.roundToInt().coerceIn(22, 64)
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            SettingSlider(
+                                label = AppStrings.tr(
+                                    "Интервал между значками: ${SettingsStore.overlayIconSpacingDp} dp",
+                                    "Icon Spacing: ${SettingsStore.overlayIconSpacingDp} dp"
+                                ),
+                                value = SettingsStore.overlayIconSpacingDp.toFloat(),
+                                range = 0f..24f,
+                                textColor = textPrimary
+                            ) { v ->
+                                requireProOrWarn {
+                                    SettingsStore.overlayIconSpacingDp = v.roundToInt().coerceIn(0, 24)
+                                    SettingsStore.save(context)
+                                }
+                            }
+
+                            SettingSlider(
+                                label = AppStrings.tr(
                                     "Прозрачность: ${(SettingsStore.overlayAlpha * 100).roundToInt()}%",
                                     "Opacity: ${(SettingsStore.overlayAlpha * 100).roundToInt()}%"
                                 ),
@@ -2762,6 +2792,7 @@ private fun SettingsModalDialog(
                                 }
                             }
                         }
+
 
                         // ==========================================
                         // 3. АВТО И WI-FI (FREE сверху -> [ PRO ] -> PRO снизу)
