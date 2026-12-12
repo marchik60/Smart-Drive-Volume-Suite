@@ -41,6 +41,7 @@ class MediaNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        isConnected = true
         AppLog.i("MEDIA", "NotificationListener подключён к системным медиа-сессиям и уведомлениям")
         try {
             sessionManager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
@@ -55,6 +56,7 @@ class MediaNotificationListener : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
+        isConnected = false
         try {
             activeController?.unregisterCallback(controllerCallback)
             sessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
@@ -171,6 +173,9 @@ class MediaNotificationListener : NotificationListenerService() {
     }
 
     companion object {
+        @Volatile
+        var isConnected: Boolean = false
+
         fun isNotificationAccessGranted(context: Context): Boolean {
             val flat = Settings.Secure.getString(
                 context.contentResolver,
