@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import java.util.Calendar
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.roundToInt
 
 enum class OverlayOrientation {
     HORIZONTAL,
@@ -171,12 +172,13 @@ object SettingsStore {
 
     // PRO & Голосовой ассистент «Марчик»
     @Volatile var isProUnlocked: Boolean = false
+    @Volatile var licensedPlan: LicensePlan = LicensePlan.FREE
     @Volatile var proPromoUntilMs: Long = 0L
     @Volatile var testerForceProMode: Boolean = false
     @Volatile var savedLicenseKey: String = ""
 
     val isProActive: Boolean
-        get() = isProUnlocked || testerForceProMode || System.currentTimeMillis() < proPromoUntilMs
+        get() = isProUnlocked || testerForceProMode || licensedPlan != LicensePlan.FREE || System.currentTimeMillis() < proPromoUntilMs
 
     @Volatile var voiceAssistantEnabled: Boolean = false
     @Volatile var voiceWakeWord: String = "марчик"
@@ -276,6 +278,18 @@ object SettingsStore {
     @Volatile var lastVoiceHeardText: String = ""
     @Volatile var isInspectorRecordingNow: Boolean = false
     @Volatile var lastInspectorVideoName: String = ""
+
+    fun calculateTargetBoost(speedKmh: Float): Int {
+        val spd = speedKmh.roundToInt()
+        val boost = when {
+            spd >= speedThreshold3 -> speedBoost3
+            spd >= speedThreshold2 -> speedBoost2
+            spd >= speedThreshold1 -> speedBoost1
+            else -> 0
+        }
+        currentVolumeBoost = boost
+        return boost
+    }
 
     fun applyPreset(mode: PresetMode) {
         activePreset = mode
