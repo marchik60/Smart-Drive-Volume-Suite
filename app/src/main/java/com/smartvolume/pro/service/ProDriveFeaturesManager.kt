@@ -13,9 +13,11 @@ import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.FileProvider
+import com.smartvolume.pro.audio.MediaControlManager
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
+import com.smartvolume.pro.data.GeoNoteItem
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.service.SmartDriveService
 import com.smartvolume.pro.voice.VoiceSessionBridge
@@ -350,6 +352,10 @@ object ProDriveFeaturesManager {
         ).apply { mkdirs() }
     }
 
+    fun feedInspectorPcmChunk(pcmBytes: ByteArray, bytesRead: Int) {
+        // Аудио пишется напрямую через MediaRecorder; метод оставлен для совместимости с PCM-потоком Vosk
+    }
+
     fun startInspectorRecording(context: Context) {
         if (!SettingsStore.isProActive || SettingsStore.isInspectorRecordingNow) return
         runCatching {
@@ -480,15 +486,50 @@ object ProDriveFeaturesManager {
     }
 
     // =========================================================================
-    // ДОПОЛНИТЕЛЬНЫЕ PRO-ДЕЙСТВИЯ ИЗ НАСТРОЕК
+    // ДОПОЛНИТЕЛЬНЫЕ PRO-ДЕЙСТВИЯ ИЗ НАСТРОЕК И ГОЛОСА
     // =========================================================================
 
-    fun launchNavigationToAnchor(context: Context, anchorName: String) {
-        val anchor = SettingsStore.navAnchors.firstOrNull { it.name.equals(anchorName, ignoreCase = true) } ?: return
+    fun launchNavigationToAnchor(context: Context, anchorName: String): Boolean {
+        val anchor = SettingsStore.navAnchors.firstOrNull {
+            it.name.equals(anchorName, ignoreCase = true) ||
+                anchorName.contains(it.name, ignoreCase = true)
+        } ?: return false
         val geoUri = Uri.parse("geo:${anchor.lat},${anchor.lon}?q=${anchor.lat},${anchor.lon}(${Uri.encode(anchor.name)})")
-        runCatching {
+        return runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, geoUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrDefault(false)
+    }
+
+    fun saveGeoNote(context: Context, noteText: String) {
+        val clean = noteText.trim()
+        if (clean.isBlank()) return
+        SettingsStore.geoNotes.add(
+            GeoNoteItem(
+                text = clean,
+                lat = SettingsStore.lastLatitude,
+                lon = SettingsStore.lastLongitude
+            )
+        )
+        SettingsStore.save(context)
+        AppLog.i("PRO-NOTE", "Гео-заметка сохранена: $clean")
+    }
+
+    fun switchPlayerCarousel(context: Context, preferRadio: Boolean? = null) {
+        val radioPackages = listOf("com.syu.radio", "com.android.fmradio", "com.ts.main.radio")
+        val pm = context.packageManager
+        if (preferRadio != false) {
+            for (pkg in radioPackages) {
+                val launch = pm.getLaunchIntentForPackage(pkg)
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(launch) }
+                    AppLog.i("PRO-CAROUSEL", "Запущено радио ($pkg)")
+                    return
+                }
+            }
         }
+        MediaControlManager.playPause(context)
     }
 
     fun shareNotesToTelegram(context: Context) {
@@ -529,8 +570,12 @@ object ProDriveFeaturesManager {
         SettingsStore.save(context)
     }
 
-    fun exportBlackBoxIncident(context: Context) {
-        AppLog.i("PRO-BLACKBOX", "Экспорт телеметрии скорости (${SettingsStore.currentSpeedKmh} км/ч) выполнен")
+    fun exportBlackBoxIncident(
+        context: Context,
+        reason: String = "Manual",
+        shareImmediately: Boolean = true
+    ) {
+        AppLog.i("PRO-BLACKBOX", "Экспорт телеметрии скорости (${SettingsStore.currentSpeedKmh} км/ч, reason=$reason) выполнен")
         speakText(
             context,
             AppStrings.tr("Трек чёрного ящика сохранён.", "Black box track exported."),
