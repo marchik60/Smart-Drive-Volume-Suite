@@ -21,7 +21,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,7 +39,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smartvolume.pro.data.SettingsStore
-import com.smartvolume.pro.service.ProDriveFeaturesManager
+import com.smartvolume.pro.pro.InspectorRecordItem
+import com.smartvolume.pro.pro.ProDriveFeaturesManager
 
 @Composable
 fun InspectorDictaphoneRecordsBlock(
@@ -58,10 +58,9 @@ fun InspectorDictaphoneRecordsBlock(
     }
 
     var recordToDelete by remember {
-        mutableStateOf<ProDriveFeaturesManager.InspectorRecordItem?>(null)
+        mutableStateOf<InspectorRecordItem?>(null)
     }
 
-    // Останавливаем воспроизведение при закрытии окна настроек
     DisposableEffect(Unit) {
         onDispose {
             ProDriveFeaturesManager.stopInspectorPlayback()
@@ -104,7 +103,6 @@ fun InspectorDictaphoneRecordsBlock(
                         .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Имя записи — дата и время
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = item.displayDateTime,
@@ -119,7 +117,6 @@ fun InspectorDictaphoneRecordsBlock(
                         )
                     }
 
-                    // Справа: Воспроизвести / Пауза
                     IconButton(
                         onClick = {
                             ProDriveFeaturesManager.togglePlayInspectorRecording(context, item.file)
@@ -133,7 +130,6 @@ fun InspectorDictaphoneRecordsBlock(
                         )
                     }
 
-                    // Правее: Удаление записи (с подтверждением)
                     IconButton(
                         onClick = { recordToDelete = item },
                         modifier = Modifier.size(38.dp)
@@ -150,7 +146,6 @@ fun InspectorDictaphoneRecordsBlock(
 
         Spacer(modifier = Modifier.height(2.dp))
 
-        // Кнопка открытия папки с записями
         OutlinedButton(
             onClick = { ProDriveFeaturesManager.openInspectorRecordsFolder(context) },
             modifier = Modifier.fillMaxWidth(),
@@ -175,7 +170,6 @@ fun InspectorDictaphoneRecordsBlock(
         }
     }
 
-    // Окно подтверждения удаления записи
     recordToDelete?.let { pendingItem ->
         AlertDialog(
             onDismissRequest = { recordToDelete = null },
