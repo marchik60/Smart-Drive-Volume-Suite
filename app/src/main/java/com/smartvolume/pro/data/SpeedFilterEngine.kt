@@ -1,7 +1,7 @@
 package com.smartvolume.pro.data
 
 import android.location.Location
-import android.os.SystemClock
+import kotlin.math.roundToInt
 
 class SpeedFilterEngine {
 
@@ -68,7 +68,7 @@ class SpeedFilterEngine {
         }
 
         val boost = SettingsStore.calculateTargetBoost(speed)
-        SettingsStore.currentSpeedKmh = speed
+        SettingsStore.currentSpeedKmh = speed.roundToInt()
 
         return FilteredSpeedResult(
             cleanSpeedKmh = speed,
