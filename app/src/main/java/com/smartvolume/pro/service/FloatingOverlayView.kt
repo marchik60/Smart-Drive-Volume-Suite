@@ -35,7 +35,7 @@ fun FloatingControlWindow3D(
     onOpenAppSettings: () -> Unit
 ) {
     val context = LocalContext.current
-    val isNight = SettingsStore.isNightActive
+    val isNight = SettingsStore.resolveIsNight(context)
     val isVertical = SettingsStore.overlayOrientation == OverlayOrientation.VERTICAL
     val scale = if (SettingsStore.isProActive) SettingsStore.overlayScale else 1.0f
     val alphaVal = if (SettingsStore.isProActive) SettingsStore.overlayAlpha else 0.92f
@@ -72,8 +72,8 @@ fun FloatingControlWindow3D(
             .clip(capsuleShape)
             .background(capsuleBg)
             .border(BorderStroke(1.5.dp, rimBorder), capsuleShape)
-            .pointerInput(SettingsStore.isOverlaySwipesActive) {
-                if (SettingsStore.isOverlaySwipesActive) {
+            .pointerInput(SettingsStore.overlaySwipesEnabled) {
+                if (SettingsStore.overlaySwipesEnabled) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
                             if (swipeAccum > 45f) MediaControlManager.nextTrack(context)
