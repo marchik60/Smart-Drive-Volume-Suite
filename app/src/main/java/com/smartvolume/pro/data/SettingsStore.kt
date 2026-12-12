@@ -3,6 +3,7 @@ package com.smartvolume.pro.data
 import android.content.Context
 import android.os.Build
 import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.roundToInt
 
@@ -230,6 +231,7 @@ object SettingsStore {
     @Volatile var targetCarBtAddress: String = ""
     @Volatile var autoHotspotOnBt: Boolean = false
     @Volatile var autoHotspotOnSpeed20: Boolean = false
+    @Volatile var isHotspotActive: Boolean = false
     @Volatile var splitAudioRoutingEnabled: Boolean = false
     @Volatile var headUnitWatchdogEnabled: Boolean = false
     @Volatile var isCarConnected: Boolean = false
@@ -278,6 +280,17 @@ object SettingsStore {
     @Volatile var lastVoiceHeardText: String = ""
     @Volatile var isInspectorRecordingNow: Boolean = false
     @Volatile var lastInspectorVideoName: String = ""
+
+    fun resolveVoiceLocaleTag(): String {
+        return when (voiceLanguage) {
+            VoiceLanguage.RU -> "ru-RU"
+            VoiceLanguage.EN -> "en-US"
+            VoiceLanguage.SYSTEM -> {
+                val lang = Locale.getDefault().language.lowercase(Locale.US)
+                if (lang.startsWith("ru")) "ru-RU" else "en-US"
+            }
+        }
+    }
 
     fun calculateTargetBoost(speedKmh: Float): Int {
         val spd = speedKmh.roundToInt()
