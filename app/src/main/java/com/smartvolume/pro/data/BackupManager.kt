@@ -1,8 +1,11 @@
 package com.smartvolume.pro.data
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import androidx.core.content.FileProvider
 import org.json.JSONObject
+import java.io.File
 
 object BackupManager {
 
@@ -77,6 +80,41 @@ object BackupManager {
         }
     }
 
+    fun exportAndShareBackup(context: Context, preferTelegram: Boolean = true): Boolean {
+        return try {
+            val json = exportToJson(context)
+            val exportsDir = File(context.cacheDir, "backups").apply { mkdirs() }
+            val outFile = File(exportsDir, "smart_drive_backup.json")
+            outFile.writeText(json, Charsets.UTF_8)
+
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (preferTelegram) {
+                    setPackage("org.telegram.messenger")
+                }
+            }
+
+            try {
+                context.startActivity(shareIntent)
+            } catch (_: Exception) {
+                val chooser = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(Intent.createChooser(chooser, "Backup").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            AppLog.i("BACKUP", "Экспорт резервной копии подготовлен: ${outFile.name}")
+            true
+        } catch (e: Exception) {
+            AppLog.e("BACKUP", "Ошибка экспорта резервной копии: ${e.message}")
+            false
+        }
+    }
+
     fun importFromUri(context: Context, uri: Uri): Boolean {
         return try {
             val raw = context.contentResolver.openInputStream(uri)?.use { input ->
@@ -146,4 +184,6 @@ object BackupManager {
             false
         }
     }
+
+    fun importBackupFromUri(context: Context, uri: Uri): Boolean = importFromUri(context, uri)
 }
