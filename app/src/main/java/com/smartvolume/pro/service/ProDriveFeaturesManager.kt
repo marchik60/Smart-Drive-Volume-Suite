@@ -147,7 +147,7 @@ object ProDriveFeaturesManager {
         if (cleanSender.isBlank() && cleanBody.isBlank()) return
 
         val nowElapsed = SystemClock.elapsedRealtime()
-        val signature = "$packageName|$cleanSender|$cleanBody"
+        val signature = "$packageName|$cleanSender\vert{}$cleanBody"
         if (signature == lastAlertSignature && (nowElapsed - lastAlertElapsedMs) < 10_000L) {
             return
         }
@@ -177,7 +177,7 @@ object ProDriveFeaturesManager {
             if (cleanSender.isNotBlank()) {
                 AppStrings.tr(
                     "Новое сообщение в $messengerName от $cleanSender",
-                    "New message in $messengerName from $cleanSender"
+                    "New message in $messengerName from$cleanSender"
                 )
             } else {
                 AppStrings.tr(
@@ -529,13 +529,13 @@ object ProDriveFeaturesManager {
                 }
             }
         }
-        MediaControlManager.playPause(context)
+        MediaControlManager.play(context)
     }
 
     fun shareNotesToTelegram(context: Context) {
         if (SettingsStore.geoNotes.isEmpty()) return
         val body = SettingsStore.geoNotes.joinToString("\n") { note ->
-            val coords = if (note.lat != null && note.lon != null) " (${note.lat}, ${note.lon})" else ""
+            val coords = if (note.lat != null && note.lon != null) " (${note.lat},${note.lon})" else ""
             "• ${note.text}$coords"
         }
         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -587,7 +587,7 @@ object ProDriveFeaturesManager {
         if (lat == null || lon == null) {
             AppLog.i("PRO-WEATHER", "Ожидание GPS-координат для проверки погоды")
         } else {
-            AppLog.i("PRO-WEATHER", "Проверка риска гололёда для координат $lat, $lon")
+            AppLog.i("PRO-WEATHER", "Проверка риска гололёда для координат $lat,$lon")
         }
     }
 }
