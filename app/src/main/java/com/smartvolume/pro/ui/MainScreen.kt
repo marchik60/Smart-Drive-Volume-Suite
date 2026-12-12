@@ -116,9 +116,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
-import com.smartvolume.pro.audio.MediaControlManager
+import com.smartvolume.pro.audio.MediaControlHelper
 import com.smartvolume.pro.audio.VolumeController
-import com.smartvolume.pro.data.AppLanguage
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.AudioControlMethod
@@ -136,9 +135,9 @@ import com.smartvolume.pro.data.SpeedSourceMode
 import com.smartvolume.pro.data.ThemeScheduleMode
 import com.smartvolume.pro.data.VoiceLanguage
 import com.smartvolume.pro.network.HotspotController
+import com.smartvolume.pro.pro.ProDriveFeaturesManager
 import com.smartvolume.pro.service.HotspotAccessibilityService
 import com.smartvolume.pro.service.MediaNotificationListener
-import com.smartvolume.pro.service.ProDriveFeaturesManager
 import com.smartvolume.pro.service.SmartDriveService
 import java.util.Locale
 import kotlin.math.PI
@@ -183,7 +182,7 @@ fun MainScreen(
     var hasMediaNotificationAccess by remember {
         mutableStateOf(
             MediaNotificationListener.isConnected ||
-                MediaControlManager.isNotificationListenerEnabled(context)
+                MediaControlHelper.isNotificationListenerEnabled(context)
         )
     }
     var hasWriteSettingsPermission by remember { mutableStateOf(Settings.System.canWrite(context)) }
@@ -216,7 +215,7 @@ fun MainScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPermission = Settings.canDrawOverlays(context)
                 hasMediaNotificationAccess = MediaNotificationListener.isConnected ||
-                    MediaControlManager.isNotificationListenerEnabled(context)
+                    MediaControlHelper.isNotificationListenerEnabled(context)
                 hasWriteSettingsPermission = Settings.System.canWrite(context)
                 hasBtConnectPermission = HotspotController.hasBluetoothPermission(context)
                 hasAccessibilityService = HotspotAccessibilityService.instance != null
@@ -364,17 +363,13 @@ fun MainScreen(
                                 color = cardBg,
                                 border = BorderStroke(1.dp, cardBorder),
                                 modifier = Modifier.clickable {
-                                    SettingsStore.appLanguage = when (SettingsStore.appLanguage) {
-                                        AppLanguage.AUTO -> AppLanguage.RU
-                                        AppLanguage.RU -> AppLanguage.EN
-                                        AppLanguage.EN -> AppLanguage.AUTO
-                                    }
+                                    SettingsStore.appLanguage = if (SettingsStore.appLanguage == "ru") "en" else "ru"
                                     SettingsStore.save(context)
                                     mainUiRevision++
                                 }
                             ) {
                                 Text(
-                                    text = SettingsStore.appLanguage.name,
+                                    text = SettingsStore.appLanguage.uppercase(Locale.US),
                                     color = textPrimary,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -542,12 +537,12 @@ fun MainScreen(
                                 )
                             }
 
-                            if (SettingsStore.voltageMonitorEnabled) {
-                                val volts = SettingsStore.currentVoltageVolts
-                                val hasValidVolts = volts in 6.0f..32.0f
+                            if (SettingsStore.voltmeterEnabled) {
+                                val volts = SettingsStore.currentVehicleVoltage
+                                val hasValidVolts = volts != null && volts in 6.0f..32.0f
                                 val voltColor = when {
                                     !hasValidVolts -> accentBlue
-                                    volts < 11.8f || volts > 15.2f -> accentRed
+                                    volts!! < 11.8f || volts > 15.2f -> accentRed
                                     volts < 13.1f || volts > 14.8f -> accentAmber
                                     else -> accentGreen
                                 }
@@ -621,7 +616,7 @@ fun MainScreen(
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
                         SpeedGauge3D(
-                            speedKmh = SettingsStore.currentSpeedKmh,
+                            speedKmh = SettingsStore.currentSpeedKmh.toFloat(),
                             accentColor = accentBlue,
                             trackColor = cardBorder,
                             textPrimary = textPrimary,
@@ -711,7 +706,7 @@ fun MainScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "${SettingsStore.speedStep1}→+${SettingsStore.boostStep1} | ${SettingsStore.speedStep2}→+${SettingsStore.boostStep2} | ${SettingsStore.speedStep3}→+${SettingsStore.boostStep3}",
+                            text = "${SettingsStore.speedThreshold1}→+${SettingsStore.speedBoost1} | ${SettingsStore.speedThreshold2}→+${SettingsStore.speedBoost2} | ${SettingsStore.speedThreshold3}→+${SettingsStore.speedBoost3}",
                             color = accentBlue,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -889,13 +884,14 @@ fun MainScreen(
                             )
                         }
                         Switch(
-                            checked = SettingsStore.overlayEnabled,
+                            checked = SettingsStore.isOverlayVisible,
                             onCheckedChange = { enabled ->
                                 if (enabled && !hasOverlayPermission) {
                                     openOverlayPermission(context)
                                 }
-                                SettingsStore.overlayEnabled = enabled
+                                SettingsStore.isOverlayVisible = enabled
                                 SettingsStore.save(context)
+                                restartDriveService(context)
                                 mainUiRevision++
                             }
                         )
@@ -922,8 +918,8 @@ fun MainScreen(
                             Column {
                                 Text(
                                     text = AppStrings.tr(
-                                        "Голосовой помощник («${SettingsStore.wakeWord}»)",
-                                        "Voice Assistant (\"${SettingsStore.wakeWord}\")"
+                                        "Голосовой помощник («${SettingsStore.voiceWakeWord}»)",
+                                        "Voice Assistant (\"${SettingsStore.voiceWakeWord}\")"
                                     ),
                                     color = textPrimary,
                                     fontSize = 14.sp,
@@ -934,11 +930,11 @@ fun MainScreen(
                                     color = textSecondary,
                                     fontSize = 11.sp
                                 )
-                                if (SettingsStore.lastVoiceHeard.isNotBlank()) {
+                                if (SettingsStore.lastVoiceHeardText.isNotBlank()) {
                                     Text(
                                         text = AppStrings.tr(
-                                            "Распознано: «${SettingsStore.lastVoiceHeard}»",
-                                            "Heard: \"${SettingsStore.lastVoiceHeard}\""
+                                            "Распознано: «${SettingsStore.lastVoiceHeardText}»",
+                                            "Heard: \"${SettingsStore.lastVoiceHeardText}\""
                                         ),
                                         color = accentBlue,
                                         fontSize = 11.sp,
@@ -975,8 +971,8 @@ fun MainScreen(
                                 .weight(1f)
                                 .padding(end = 10.dp)
                         ) {
-                            val volts = SettingsStore.currentVoltageVolts
-                            val hasValidVolts = volts in 6.0f..32.0f
+                            val volts = SettingsStore.currentVehicleVoltage
+                            val hasValidVolts = volts != null && volts in 6.0f..32.0f
                             Text(
                                 text = AppStrings.tr("Вольтаж бортовой сети", "Board Voltage Monitor"),
                                 color = textPrimary,
@@ -985,7 +981,7 @@ fun MainScreen(
                             )
                             Text(
                                 text = when {
-                                    !SettingsStore.voltageMonitorEnabled -> AppStrings.tr(
+                                    !SettingsStore.voltmeterEnabled -> AppStrings.tr(
                                         "Показывать на главной, в строке состояния и уведомлениях",
                                         "Show on home screen, status bar & notifications"
                                     )
@@ -1003,9 +999,9 @@ fun MainScreen(
                             )
                         }
                         Switch(
-                            checked = SettingsStore.voltageMonitorEnabled,
+                            checked = SettingsStore.voltmeterEnabled,
                             onCheckedChange = { enabled ->
-                                SettingsStore.voltageMonitorEnabled = enabled
+                                SettingsStore.voltmeterEnabled = enabled
                                 SettingsStore.save(context)
                                 restartDriveService(context, reloadVoice = false)
                                 mainUiRevision++
@@ -1068,9 +1064,6 @@ fun MainScreen(
             }
         }
 
-        // ============================================================
-        // ЗАСТАВКА С ЛОГОТИПОМ СВЕРХУ И ГОРИЗОНТАЛЬНОЙ 2.5D/3D ТРАССОЙ СНИЗУ
-        // ============================================================
         AnimatedVisibility(
             visible = showSplash,
             enter = fadeIn(),
@@ -1183,6 +1176,7 @@ fun MainScreen(
             onThemeUpdated = { mainUiRevision++ },
             onDismiss = {
                 ProDriveFeaturesManager.stopInspectorPlayback()
+                restartDriveService(context)
                 mainUiRevision++
                 showSettingsDialog = false
             },
@@ -2104,7 +2098,7 @@ private fun SettingsModalDialog(
                 ) {
                     when (selectedTab) {
                         // ==========================================
-                        // 0. ЗВУК (FREE сверху -> [ PRO ] -> PRO снизу)
+                        // 0. ЗВУК
                         // ==========================================
                         0 -> {
                             Text(
@@ -2306,7 +2300,7 @@ private fun SettingsModalDialog(
                         }
 
                         // ==========================================
-                        // 1. ГОЛОС (FREE сверху -> [ PRO ] -> PRO снизу)
+                        // 1. ГОЛОС
                         // ==========================================
                         1 -> {
                             SettingSwitchRow(
@@ -2327,9 +2321,9 @@ private fun SettingsModalDialog(
                             }
 
                             OutlinedTextField(
-                                value = SettingsStore.wakeWord,
+                                value = SettingsStore.voiceWakeWord,
                                 onValueChange = {
-                                    SettingsStore.wakeWord = it
+                                    SettingsStore.voiceWakeWord = it
                                     SettingsStore.save(context)
                                     dialogUiRevision++
                                 },
@@ -2448,7 +2442,7 @@ private fun SettingsModalDialog(
                                     "Зачитывает сообщения мессенджеров и банков в дороге с приглушением музыки",
                                     "Speaks messenger & banking notifications on the road with music ducking"
                                 ),
-                                checked = isPro && SettingsStore.voiceNotificationsEnabled,
+                                checked = isPro && SettingsStore.messengerTtsEnabled,
                                 isPro = isPro,
                                 textPrimary = textPrimary,
                                 textSecondary = textSecondary,
@@ -2464,12 +2458,12 @@ private fun SettingsModalDialog(
                                             )
                                         }
                                     }
-                                    SettingsStore.voiceNotificationsEnabled = desired
+                                    SettingsStore.messengerTtsEnabled = desired
                                     SettingsStore.save(context)
                                 }
                             }
 
-                            if (isPro && SettingsStore.voiceNotificationsEnabled) {
+                            if (isPro && SettingsStore.messengerTtsEnabled) {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = cardBorder.copy(alpha = 0.25f),
@@ -2503,6 +2497,7 @@ private fun SettingsModalDialog(
                                                     selected = SettingsStore.voiceNotificationsReadMode == modeId,
                                                     onClick = {
                                                         SettingsStore.voiceNotificationsReadMode = modeId
+                                                        SettingsStore.messengerTtsReadText = (modeId == 0)
                                                         SettingsStore.save(context)
                                                         dialogUiRevision++
                                                     },
@@ -2755,21 +2750,22 @@ private fun SettingsModalDialog(
                                 }
                             }
                         }
+
                         // ==========================================
-                        // 2. ОКНО УПРАВЛЕНИЯ (FREE сверху -> [ PRO ] -> PRO снизу)
+                        // 2. ОКНО УПРАВЛЕНИЯ
                         // ==========================================
                         2 -> {
                             SettingSwitchRow(
                                 title = AppStrings.tr("Включить окно управления", "Enable Control Window"),
                                 subtitle = AppStrings.tr("Плавающая панель управления звуком и треками", "Floating volume & media bar"),
-                                checked = SettingsStore.overlayEnabled,
+                                checked = SettingsStore.isOverlayVisible,
                                 textPrimary = textPrimary,
                                 textSecondary = textSecondary
                             ) {
                                 if (it && !hasOverlayPermission) {
                                     openOverlayPermission(context)
                                 }
-                                SettingsStore.overlayEnabled = it
+                                SettingsStore.isOverlayVisible = it
                                 SettingsStore.save(context)
                                 dialogUiRevision++
                             }
@@ -2809,14 +2805,14 @@ private fun SettingsModalDialog(
                                     "Показывать исполнителя и название песни в плавающей панели",
                                     "Show current track & artist in floating bar"
                                 ),
-                                checked = isPro && SettingsStore.overlayTrackMarqueeEnabled,
+                                checked = isPro && SettingsStore.showTrackTicker,
                                 isPro = isPro,
                                 textPrimary = textPrimary,
                                 textSecondary = textSecondary,
                                 accentAmber = accentAmber
                             ) { desired ->
                                 requireProOrWarn {
-                                    SettingsStore.overlayTrackMarqueeEnabled = desired
+                                    SettingsStore.showTrackTicker = desired
                                     SettingsStore.save(context)
                                 }
                             }
@@ -2868,15 +2864,15 @@ private fun SettingsModalDialog(
 
                             SettingSlider(
                                 label = AppStrings.tr(
-                                    "Интервал между значками: ${SettingsStore.overlayIconSpacingDp} dp",
-                                    "Icon Spacing: ${SettingsStore.overlayIconSpacingDp} dp"
+                                    "Интервал между значками: ${SettingsStore.overlayButtonSpacingDp} dp",
+                                    "Icon Spacing: ${SettingsStore.overlayButtonSpacingDp} dp"
                                 ),
-                                value = SettingsStore.overlayIconSpacingDp.toFloat(),
+                                value = SettingsStore.overlayButtonSpacingDp.toFloat(),
                                 range = 0f..24f,
                                 textColor = textPrimary
                             ) { v ->
                                 requireProOrWarn {
-                                    SettingsStore.overlayIconSpacingDp = v.roundToInt().coerceIn(0, 24)
+                                    SettingsStore.overlayButtonSpacingDp = v.roundToInt().coerceIn(0, 24)
                                     SettingsStore.save(context)
                                 }
                             }
@@ -2899,14 +2895,14 @@ private fun SettingsModalDialog(
                             ProSwitchRow(
                                 title = AppStrings.tr("Закрепить позицию окна", "Pin Window Position"),
                                 subtitle = AppStrings.tr("Заблокировать случайное перетаскивание", "Lock accidental dragging"),
-                                checked = isPro && SettingsStore.overlayPinned,
+                                checked = isPro && SettingsStore.overlayLocked,
                                 isPro = isPro,
                                 textPrimary = textPrimary,
                                 textSecondary = textSecondary,
                                 accentAmber = accentAmber
                             ) { desired ->
                                 requireProOrWarn {
-                                    SettingsStore.overlayPinned = desired
+                                    SettingsStore.overlayLocked = desired
                                     SettingsStore.save(context)
                                 }
                             }
@@ -2945,7 +2941,7 @@ private fun SettingsModalDialog(
                         }
 
                         // ==========================================
-                        // 3. АВТО И WI-FI (FREE сверху -> [ PRO ] -> PRO снизу)
+                        // 3. АВТО И WI-FI
                         // ==========================================
                         3 -> {
                             SettingSwitchRow(
@@ -2969,11 +2965,11 @@ private fun SettingsModalDialog(
                                     "Выводить напряжение АКБ на главной, в строке состояния и уведомлениях",
                                     "Display battery voltage on home screen, status bar & notifications"
                                 ),
-                                checked = SettingsStore.voltageMonitorEnabled,
+                                checked = SettingsStore.voltmeterEnabled,
                                 textPrimary = textPrimary,
                                 textSecondary = textSecondary
                             ) { enabled ->
-                                SettingsStore.voltageMonitorEnabled = enabled
+                                SettingsStore.voltmeterEnabled = enabled
                                 SettingsStore.save(context)
                                 restartDriveService(context, reloadVoice = false)
                                 dialogUiRevision++
@@ -3129,7 +3125,7 @@ private fun SettingsModalDialog(
                         }
 
                         // ==========================================
-                        // 4. БЕЗОПАСНОСТЬ (FREE сверху -> [ PRO ] -> PRO снизу)
+                        // 4. БЕЗОПАСНОСТЬ
                         // ==========================================
                         4 -> {
                             OutlinedButton(
@@ -3190,14 +3186,14 @@ private fun SettingsModalDialog(
                                     "Потолок громкости = 5, защита PIN-кодом и тревога при выезде > 300 м",
                                     "Cap volume at 5, PIN lock & alert if car moves > 300m"
                                 ),
-                                checked = isPro && SettingsStore.valetModeEnabled,
+                                checked = isPro && SettingsStore.isValetModeActive,
                                 isPro = isPro,
                                 textPrimary = textPrimary,
                                 textSecondary = textSecondary,
                                 accentAmber = accentAmber
                             ) { desired ->
                                 requireProOrWarn {
-                                    if (!desired && SettingsStore.valetModeEnabled) {
+                                    if (!desired && SettingsStore.isValetModeActive) {
                                         if (valetUnlockPinInput == SettingsStore.valetPinCode) {
                                             valetUnlockPinInput = ""
                                             ProDriveFeaturesManager.toggleValetMode(context, false)
@@ -3214,7 +3210,7 @@ private fun SettingsModalDialog(
                             }
 
                             if (isPro) {
-                                if (SettingsStore.valetModeEnabled) {
+                                if (SettingsStore.isValetModeActive) {
                                     OutlinedTextField(
                                         value = valetUnlockPinInput,
                                         onValueChange = { valetUnlockPinInput = it },
@@ -3509,7 +3505,7 @@ private fun SettingsModalDialog(
                         }
 
                         // ==========================================
-                        // 5. СИСТЕМА И БЭКАП (ВСЁ В FREE)
+                        // 5. СИСТЕМА И БЭКАП
                         // ==========================================
                         5 -> {
                             Text(
@@ -3679,7 +3675,7 @@ private fun SettingsModalDialog(
                         }
 
                         // ==========================================
-                        // 6. PRO / ID (ОПЛАТА, DEVICE ID И ТЕСТИРОВЩИК)
+                        // 6. PRO / ID
                         // ==========================================
                         6 -> {
                             val deviceId = remember { ProLicenseManager.getDeviceId(context) }
@@ -4135,9 +4131,9 @@ private fun InteractiveSpeedCurveEditor(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val pointsSummary = listOf(
-                    Triple(1, SettingsStore.speedStep1, SettingsStore.boostStep1),
-                    Triple(2, SettingsStore.speedStep2, SettingsStore.boostStep2),
-                    Triple(3, SettingsStore.speedStep3, SettingsStore.boostStep3)
+                    Triple(1, SettingsStore.speedThreshold1, SettingsStore.speedBoost1),
+                    Triple(2, SettingsStore.speedThreshold2, SettingsStore.speedBoost2),
+                    Triple(3, SettingsStore.speedThreshold3, SettingsStore.speedBoost3)
                 )
                 pointsSummary.forEach { (idx, spd, bst) ->
                     val active = selectedNode == idx
@@ -4190,9 +4186,9 @@ private fun InteractiveSpeedCurveEditor(
                                 val w = size.width.toFloat().coerceAtLeast(1f)
                                 val h = size.height.toFloat().coerceAtLeast(1f)
                                 val pts = listOf(
-                                    1 to Offset((SettingsStore.speedStep1 / maxSpeedAxis) * w, h - (SettingsStore.boostStep1 / maxBoostAxis) * h),
-                                    2 to Offset((SettingsStore.speedStep2 / maxSpeedAxis) * w, h - (SettingsStore.boostStep2 / maxBoostAxis) * h),
-                                    3 to Offset((SettingsStore.speedStep3 / maxSpeedAxis) * w, h - (SettingsStore.boostStep3 / maxBoostAxis) * h)
+                                    1 to Offset((SettingsStore.speedThreshold1 / maxSpeedAxis) * w, h - (SettingsStore.speedBoost1 / maxBoostAxis) * h),
+                                    2 to Offset((SettingsStore.speedThreshold2 / maxSpeedAxis) * w, h - (SettingsStore.speedBoost2 / maxBoostAxis) * h),
+                                    3 to Offset((SettingsStore.speedThreshold3 / maxSpeedAxis) * w, h - (SettingsStore.speedBoost3 / maxBoostAxis) * h)
                                 )
                                 val nearest = pts.minByOrNull { hypot(it.second.x - offset.x, it.second.y - offset.y) }
                                 if (nearest != null) {
@@ -4211,9 +4207,9 @@ private fun InteractiveSpeedCurveEditor(
                                     val w = size.width.toFloat().coerceAtLeast(1f)
                                     val h = size.height.toFloat().coerceAtLeast(1f)
                                     val pts = listOf(
-                                        1 to Offset((SettingsStore.speedStep1 / maxSpeedAxis) * w, h - (SettingsStore.boostStep1 / maxBoostAxis) * h),
-                                        2 to Offset((SettingsStore.speedStep2 / maxSpeedAxis) * w, h - (SettingsStore.boostStep2 / maxBoostAxis) * h),
-                                        3 to Offset((SettingsStore.speedStep3 / maxSpeedAxis) * w, h - (SettingsStore.boostStep3 / maxBoostAxis) * h)
+                                        1 to Offset((SettingsStore.speedThreshold1 / maxSpeedAxis) * w, h - (SettingsStore.speedBoost1 / maxBoostAxis) * h),
+                                        2 to Offset((SettingsStore.speedThreshold2 / maxSpeedAxis) * w, h - (SettingsStore.speedBoost2 / maxBoostAxis) * h),
+                                        3 to Offset((SettingsStore.speedThreshold3 / maxSpeedAxis) * w, h - (SettingsStore.speedBoost3 / maxBoostAxis) * h)
                                     )
                                     draggedIdx = pts.minByOrNull {
                                         hypot(it.second.x - startOffset.x, it.second.y - startOffset.y)
@@ -4231,16 +4227,16 @@ private fun InteractiveSpeedCurveEditor(
 
                                     when (draggedIdx) {
                                         1 -> {
-                                            SettingsStore.speedStep1 = rawSpeed.coerceIn(15, SettingsStore.speedStep2 - 10)
-                                            SettingsStore.boostStep1 = rawBoost.coerceIn(0, 14)
+                                            SettingsStore.speedThreshold1 = rawSpeed.coerceIn(15, SettingsStore.speedThreshold2 - 10)
+                                            SettingsStore.speedBoost1 = rawBoost.coerceIn(0, 14)
                                         }
                                         2 -> {
-                                            SettingsStore.speedStep2 = rawSpeed.coerceIn(SettingsStore.speedStep1 + 10, SettingsStore.speedStep3 - 10)
-                                            SettingsStore.boostStep2 = rawBoost.coerceIn(0, 15)
+                                            SettingsStore.speedThreshold2 = rawSpeed.coerceIn(SettingsStore.speedThreshold1 + 10, SettingsStore.speedThreshold3 - 10)
+                                            SettingsStore.speedBoost2 = rawBoost.coerceIn(0, 15)
                                         }
                                         3 -> {
-                                            SettingsStore.speedStep3 = rawSpeed.coerceIn(SettingsStore.speedStep2 + 10, 160)
-                                            SettingsStore.boostStep3 = rawBoost.coerceIn(0, 16)
+                                            SettingsStore.speedThreshold3 = rawSpeed.coerceIn(SettingsStore.speedThreshold2 + 10, 160)
+                                            SettingsStore.speedBoost3 = rawBoost.coerceIn(0, 16)
                                         }
                                     }
                                     SettingsStore.activePreset = PresetMode.CUSTOM
@@ -4272,16 +4268,16 @@ private fun InteractiveSpeedCurveEditor(
 
                     val p0 = Offset(0f, h)
                     val p1 = Offset(
-                        (SettingsStore.speedStep1 / maxSpeedAxis) * w,
-                        h - (SettingsStore.boostStep1 / maxBoostAxis) * h
+                        (SettingsStore.speedThreshold1 / maxSpeedAxis) * w,
+                        h - (SettingsStore.speedBoost1 / maxBoostAxis) * h
                     )
                     val p2 = Offset(
-                        (SettingsStore.speedStep2 / maxSpeedAxis) * w,
-                        h - (SettingsStore.boostStep2 / maxBoostAxis) * h
+                        (SettingsStore.speedThreshold2 / maxSpeedAxis) * w,
+                        h - (SettingsStore.speedBoost2 / maxBoostAxis) * h
                     )
                     val p3 = Offset(
-                        (SettingsStore.speedStep3 / maxSpeedAxis) * w,
-                        h - (SettingsStore.boostStep3 / maxBoostAxis) * h
+                        (SettingsStore.speedThreshold3 / maxSpeedAxis) * w,
+                        h - (SettingsStore.speedBoost3 / maxBoostAxis) * h
                     )
                     val pEnd = Offset(w, p3.y)
 
@@ -4322,7 +4318,7 @@ private fun InteractiveSpeedCurveEditor(
                         )
                     )
 
-                    val curX = ((SettingsStore.currentSpeedKmh.coerceIn(0f, maxSpeedAxis)) / maxSpeedAxis) * w
+                    val curX = ((SettingsStore.currentSpeedKmh.toFloat().coerceIn(0f, maxSpeedAxis)) / maxSpeedAxis) * w
                     drawLine(
                         color = accentGreen.copy(alpha = 0.75f),
                         start = Offset(curX, 0f),
@@ -4418,16 +4414,16 @@ private fun adjustSelectedPoint(
 ) {
     when (nodeIdx) {
         1 -> {
-            SettingsStore.speedStep1 = (SettingsStore.speedStep1 + deltaSpeed).coerceIn(15, SettingsStore.speedStep2 - 10)
-            SettingsStore.boostStep1 = (SettingsStore.boostStep1 + deltaBoost).coerceIn(0, 14)
+            SettingsStore.speedThreshold1 = (SettingsStore.speedThreshold1 + deltaSpeed).coerceIn(15, SettingsStore.speedThreshold2 - 10)
+            SettingsStore.speedBoost1 = (SettingsStore.speedBoost1 + deltaBoost).coerceIn(0, 14)
         }
         2 -> {
-            SettingsStore.speedStep2 = (SettingsStore.speedStep2 + deltaSpeed).coerceIn(SettingsStore.speedStep1 + 10, SettingsStore.speedStep3 - 10)
-            SettingsStore.boostStep2 = (SettingsStore.boostStep2 + deltaBoost).coerceIn(0, 15)
+            SettingsStore.speedThreshold2 = (SettingsStore.speedThreshold2 + deltaSpeed).coerceIn(SettingsStore.speedThreshold1 + 10, SettingsStore.speedThreshold3 - 10)
+            SettingsStore.speedBoost2 = (SettingsStore.speedBoost2 + deltaBoost).coerceIn(0, 15)
         }
         3 -> {
-            SettingsStore.speedStep3 = (SettingsStore.speedStep3 + deltaSpeed).coerceIn(SettingsStore.speedStep2 + 10, 160)
-            SettingsStore.boostStep3 = (SettingsStore.boostStep3 + deltaBoost).coerceIn(0, 16)
+            SettingsStore.speedThreshold3 = (SettingsStore.speedThreshold3 + deltaSpeed).coerceIn(SettingsStore.speedThreshold2 + 10, 160)
+            SettingsStore.speedBoost3 = (SettingsStore.speedBoost3 + deltaBoost).coerceIn(0, 16)
         }
     }
     SettingsStore.activePreset = PresetMode.CUSTOM
@@ -4655,7 +4651,11 @@ private fun openOverlayPermission(context: Context) {
 private fun restartDriveService(context: Context, reloadVoice: Boolean = false) {
     runCatching {
         val intent = Intent(context, SmartDriveService::class.java).apply {
-            if (reloadVoice) action = SmartDriveService.ACTION_RELOAD_VOICE
+            action = if (reloadVoice) {
+                SmartDriveService.ACTION_RELOAD_VOICE
+            } else {
+                SmartDriveService.ACTION_REFRESH_UI
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             ContextCompat.startForegroundService(context, intent)
