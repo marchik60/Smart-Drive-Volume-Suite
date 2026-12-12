@@ -75,6 +75,7 @@ class SmartDriveService : Service() {
         const val NOTIF_ID = 1001
 
         const val ACTION_REFRESH_UI = "com.smartvolume.pro.ACTION_REFRESH_UI"
+        const val ACTION_RELOAD_VOICE = "com.smartvolume.pro.ACTION_RELOAD_VOICE"
         const val ACTION_VOL_UP = "com.smartvolume.pro.ACTION_VOL_UP"
         const val ACTION_VOL_DOWN = "com.smartvolume.pro.ACTION_VOL_DOWN"
         const val ACTION_TOGGLE_MUTE = "com.smartvolume.pro.ACTION_TOGGLE_MUTE"
@@ -144,6 +145,8 @@ class SmartDriveService : Service() {
             }
             SettingsStore.hasGpsFix = true
             SettingsStore.currentSpeedKmh = speedKmh
+            SettingsStore.lastLatitude = location.latitude
+            SettingsStore.lastLongitude = location.longitude
 
             val boost = SpeedVolumeEngine.calculateBoost(speedKmh)
             VolumeController.applyAutoVolumeTick(this@SmartDriveService, boost)
@@ -220,6 +223,10 @@ class SmartDriveService : Service() {
                 updateOverlayVolumeText()
                 syncVoiceAssistantState()
             }
+            ACTION_RELOAD_VOICE -> {
+                OfflineVoiceEngine.stop()
+                syncVoiceAssistantState()
+            }
             ACTION_START_INSPECTOR_RECORD -> {
                 val reason = intent.getStringExtra("reason") ?: "Голосовой триггер"
                 startInspectorVideoRecording(reason)
@@ -254,8 +261,7 @@ class SmartDriveService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            if (SettingsStore.isProActive &&
-                SettingsStore.voiceAssistantEnabled &&
+            if (SettingsStore.voiceAssistantEnabled &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             ) {
                 fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -325,8 +331,7 @@ class SmartDriveService : Service() {
     }
 
     private fun syncVoiceAssistantState() {
-        val shouldListen = SettingsStore.isProActive &&
-            SettingsStore.voiceAssistantEnabled &&
+        val shouldListen = SettingsStore.voiceAssistantEnabled &&
             !SettingsStore.isInspectorRecordingNow &&
             !VoiceSessionBridge.isSpeaking() &&
             !VoiceAudioArbiter.isExternalVoiceBusy(this) &&
@@ -353,7 +358,7 @@ class SmartDriveService : Service() {
             return
         }
 
-        val configKey = "${SettingsStore.overlayOrientation.name}_${SettingsStore.overlayAlpha}_${SettingsStore.overlayScale}_${SettingsStore.overlayButtonSpacingDp}_${SettingsStore.overlayLocked}_${SettingsStore.showTrackTicker}_${SettingsStore.appLanguage}"
+        val configKey = "${SettingsStore.overlayOrientation.name}_${SettingsStore.overlayAlpha}_${SettingsStore.overlayScale}_${SettingsStore.overlayButtonSpacingDp}_${SettingsStore.overlayIconSizeDp}_${SettingsStore.overlayLocked}_${SettingsStore.showTrackTicker}_${SettingsStore.appLanguage}"
         if (configKey != lastOverlayConfigKey || !overlayGuard.isShowing) {
             lastOverlayConfigKey = configKey
             overlayGuard.removeSafely()
@@ -646,7 +651,7 @@ class SmartDriveService : Service() {
             )
         }
 
-        val btnSize = dp(38 * scale)
+        val btnSize = dp(SettingsStore.overlayIconSizeDp * scale)
 
         // 1. Ручка перетаскивания (⋮⋮)
         val dragHandle = TextView(this).apply {
@@ -746,7 +751,7 @@ class SmartDriveService : Service() {
 
         rootContainer.addView(controlsRow)
 
-        // 10. Бегущая строка текущего трека — ТОЛЬКО в горизонтальной ориентации (снизу под кнопками во всю ширину)
+        // 10. Бегущая строка текущего трека — ТОЛЬКО в горизонтальной ориентации
         if (isHoriz && SettingsStore.showTrackTicker) {
             val divider = View(this).apply {
                 layoutParams = LinearLayout.LayoutParams(
@@ -829,6 +834,7 @@ class SmartDriveService : Service() {
 
     private fun attachDragListener(view: View) {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val swipeThreshold = dp(56)
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
@@ -836,7 +842,6 @@ class SmartDriveService : Service() {
         var isDragging = false
 
         view.setOnTouchListener { _, event ->
-            if (SettingsStore.overlayLocked) return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = SettingsStore.overlayX
@@ -847,6 +852,7 @@ class SmartDriveService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (SettingsStore.overlayLocked) return@setOnTouchListener true
                     val dx = (event.rawX - initialTouchX).roundToInt()
                     val dy = (event.rawY - initialTouchY).roundToInt()
                     if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
@@ -860,7 +866,20 @@ class SmartDriveService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (isDragging) {
+                    val totalDx = event.rawX - initialTouchX
+                    val totalDy = event.rawY - initialTouchY
+                    if (SettingsStore.overlayLocked &&
+                        SettingsStore.isProActive &&
+                        SettingsStore.overlaySwipesEnabled &&
+                        abs(totalDx) > swipeThreshold &&
+                        abs(totalDx) > abs(totalDy) * 1.4f
+                    ) {
+                        if (totalDx > 0) {
+                            MediaControlHelper.nextTrack(this@SmartDriveService)
+                        } else {
+                            MediaControlHelper.previousTrack(this@SmartDriveService)
+                        }
+                    } else if (isDragging) {
                         SettingsStore.save(this@SmartDriveService)
                     }
                     isDragging = false
@@ -986,7 +1005,7 @@ class SmartDriveService : Service() {
                                 captureSession = session
                                 session.setRepeatingRequest(requestBuilder.build(), null, mainHandler)
                                 recorder.start()
-                                AppLog.i("PRO-CAM", "Запись инспектора началась ($reason):${videoFile.name}")
+                                AppLog.i("PRO-CAM", "Запись инспектора началась ($reason): ${videoFile.name}")
                                 mainHandler.postDelayed({
                                     stopInspectorVideoRecording()
                                 }, 180_000L)
@@ -1084,15 +1103,21 @@ class SmartDriveService : Service() {
         val vol = VolumeController.getDisplayVolume(this)
         val speed = SettingsStore.currentSpeedKmh
         val boost = SettingsStore.currentVolumeBoost
-        val proStatus = if (SettingsStore.isProActive && SettingsStore.voiceAssistantEnabled) {
-            AppStrings.tr(" • Марчик активен", " • Marchik active")
+        val volts = SettingsStore.currentVehicleVoltage
+        val voltSuffix = if (SettingsStore.voltmeterEnabled && volts != null && volts in 6.0f..32.0f) {
+            " • ⚡${String.format(Locale.US, "%.1f", volts)}V"
+        } else {
+            ""
+        }
+        val proStatus = if (SettingsStore.voiceAssistantEnabled) {
+            AppStrings.tr(" • ${SettingsStore.voiceWakeWord} активен", " • ${SettingsStore.voiceWakeWord} active")
         } else {
             ""
         }
 
         val title = AppStrings.tr(
-            "Громкость: $vol/${SettingsStore.maxVolumeSteps}  •$speed км/ч",
-            "Volume: $vol/${SettingsStore.maxVolumeSteps}  •$speed km/h"
+            "Громкость: $vol/${SettingsStore.maxVolumeSteps}  •  $speed км/ч$voltSuffix",
+            "Volume: $vol/${SettingsStore.maxVolumeSteps}  •  $speed km/h$voltSuffix"
         )
         val text = AppStrings.tr(
             "База: ${SettingsStore.baseVolume} (+$boost)$proStatus",
