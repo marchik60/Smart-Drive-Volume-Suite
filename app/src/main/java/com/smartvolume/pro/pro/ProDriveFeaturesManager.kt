@@ -92,6 +92,7 @@ object ProDriveFeaturesManager {
         stopInspectorRecording()
         stopInspectorPlayback()
         VoiceSessionBridge.setSpeaking(false)
+        VoiceSessionBridge.setBusy(false)
         runCatching {
             tts?.stop()
             tts?.shutdown()
@@ -345,11 +346,10 @@ object ProDriveFeaturesManager {
     // ДИКТОФОН «РАЗГОВОР С ИНСПЕКТОРОМ» + УПРАВЛЕНИЕ ФАЙЛАМИ ЗАПИСЕЙ
     // =========================================================================
 
-    private fun getRecordsDir(): File {
-        return File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-            "SmartDriveSuite/Records"
-        ).apply { mkdirs() }
+    private fun getRecordsDir(context: Context): File {
+        val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
+            ?: File(context.filesDir, "music")
+        return File(baseDir, "Records").apply { mkdirs() }
     }
 
     fun feedInspectorPcmChunk(pcmBytes: ByteArray, bytesRead: Int) {
@@ -358,9 +358,13 @@ object ProDriveFeaturesManager {
 
     fun startInspectorRecording(context: Context) {
         if (!SettingsStore.isProActive || SettingsStore.isInspectorRecordingNow) return
+
+        // Синхронно блокируем микрофон для Vosk до запуска MediaRecorder
+        VoiceSessionBridge.setBusy(true)
+
         runCatching {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val outFile = File(getRecordsDir(), "REC_$stamp.m4a")
+            val outFile = File(getRecordsDir(context), "REC_$stamp.m4a")
             val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(context)
             } else {
@@ -398,10 +402,11 @@ object ProDriveFeaturesManager {
             SettingsStore.inspectorRecordsVersion++
             AppLog.i("PRO-REC", "Аудиозапись остановлена и сохранена")
         }
+        VoiceSessionBridge.setBusy(false)
     }
 
     fun getLastInspectorRecordings(context: Context, limit: Int = 5): List<InspectorRecordItem> {
-        val dir = getRecordsDir()
+        val dir = getRecordsDir(context)
         val files = dir.listFiles { f ->
             f.isFile && (f.name.endsWith(".m4a", true) || f.name.endsWith(".mp4", true) || f.name.endsWith(".3gp", true))
         }?.sortedByDescending { it.lastModified() }?.take(limit) ?: return emptyList()
@@ -475,13 +480,11 @@ object ProDriveFeaturesManager {
     }
 
     fun openInspectorRecordsFolder(context: Context) {
-        runCatching {
-            val uri = Uri.parse(getRecordsDir().absolutePath)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "*/*")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
+        val latest = getLastInspectorRecordings(context, limit = 1).firstOrNull()
+        if (latest != null) {
+            shareInspectorRecording(context, latest.file)
+        } else {
+            AppLog.i("PRO-REC", "Папка записей пока пуста: ${getRecordsDir(context).absolutePath}")
         }
     }
 
