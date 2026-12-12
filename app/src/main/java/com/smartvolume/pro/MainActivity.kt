@@ -84,10 +84,6 @@ class MainActivity : ComponentActivity() {
 
     private fun exitApplication() {
         try {
-            val stopIntent = Intent(this, SmartDriveService::class.java).apply {
-                action = SmartDriveService.ACTION_STOP_SERVICE
-            }
-            startService(stopIntent)
             stopService(Intent(this, SmartDriveService::class.java))
         } catch (_: Throwable) { }
         finishAffinity()
