@@ -49,8 +49,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.smartvolume.pro.MainActivity
 import com.smartvolume.pro.R
-import com.smartvolume.pro.audio.MediaControlHelper
-import com.smartvolume.pro.audio.SpeedVolumeEngine
+import com.smartvolume.pro.audio.MediaControlManager
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
@@ -148,7 +147,7 @@ class SmartDriveService : Service() {
             SettingsStore.lastLatitude = location.latitude
             SettingsStore.lastLongitude = location.longitude
 
-            val boost = SpeedVolumeEngine.calculateBoost(speedKmh)
+            val boost = SettingsStore.calculateTargetBoost(speedKmh.toFloat())
             VolumeController.applyAutoVolumeTick(this@SmartDriveService, boost)
             ProDriveFeaturesManager.onSpeedUpdated(this@SmartDriveService, speedKmh)
             updateOverlayVolumeText()
@@ -333,17 +332,17 @@ class SmartDriveService : Service() {
     private fun syncVoiceAssistantState() {
         val shouldListen = SettingsStore.voiceAssistantEnabled &&
             !SettingsStore.isInspectorRecordingNow &&
-            !VoiceSessionBridge.isSpeaking() &&
-            !VoiceAudioArbiter.isExternalVoiceBusy(this) &&
+            !VoiceSessionBridge.isSpeaking &&
+            !VoiceAudioArbiter.isExternalVoiceBusy() &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
         if (shouldListen) {
-            if (!OfflineVoiceEngine.isRunning()) {
+            if (!OfflineVoiceEngine.isRunning) {
                 startForegroundCompat()
-                OfflineVoiceEngine.start(this)
+                OfflineVoiceEngine.start()
             }
         } else {
-            if (OfflineVoiceEngine.isRunning()) {
+            if (OfflineVoiceEngine.isRunning) {
                 OfflineVoiceEngine.stop()
             }
         }
@@ -668,19 +667,19 @@ class SmartDriveService : Service() {
         controlsRow.addView(dragHandle)
 
         // 2. Кнопка открытия настроек приложения
-        val settingsBtn = createOverlayIconButton(R.drawable.ic_overlay_settings, btnSize, Color.parseColor("#38BDF8")) {
+        val settingsBtn = createOverlayIconButton(R.drawable.ic_ov_settings, btnSize, Color.parseColor("#38BDF8")) {
             openMainApp()
         }
         addControlWithSpacing(controlsRow, settingsBtn, isHoriz, spacing)
 
         // 3. Предыдущий трек
-        val prevTrackBtn = createOverlayIconButton(R.drawable.ic_overlay_prev, btnSize, Color.WHITE) {
-            MediaControlHelper.previousTrack(this)
+        val prevTrackBtn = createOverlayIconButton(R.drawable.ic_ov_prev, btnSize, Color.WHITE) {
+            MediaControlManager.previousTrack(this)
         }
         addControlWithSpacing(controlsRow, prevTrackBtn, isHoriz, spacing)
 
         // 4. Кнопка Убавить громкость (−)
-        val minusBtn = createOverlayIconButton(R.drawable.ic_overlay_vol_down, btnSize, Color.WHITE) {
+        val minusBtn = createOverlayIconButton(R.drawable.ic_ov_prev, btnSize, Color.WHITE) {
             VolumeController.stepVolume(this, -1, showUi = true)
             updateOverlayVolumeText()
         }
@@ -711,21 +710,21 @@ class SmartDriveService : Service() {
         controlsRow.addView(volText)
 
         // 6. Кнопка Прибавить громкость (+)
-        val plusBtn = createOverlayIconButton(R.drawable.ic_overlay_vol_up, btnSize, Color.WHITE) {
+        val plusBtn = createOverlayIconButton(R.drawable.ic_ov_next, btnSize, Color.WHITE) {
             VolumeController.stepVolume(this, +1, showUi = true)
             updateOverlayVolumeText()
         }
         addControlWithSpacing(controlsRow, plusBtn, isHoriz, spacing)
 
         // 7. Следующий трек
-        val nextTrackBtn = createOverlayIconButton(R.drawable.ic_overlay_next, btnSize, Color.WHITE) {
-            MediaControlHelper.nextTrack(this)
+        val nextTrackBtn = createOverlayIconButton(R.drawable.ic_ov_next, btnSize, Color.WHITE) {
+            MediaControlManager.nextTrack(this)
         }
         addControlWithSpacing(controlsRow, nextTrackBtn, isHoriz, spacing)
 
         // 8. Кнопка Mute / Unmute
         val muteBtn = createOverlayIconButton(
-            if (SettingsStore.isMuted) R.drawable.ic_overlay_mute else R.drawable.ic_overlay_vol_up,
+            R.drawable.ic_ov_mute,
             btnSize,
             if (SettingsStore.isMuted) Color.parseColor("#F87171") else Color.parseColor("#E2E8F0")
         ) {
@@ -737,7 +736,7 @@ class SmartDriveService : Service() {
 
         // 9. Кнопка Замок (блокировка перемещения панели)
         val lockBtn = createOverlayIconButton(
-            if (SettingsStore.overlayLocked) R.drawable.ic_overlay_lock else R.drawable.ic_overlay_unlock,
+            if (SettingsStore.overlayLocked) R.drawable.ic_ov_pin_locked else R.drawable.ic_ov_pin_unlocked,
             btnSize,
             if (SettingsStore.overlayLocked) Color.parseColor("#F59E0B") else Color.parseColor("#94A3B8")
         ) {
@@ -875,9 +874,9 @@ class SmartDriveService : Service() {
                         abs(totalDx) > abs(totalDy) * 1.4f
                     ) {
                         if (totalDx > 0) {
-                            MediaControlHelper.nextTrack(this@SmartDriveService)
+                            MediaControlManager.nextTrack(this@SmartDriveService)
                         } else {
-                            MediaControlHelper.previousTrack(this@SmartDriveService)
+                            MediaControlManager.previousTrack(this@SmartDriveService)
                         }
                     } else if (isDragging) {
                         SettingsStore.save(this@SmartDriveService)
@@ -896,9 +895,7 @@ class SmartDriveService : Service() {
         volumeTextView?.setTextColor(
             if (SettingsStore.isMuted) Color.parseColor("#F87171") else Color.WHITE
         )
-        muteButtonView?.setImageResource(
-            if (SettingsStore.isMuted) R.drawable.ic_overlay_mute else R.drawable.ic_overlay_vol_up
-        )
+        muteButtonView?.setImageResource(R.drawable.ic_ov_mute)
         muteButtonView?.setColorFilter(
             if (SettingsStore.isMuted) Color.parseColor("#F87171") else Color.parseColor("#E2E8F0")
         )
@@ -1125,7 +1122,7 @@ class SmartDriveService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_volume)
+            .setSmallIcon(R.drawable.ic_notif_drive)
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(openIntent)
