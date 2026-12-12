@@ -14,7 +14,7 @@ import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
-import com.smartvolume.pro.service.ProDriveFeaturesManager
+import com.smartvolume.pro.pro.ProDriveFeaturesManager
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -95,8 +95,8 @@ class OfflineVoiceEngine(private val context: Context) {
 
         if (isRunning.get() && currentThread != null && currentThread.isAlive && loadedLangKey == targetLang && audioRecord != null) {
             SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Микрофон активен — жду «${SettingsStore.wakeWord}»",
-                "Mic active — waiting for \"${SettingsStore.wakeWord}\""
+                "Микрофон активен — жду «${SettingsStore.voiceWakeWord}»",
+                "Mic active — waiting for \"${SettingsStore.voiceWakeWord}\""
             )
             return
         }
@@ -239,10 +239,10 @@ class OfflineVoiceEngine(private val context: Context) {
             }
 
             SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Микрофон активен — жду «${SettingsStore.wakeWord}»",
-                "Mic active — waiting for \"${SettingsStore.wakeWord}\""
+                "Микрофон активен — жду «${SettingsStore.voiceWakeWord}»",
+                "Mic active — waiting for \"${SettingsStore.voiceWakeWord}\""
             )
-            AppLog.i("VOICE", "Микрофон запущен (16 kHz, wakeWord='${SettingsStore.wakeWord}')")
+            AppLog.i("VOICE", "Микрофон запущен (16 kHz, wakeWord='${SettingsStore.voiceWakeWord}')")
 
             val buffer = ShortArray(2048)
             while (isRunning.get() && !Thread.currentThread().isInterrupted) {
