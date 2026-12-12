@@ -2,6 +2,7 @@ package com.smartvolume.pro.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import com.smartvolume.pro.data.SettingsStore
 
 data class SmartPalette(
@@ -16,7 +17,8 @@ data class SmartPalette(
 
 @Composable
 fun getActivePalette(): SmartPalette {
-    val isNight = SettingsStore.isNightActive
+    val context = LocalContext.current
+    val isNight = SettingsStore.resolveIsNight(context)
     return if (isNight) {
         SmartPalette(
             bgPrimary = Color(0xFF0A0F1D),
