@@ -2,6 +2,8 @@ package com.smartvolume.pro.data
 
 import android.content.Context
 import android.os.Build
+import java.util.Calendar
+import java.util.concurrent.CopyOnWriteArrayList
 
 enum class OverlayOrientation {
     HORIZONTAL,
@@ -21,6 +23,57 @@ enum class AudioControlMethod {
     ANDROID_ADJUST_STEP,
     ROOT_SERVICE_AUDIO
 }
+
+enum class PresetMode {
+    CITY,
+    HIGHWAY,
+    QUIET,
+    CUSTOM
+}
+
+enum class SpeedSourceMode {
+    HYBRID,
+    GPS_ONLY,
+    CAN_ONLY
+}
+
+enum class VoiceLanguage {
+    SYSTEM,
+    RU,
+    EN
+}
+
+enum class SnapAnchor {
+    LEFT,
+    RIGHT,
+    TOP,
+    BOTTOM
+}
+
+enum class ThemeScheduleMode {
+    BY_SUN,
+    BY_TIME,
+    MANUAL
+}
+
+enum class ScreenOrientationMode {
+    AUTO,
+    LANDSCAPE,
+    PORTRAIT
+}
+
+data class NavAnchorPoint(
+    val name: String,
+    val lat: Double,
+    val lon: Double
+)
+
+data class GeoNoteItem(
+    val text: String,
+    val lat: Double?,
+    val lon: Double?,
+    val timestampMs: Long = System.currentTimeMillis()
+)
 
 object HardwareInfo {
     fun isHeadUnit(): Boolean {
@@ -54,6 +107,16 @@ object HardwareInfo {
             else -> AudioControlMethod.ANDROID_STREAM_MUSIC
         }
     }
+
+    fun getPlatformSummary(context: Context): String {
+        val kind = if (isHeadUnit()) {
+            AppStrings.tr("Автомагнитола Android", "Android Car Head Unit")
+        } else {
+            AppStrings.tr("Смартфон / Планшет", "Smartphone / Tablet")
+        }
+        val method = SettingsStore.resolvedAudioMethod.name
+        return "$kind • ${Build.MODEL} ($method)"
+    }
 }
 
 object SettingsStore {
@@ -67,8 +130,11 @@ object SettingsStore {
     @Volatile var overlayAlpha: Float = 0.88f
     @Volatile var overlayScale: Float = 1.0f
     @Volatile var overlayButtonSpacingDp: Int = 8
+    @Volatile var overlayIconSizeDp: Int = 38
     @Volatile var overlayX: Int = 60
     @Volatile var overlayY: Int = 220
+    @Volatile var overlaySwipesEnabled: Boolean = true
+    @Volatile var overlaySnapAnchor: SnapAnchor? = null
 
     @Volatile var audioControlMethod: AudioControlMethod = AudioControlMethod.AUTO
 
@@ -79,7 +145,8 @@ object SettingsStore {
             audioControlMethod
         }
 
-    // Расширенные слоты настроек
+    // Расширенные слоты настроек громкости
+    @Volatile var safeStartEnabled: Boolean = false
     @Volatile var safeStartVolume: Int = 10
     @Volatile var isSafeStartActive: Boolean = false
     @Volatile var maxVolumeSteps: Int = 36
@@ -87,7 +154,8 @@ object SettingsStore {
     @Volatile var currentVolumeBoost: Int = 0
     @Volatile var isMuted: Boolean = false
 
-    // Пороги скорости
+    // Профили и пороги скорости
+    @Volatile var activePreset: PresetMode = PresetMode.CITY
     @Volatile var speedThreshold1: Int = 60
     @Volatile var speedBoost1: Int = 1
     @Volatile var speedThreshold2: Int = 80
@@ -95,28 +163,44 @@ object SettingsStore {
     @Volatile var speedThreshold3: Int = 100
     @Volatile var speedBoost3: Int = 3
 
+    @Volatile var smoothingSeconds: Int = 2
+    @Volatile var speedCalibrationPercent: Int = 0
+    @Volatile var dynamicBassEnabled: Boolean = false
+    @Volatile var radarDuckingEnabled: Boolean = false
+    @Volatile var speedSourceMode: SpeedSourceMode = SpeedSourceMode.HYBRID
+
     // PRO & Голосовой ассистент «Марчик»
     @Volatile var isProUnlocked: Boolean = false
     @Volatile var proPromoUntilMs: Long = 0L
+    @Volatile var testerForceProMode: Boolean = false
+    @Volatile var savedLicenseKey: String = ""
 
     val isProActive: Boolean
-        get() = isProUnlocked || System.currentTimeMillis() < proPromoUntilMs
+        get() = isProUnlocked || testerForceProMode || System.currentTimeMillis() < proPromoUntilMs
 
     @Volatile var voiceAssistantEnabled: Boolean = false
     @Volatile var voiceWakeWord: String = "марчик"
     @Volatile var voiceWakeWordRequired: Boolean = true
     @Volatile var voiceTtsFeedback: Boolean = true
+    @Volatile var voiceLanguage: VoiceLanguage = VoiceLanguage.SYSTEM
+    @Volatile var onlineAssistantEnabled: Boolean = false
+    @Volatile var playerCarouselEnabled: Boolean = false
 
     // PRO: Озвучивание уведомлений Telegram и мессенджеров
     @Volatile var messengerTtsEnabled: Boolean = false
     @Volatile var messengerTtsReadText: Boolean = false
     @Volatile var messengerTtsLastAlertMs: Long = 0L
+    @Volatile var voiceNotificationsReadMode: Int = 0
+    @Volatile var voiceNotificationPackages: Set<String> = emptySet()
 
-    // PRO: Детектор парковки и видеорегистратор-инспектор
+    // PRO: Детектор парковки и видеорегистратор/диктофон-инспектор
     @Volatile var parkingGuardEnabled: Boolean = false
     @Volatile var parkingGuardAlertSent: Boolean = false
     @Volatile var parkingGuardLastMoveMs: Long = 0L
     @Volatile var dashcamGuardEnabled: Boolean = false
+    @Volatile var inspectorRecorderEnabled: Boolean = false
+    @Volatile var inspectorRecordsVersion: Int = 0
+    @Volatile var playingInspectorRecordPath: String = ""
 
     // PRO: Бортовой вольтметр
     @Volatile var voltmeterEnabled: Boolean = false
@@ -129,8 +213,40 @@ object SettingsStore {
     @Volatile var isValetModeActive: Boolean = false
     @Volatile var valetPinCode: String = "0000"
 
-    // Язык интерфейса: "ru" или "en"
+    // PRO: Безопасность, антисон, гололёд, чёрный ящик
+    @Volatile var speedLimiterEnabled: Boolean = false
+    @Volatile var speedLimitKmh: Int = 60
+    @Volatile var blackBoxEnabled: Boolean = false
+    @Volatile var antiSleepEnabled: Boolean = false
+    @Volatile var weatherIceAlertEnabled: Boolean = false
+    @Volatile var isWeatherIceAlertActive: Boolean = false
+    @Volatile var weatherWarningText: String = ""
+
+    // Авто и Wi-Fi
+    @Volatile var autoParkingSaveEnabled: Boolean = true
+    @Volatile var carBluetoothName: String = ""
+    @Volatile var targetCarBtAddress: String = ""
+    @Volatile var autoHotspotOnBt: Boolean = false
+    @Volatile var autoHotspotOnSpeed20: Boolean = false
+    @Volatile var splitAudioRoutingEnabled: Boolean = false
+    @Volatile var headUnitWatchdogEnabled: Boolean = false
+    @Volatile var isCarConnected: Boolean = false
+    @Volatile var parkedLat: Double? = null
+    @Volatile var parkedLon: Double? = null
+    @Volatile var parkedTime: String = ""
+    @Volatile var lastParkingStatusText: String = ""
+    @Volatile var hotspotStatusText: String = ""
+
+    // Якоря навигации и гео-заметки
+    val navAnchors: CopyOnWriteArrayList<NavAnchorPoint> = CopyOnWriteArrayList()
+    val geoNotes: CopyOnWriteArrayList<GeoNoteItem> = CopyOnWriteArrayList()
+
+    // Тема и система
     @Volatile var appLanguage: String = "ru"
+    @Volatile var themeScheduleMode: ThemeScheduleMode = ThemeScheduleMode.BY_TIME
+    @Volatile var manualDarkTheme: Boolean = true
+    @Volatile var screenOrientationMode: ScreenOrientationMode = ScreenOrientationMode.AUTO
+    @Volatile var autoStartOnBoot: Boolean = true
 
     // Позиция оверлея GPS спидометра
     @Volatile var speedOverlayX: Int = 24
@@ -142,23 +258,56 @@ object SettingsStore {
     @Volatile var currentTrackTitle: String = ""
     @Volatile var isTrackPlaying: Boolean = false
 
-    // Умный экран (не гасить при движении)
+    // Умный экран и шторка
     @Volatile var keepScreenOnDriving: Boolean = true
-
-    // Отображение в шторке уведомлений
     @Volatile var showShadeNotification: Boolean = true
-
-    // Управление свайпами на экране блокировки
     @Volatile var lockScreenGesturesEnabled: Boolean = true
 
     // Живые данные телеметрии
     @Volatile var currentSpeedKmh: Int = 0
     @Volatile var hasGpsFix: Boolean = false
+    @Volatile var connectedSatellites: Int = 0
+    @Volatile var activeSpeedSource: String = "GPS"
+    @Volatile var lastLatitude: Double? = null
+    @Volatile var lastLongitude: Double? = null
     @Volatile var currentDisplayVolume: Int = 10
     @Volatile var isVoiceListening: Boolean = false
+    @Volatile var voiceEngineStatus: String = "Готов"
     @Volatile var lastVoiceHeardText: String = ""
     @Volatile var isInspectorRecordingNow: Boolean = false
     @Volatile var lastInspectorVideoName: String = ""
+
+    fun applyPreset(mode: PresetMode) {
+        activePreset = mode
+        when (mode) {
+            PresetMode.CITY -> {
+                speedThreshold1 = 50; speedBoost1 = 1
+                speedThreshold2 = 75; speedBoost2 = 2
+                speedThreshold3 = 95; speedBoost3 = 3
+            }
+            PresetMode.HIGHWAY -> {
+                speedThreshold1 = 60; speedBoost1 = 2
+                speedThreshold2 = 90; speedBoost2 = 4
+                speedThreshold3 = 115; speedBoost3 = 6
+            }
+            PresetMode.QUIET -> {
+                speedThreshold1 = 65; speedBoost1 = 1
+                speedThreshold2 = 90; speedBoost2 = 1
+                speedThreshold3 = 120; speedBoost3 = 2
+            }
+            PresetMode.CUSTOM -> Unit
+        }
+    }
+
+    fun resolveIsNight(context: Context): Boolean {
+        return when (themeScheduleMode) {
+            ThemeScheduleMode.MANUAL -> manualDarkTheme
+            ThemeScheduleMode.BY_TIME, ThemeScheduleMode.BY_SUN -> {
+                val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                hour < 7 || hour >= 19
+            }
+        }
+    }
 
     fun load(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -171,46 +320,116 @@ object SettingsStore {
         overlayAlpha = prefs.getFloat("overlayAlpha", 0.88f).coerceIn(0.25f, 1.0f)
         overlayScale = prefs.getFloat("overlayScale", 1.0f).coerceIn(0.6f, 2.5f)
         overlayButtonSpacingDp = prefs.getInt("overlayButtonSpacingDp", 8).coerceIn(0, 24)
+        overlayIconSizeDp = prefs.getInt("overlayIconSizeDp", 38).coerceIn(22, 64)
         overlayX = prefs.getInt("overlayX", 60)
         overlayY = prefs.getInt("overlayY", 220)
+        overlaySwipesEnabled = prefs.getBoolean("overlaySwipesEnabled", true)
+        overlaySnapAnchor = prefs.getString("overlaySnapAnchor", null)?.let {
+            runCatching { SnapAnchor.valueOf(it) }.getOrNull()
+        }
 
         audioControlMethod = runCatching {
             AudioControlMethod.valueOf(prefs.getString("audioControlMethod", AudioControlMethod.AUTO.name)!!)
         }.getOrDefault(AudioControlMethod.AUTO)
 
+        safeStartEnabled = prefs.getBoolean("safeStartEnabled", false)
         safeStartVolume = prefs.getInt("safeStartVolume", 10).coerceIn(1, 36)
         isSafeStartActive = prefs.getBoolean("isSafeStartActive", false)
         maxVolumeSteps = prefs.getInt("maxVolumeSteps", 36).coerceIn(15, 40)
         baseVolume = prefs.getInt("baseVolume", 10).coerceIn(0, 40)
         isMuted = prefs.getBoolean("isMuted", false)
 
-        speedThreshold1 = prefs.getInt("speedThreshold1", 60).coerceIn(20, 180)
-        speedBoost1 = prefs.getInt("speedBoost1", 1).coerceIn(0, 12)
+        activePreset = runCatching {
+            PresetMode.valueOf(prefs.getString("activePreset", PresetMode.CITY.name)!!)
+        }.getOrDefault(PresetMode.CITY)
+
+        speedThreshold1 = prefs.getInt("speedThreshold1", 60).coerceIn(15, 180)
+        speedBoost1 = prefs.getInt("speedBoost1", 1).coerceIn(0, 14)
         speedThreshold2 = prefs.getInt("speedThreshold2", 80).coerceIn(25, 200)
-        speedBoost2 = prefs.getInt("speedBoost2", 2).coerceIn(0, 12)
+        speedBoost2 = prefs.getInt("speedBoost2", 2).coerceIn(0, 15)
         speedThreshold3 = prefs.getInt("speedThreshold3", 100).coerceIn(30, 220)
-        speedBoost3 = prefs.getInt("speedBoost3", 3).coerceIn(0, 12)
+        speedBoost3 = prefs.getInt("speedBoost3", 3).coerceIn(0, 16)
+
+        smoothingSeconds = prefs.getInt("smoothingSeconds", 2).coerceIn(1, 6)
+        speedCalibrationPercent = prefs.getInt("speedCalibrationPercent", 0).coerceIn(-20, 20)
+        dynamicBassEnabled = prefs.getBoolean("dynamicBassEnabled", false)
+        radarDuckingEnabled = prefs.getBoolean("radarDuckingEnabled", false)
+        speedSourceMode = runCatching {
+            SpeedSourceMode.valueOf(prefs.getString("speedSourceMode", SpeedSourceMode.HYBRID.name)!!)
+        }.getOrDefault(SpeedSourceMode.HYBRID)
 
         isProUnlocked = prefs.getBoolean("isProUnlocked", false)
         proPromoUntilMs = prefs.getLong("proPromoUntilMs", 0L)
+        testerForceProMode = prefs.getBoolean("testerForceProMode", false)
+        savedLicenseKey = prefs.getString("savedLicenseKey", "") ?: ""
+
         voiceAssistantEnabled = prefs.getBoolean("voiceAssistantEnabled", false)
         voiceWakeWord = prefs.getString("voiceWakeWord", "марчик")?.trim()?.lowercase().takeIf { !it.isNullOrBlank() } ?: "марчик"
         voiceWakeWordRequired = prefs.getBoolean("voiceWakeWordRequired", true)
         voiceTtsFeedback = prefs.getBoolean("voiceTtsFeedback", true)
+        voiceLanguage = runCatching {
+            VoiceLanguage.valueOf(prefs.getString("voiceLanguage", VoiceLanguage.SYSTEM.name)!!)
+        }.getOrDefault(VoiceLanguage.SYSTEM)
+        onlineAssistantEnabled = prefs.getBoolean("onlineAssistantEnabled", false)
+        playerCarouselEnabled = prefs.getBoolean("playerCarouselEnabled", false)
 
         messengerTtsEnabled = prefs.getBoolean("messengerTtsEnabled", false)
         messengerTtsReadText = prefs.getBoolean("messengerTtsReadText", false)
+        voiceNotificationsReadMode = prefs.getInt("voiceNotificationsReadMode", 0)
+        voiceNotificationPackages = prefs.getStringSet("voiceNotificationPackages", emptySet()) ?: emptySet()
 
         parkingGuardEnabled = prefs.getBoolean("parkingGuardEnabled", false)
         dashcamGuardEnabled = prefs.getBoolean("dashcamGuardEnabled", false)
+        inspectorRecorderEnabled = prefs.getBoolean("inspectorRecorderEnabled", false)
 
         voltmeterEnabled = prefs.getBoolean("voltmeterEnabled", false)
         lowVoltageAlertThreshold = prefs.getFloat("lowVoltageAlertThreshold", 11.8f).coerceIn(10.5f, 13.0f)
 
         isValetModeActive = prefs.getBoolean("isValetModeActive", false)
-        valetPinCode = prefs.getString("valetPinCode", "0000")?.takeIf { it.length == 4 } ?: "0000"
+        valetPinCode = prefs.getString("valetPinCode", "0000")?.takeIf { it.length in 4..6 } ?: "0000"
+
+        speedLimiterEnabled = prefs.getBoolean("speedLimiterEnabled", false)
+        speedLimitKmh = prefs.getInt("speedLimitKmh", 60)
+        blackBoxEnabled = prefs.getBoolean("blackBoxEnabled", false)
+        antiSleepEnabled = prefs.getBoolean("antiSleepEnabled", false)
+        weatherIceAlertEnabled = prefs.getBoolean("weatherIceAlertEnabled", false)
+
+        autoParkingSaveEnabled = prefs.getBoolean("autoParkingSaveEnabled", true)
+        carBluetoothName = prefs.getString("carBluetoothName", "") ?: ""
+        targetCarBtAddress = prefs.getString("targetCarBtAddress", "") ?: ""
+        autoHotspotOnBt = prefs.getBoolean("autoHotspotOnBt", false)
+        autoHotspotOnSpeed20 = prefs.getBoolean("autoHotspotOnSpeed20", false)
+        splitAudioRoutingEnabled = prefs.getBoolean("splitAudioRoutingEnabled", false)
+        headUnitWatchdogEnabled = prefs.getBoolean("headUnitWatchdogEnabled", false)
+
+        if (prefs.contains("parkedLat") && prefs.contains("parkedLon")) {
+            parkedLat = Double.fromBits(prefs.getLong("parkedLat", 0L))
+            parkedLon = Double.fromBits(prefs.getLong("parkedLon", 0L))
+            parkedTime = prefs.getString("parkedTime", "") ?: ""
+        }
+
+        val anchorsRaw = prefs.getString("navAnchorsRaw", "") ?: ""
+        navAnchors.clear()
+        anchorsRaw.split(";").filter { it.isNotBlank() }.forEach { item ->
+            val parts = item.split("|")
+            if (parts.size == 3) {
+                val lat = parts[1].toDoubleOrNull()
+                val lon = parts[2].toDoubleOrNull()
+                if (lat != null && lon != null) {
+                    navAnchors.add(NavAnchorPoint(parts[0], lat, lon))
+                }
+            }
+        }
 
         appLanguage = prefs.getString("appLanguage", "ru")?.takeIf { it == "ru" || it == "en" } ?: "ru"
+        themeScheduleMode = runCatching {
+            ThemeScheduleMode.valueOf(prefs.getString("themeScheduleMode", ThemeScheduleMode.BY_TIME.name)!!)
+        }.getOrDefault(ThemeScheduleMode.BY_TIME)
+        manualDarkTheme = prefs.getBoolean("manualDarkTheme", true)
+        screenOrientationMode = runCatching {
+            ScreenOrientationMode.valueOf(prefs.getString("screenOrientationMode", ScreenOrientationMode.AUTO.name)!!)
+        }.getOrDefault(ScreenOrientationMode.AUTO)
+        autoStartOnBoot = prefs.getBoolean("autoStartOnBoot", true)
 
         speedOverlayX = prefs.getInt("speedOverlayX", 24)
         speedOverlayY = prefs.getInt("speedOverlayY", 24)
@@ -224,7 +443,8 @@ object SettingsStore {
 
     fun save(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
+        val anchorsSerialized = navAnchors.joinToString(";") { "${it.name}|${it.lat}|${it.lon}" }
+        val editor = prefs.edit()
             .putBoolean("isEnabled", isEnabled)
             .putBoolean("isOverlayVisible", isOverlayVisible)
             .putBoolean("overlayLocked", overlayLocked)
@@ -232,35 +452,70 @@ object SettingsStore {
             .putFloat("overlayAlpha", overlayAlpha)
             .putFloat("overlayScale", overlayScale)
             .putInt("overlayButtonSpacingDp", overlayButtonSpacingDp)
+            .putInt("overlayIconSizeDp", overlayIconSizeDp)
             .putInt("overlayX", overlayX)
             .putInt("overlayY", overlayY)
+            .putBoolean("overlaySwipesEnabled", overlaySwipesEnabled)
+            .putString("overlaySnapAnchor", overlaySnapAnchor?.name)
             .putString("audioControlMethod", audioControlMethod.name)
+            .putBoolean("safeStartEnabled", safeStartEnabled)
             .putInt("safeStartVolume", safeStartVolume)
             .putBoolean("isSafeStartActive", isSafeStartActive)
             .putInt("maxVolumeSteps", maxVolumeSteps)
             .putInt("baseVolume", baseVolume)
             .putBoolean("isMuted", isMuted)
+            .putString("activePreset", activePreset.name)
             .putInt("speedThreshold1", speedThreshold1)
             .putInt("speedBoost1", speedBoost1)
             .putInt("speedThreshold2", speedThreshold2)
             .putInt("speedBoost2", speedBoost2)
             .putInt("speedThreshold3", speedThreshold3)
             .putInt("speedBoost3", speedBoost3)
+            .putInt("smoothingSeconds", smoothingSeconds)
+            .putInt("speedCalibrationPercent", speedCalibrationPercent)
+            .putBoolean("dynamicBassEnabled", dynamicBassEnabled)
+            .putBoolean("radarDuckingEnabled", radarDuckingEnabled)
+            .putString("speedSourceMode", speedSourceMode.name)
             .putBoolean("isProUnlocked", isProUnlocked)
             .putLong("proPromoUntilMs", proPromoUntilMs)
+            .putBoolean("testerForceProMode", testerForceProMode)
+            .putString("savedLicenseKey", savedLicenseKey)
             .putBoolean("voiceAssistantEnabled", voiceAssistantEnabled)
             .putString("voiceWakeWord", voiceWakeWord)
             .putBoolean("voiceWakeWordRequired", voiceWakeWordRequired)
             .putBoolean("voiceTtsFeedback", voiceTtsFeedback)
+            .putString("voiceLanguage", voiceLanguage.name)
+            .putBoolean("onlineAssistantEnabled", onlineAssistantEnabled)
+            .putBoolean("playerCarouselEnabled", playerCarouselEnabled)
             .putBoolean("messengerTtsEnabled", messengerTtsEnabled)
             .putBoolean("messengerTtsReadText", messengerTtsReadText)
+            .putInt("voiceNotificationsReadMode", voiceNotificationsReadMode)
+            .putStringSet("voiceNotificationPackages", voiceNotificationPackages)
             .putBoolean("parkingGuardEnabled", parkingGuardEnabled)
             .putBoolean("dashcamGuardEnabled", dashcamGuardEnabled)
+            .putBoolean("inspectorRecorderEnabled", inspectorRecorderEnabled)
             .putBoolean("voltmeterEnabled", voltmeterEnabled)
             .putFloat("lowVoltageAlertThreshold", lowVoltageAlertThreshold)
             .putBoolean("isValetModeActive", isValetModeActive)
             .putString("valetPinCode", valetPinCode)
+            .putBoolean("speedLimiterEnabled", speedLimiterEnabled)
+            .putInt("speedLimitKmh", speedLimitKmh)
+            .putBoolean("blackBoxEnabled", blackBoxEnabled)
+            .putBoolean("antiSleepEnabled", antiSleepEnabled)
+            .putBoolean("weatherIceAlertEnabled", weatherIceAlertEnabled)
+            .putBoolean("autoParkingSaveEnabled", autoParkingSaveEnabled)
+            .putString("carBluetoothName", carBluetoothName)
+            .putString("targetCarBtAddress", targetCarBtAddress)
+            .putBoolean("autoHotspotOnBt", autoHotspotOnBt)
+            .putBoolean("autoHotspotOnSpeed20", autoHotspotOnSpeed20)
+            .putBoolean("splitAudioRoutingEnabled", splitAudioRoutingEnabled)
+            .putBoolean("headUnitWatchdogEnabled", headUnitWatchdogEnabled)
+            .putString("navAnchorsRaw", anchorsSerialized)
             .putString("appLanguage", appLanguage)
+            .putString("themeScheduleMode", themeScheduleMode.name)
+            .putBoolean("manualDarkTheme", manualDarkTheme)
+            .putString("screenOrientationMode", screenOrientationMode.name)
+            .putBoolean("autoStartOnBoot", autoStartOnBoot)
             .putInt("speedOverlayX", speedOverlayX)
             .putInt("speedOverlayY", speedOverlayY)
             .putBoolean("isSpeedOverlayVisible", isSpeedOverlayVisible)
@@ -268,6 +523,14 @@ object SettingsStore {
             .putBoolean("keepScreenOnDriving", keepScreenOnDriving)
             .putBoolean("showShadeNotification", showShadeNotification)
             .putBoolean("lockScreenGesturesEnabled", lockScreenGesturesEnabled)
-            .apply()
+
+        val lat = parkedLat
+        val lon = parkedLon
+        if (lat != null && lon != null) {
+            editor.putLong("parkedLat", lat.toRawBits())
+                .putLong("parkedLon", lon.toRawBits())
+                .putString("parkedTime", parkedTime)
+        }
+        editor.apply()
     }
 }
