@@ -161,6 +161,14 @@ class OnlineAssistantHelper(private val context: Context) {
 
     fun processQuery(query: String) = handleQuery(query)
 
+    fun speakClarification(question: String, contextPrefix: String = "") {
+        val clean = question.trim()
+        if (clean.isEmpty()) return
+        val estimatedDurationMs = (clean.length * 65L).coerceIn(1400L, 5500L)
+        speak(clean)
+        VoiceSessionBridge.openClarificationWindow(contextPrefix, estimatedDurationMs)
+    }
+
     fun speak(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) {
@@ -242,7 +250,7 @@ class OnlineAssistantHelper(private val context: Context) {
             }
         }
 
-         if (lower.contains("какая скорость") || lower.contains("текущая скорость") || lower.contains("current speed")) {
+        if (lower.contains("какая скорость") || lower.contains("текущая скорость") || lower.contains("current speed")) {
             val spd = SettingsStore.currentSpeedKmh
             return if (isRu) {
                 "Текущая скорость $spd километров в час."
