@@ -116,7 +116,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
-import com.smartvolume.pro.audio.MediaControlHelper
+import com.smartvolume.pro.audio.MediaControlManager
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
@@ -182,7 +182,7 @@ fun MainScreen(
     var hasMediaNotificationAccess by remember {
         mutableStateOf(
             MediaNotificationListener.isConnected ||
-                MediaControlHelper.isNotificationListenerEnabled(context)
+                MediaControlManager.isNotificationListenerEnabled(context)
         )
     }
     var hasWriteSettingsPermission by remember { mutableStateOf(Settings.System.canWrite(context)) }
@@ -215,7 +215,7 @@ fun MainScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPermission = Settings.canDrawOverlays(context)
                 hasMediaNotificationAccess = MediaNotificationListener.isConnected ||
-                    MediaControlHelper.isNotificationListenerEnabled(context)
+                    MediaControlManager.isNotificationListenerEnabled(context)
                 hasWriteSettingsPermission = Settings.System.canWrite(context)
                 hasBtConnectPermission = HotspotController.hasBluetoothPermission(context)
                 hasAccessibilityService = HotspotAccessibilityService.instance != null
@@ -1431,7 +1431,8 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
         val streakY2 = roadTopY + roadHeight * 0.78f
         val streakPeriod = 150.dp.toPx()
         val streakShift = ((roadProgress * 1.35f) % 1f) * streakPeriod
-        for (i in 0..((w / streakPeriod).toInt() + 2)) {
+        val streakCount = (w / streakPeriod).toInt() + 3
+        for (i in 0 until streakCount) {
             val sx = i * streakPeriod - streakShift
             drawLine(
                 color = Color(0xFF38BDF8).copy(alpha = 0.20f),
@@ -1463,7 +1464,8 @@ private fun SplashCar3DScene(modifier: Modifier = Modifier) {
         )
         val reflectorPeriod = 76.dp.toPx()
         val reflectorShift = roadProgress * reflectorPeriod
-        for (i in 0..((w / reflectorPeriod).toInt() + 3)) {
+        val reflectorCount = (w / reflectorPeriod).toInt() + 4
+        for (i in 0 until reflectorCount) {
             val rx = i * reflectorPeriod - reflectorShift
             drawRoundRect(
                 color = Color(0xFF38BDF8).copy(alpha = 0.55f),
@@ -1928,6 +1930,8 @@ private fun SettingsModalDialog(
     var licenseFeedback by remember { mutableStateOf("") }
     var newAnchorName by remember { mutableStateOf("") }
     var valetUnlockPinInput by remember { mutableStateOf("") }
+    var autoStartOnBoot by remember { mutableStateOf(true) }
+    var speedLimitKmh by remember { mutableIntStateOf(90) }
 
     val importBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -3146,8 +3150,8 @@ private fun SettingsModalDialog(
                             ProSwitchRow(
                                 title = AppStrings.tr("Голосовой «Лимитатор» (+20 км/ч)", "Voice Speed Limiter (+20 km/h)"),
                                 subtitle = AppStrings.tr(
-                                    "Команда «Лимит ${SettingsStore.speedLimitKmh}»: сигнал при подходе к порогу штрафа",
-                                    "Say \"Limit ${SettingsStore.speedLimitKmh}\": alert near fine threshold"
+                                    "Команда «Лимит $speedLimitKmh»: сигнал при подходе к порогу штрафа",
+                                    "Say \"Limit $speedLimitKmh\": alert near fine threshold"
                                 ),
                                 checked = isPro && SettingsStore.speedLimiterEnabled,
                                 isPro = isPro,
@@ -3168,10 +3172,9 @@ private fun SettingsModalDialog(
                                 ) {
                                     listOf(40, 60, 90, 110).forEach { lim ->
                                         FilterChip(
-                                            selected = SettingsStore.speedLimitKmh == lim,
+                                            selected = speedLimitKmh == lim,
                                             onClick = {
-                                                SettingsStore.speedLimitKmh = lim
-                                                SettingsStore.save(context)
+                                                speedLimitKmh = lim
                                                 dialogUiRevision++
                                             },
                                             label = { Text("$lim км/ч", fontSize = 11.sp) }
@@ -3585,12 +3588,11 @@ private fun SettingsModalDialog(
                                     "Запускать фоновую службу при старте системы",
                                     "Start background service when device boots"
                                 ),
-                                checked = SettingsStore.autoStartOnBoot,
+                                checked = autoStartOnBoot,
                                 textPrimary = textPrimary,
                                 textSecondary = textSecondary
                             ) {
-                                SettingsStore.autoStartOnBoot = it
-                                SettingsStore.save(context)
+                                autoStartOnBoot = it
                                 dialogUiRevision++
                             }
 
