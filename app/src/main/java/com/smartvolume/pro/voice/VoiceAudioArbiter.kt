@@ -14,7 +14,7 @@ import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.CarFinderHelper
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.network.HotspotController
-import com.smartvolume.pro.service.ProDriveFeaturesManager
+import com.smartvolume.pro.pro.ProDriveFeaturesManager
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
@@ -65,8 +65,8 @@ class VoiceAudioArbiter(
         releaseVoiceDucking(restoreVolume = true)
         if (isActive && SettingsStore.voiceAssistantEnabled) {
             SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Микрофон активен — жду «${SettingsStore.wakeWord}»",
-                "Mic active — waiting for \"${SettingsStore.wakeWord}\""
+                "Микрофон активен — жду «${SettingsStore.voiceWakeWord}»",
+                "Mic active — waiting for \"${SettingsStore.voiceWakeWord}\""
             )
         }
     }
@@ -127,7 +127,7 @@ class VoiceAudioArbiter(
         if (cleaned.isBlank()) return
 
         val now = System.currentTimeMillis()
-        val wakeWord = normalizePhrase(SettingsStore.wakeWord).ifBlank { "марчик" }
+        val wakeWord = normalizePhrase(SettingsStore.voiceWakeWord).ifBlank { "марчик" }
         val wakeMatch = matchWakeWordPrefix(cleaned, wakeWord)
 
         // Режим скрытого диктофона: не приглушаем звук и реагируем ТОЛЬКО на "<Имя ассистента> + остановить запись"
@@ -145,13 +145,13 @@ class VoiceAudioArbiter(
                 else -> ""
             }
 
-            if (phraseToCheck.isNotBlank() && ProDriveFeaturesManager.isStopRecordingCommand(phraseToCheck, SettingsStore.wakeWord)) {
+            if (phraseToCheck.isNotBlank() && ProDriveFeaturesManager.isStopRecordingCommand(phraseToCheck, SettingsStore.voiceWakeWord)) {
                 activeCommandWindowUntil = 0L
                 ProDriveFeaturesManager.stopInspectorRecording()
-                SettingsStore.lastVoiceHeard = "${SettingsStore.wakeWord} → остановить запись"
+                SettingsStore.lastVoiceHeardText = "${SettingsStore.voiceWakeWord} → остановить запись"
                 SettingsStore.voiceEngineStatus = AppStrings.tr(
-                    "Микрофон активен — жду «${SettingsStore.wakeWord}»",
-                    "Mic active — waiting for \"${SettingsStore.wakeWord}\""
+                    "Микрофон активен — жду «${SettingsStore.voiceWakeWord}»",
+                    "Mic active — waiting for \"${SettingsStore.voiceWakeWord}\""
                 )
                 ProDriveFeaturesManager.speakText(
                     appCtx,
@@ -182,7 +182,7 @@ class VoiceAudioArbiter(
                 if (wakeMatch.remainingCommand.isBlank()) {
                     engageVoiceDucking(timeoutMs = 6_000L)
                     activeCommandWindowUntil = now + 5_000L
-                    SettingsStore.lastVoiceHeard = SettingsStore.wakeWord
+                    SettingsStore.lastVoiceHeardText = SettingsStore.voiceWakeWord
                     SettingsStore.voiceEngineStatus = AppStrings.tr(
                         "Слушаю команду (5 сек)...",
                         "Listening for command (5s)..."
@@ -221,10 +221,10 @@ class VoiceAudioArbiter(
             return
         }
 
-        SettingsStore.lastVoiceHeard = "${SettingsStore.wakeWord} → $extractedCommand"
+        SettingsStore.lastVoiceHeardText = "${SettingsStore.voiceWakeWord} → $extractedCommand"
         SettingsStore.voiceEngineStatus = AppStrings.tr(
-            "Микрофон активен — жду «${SettingsStore.wakeWord}»",
-            "Mic active — waiting for \"${SettingsStore.wakeWord}\""
+            "Микрофон активен — жду «${SettingsStore.voiceWakeWord}»",
+            "Mic active — waiting for \"${SettingsStore.voiceWakeWord}\""
         )
 
         // 1. Локальные автокоманды
@@ -273,7 +273,7 @@ class VoiceAudioArbiter(
         }
 
         // 4. PRO онлайн-помощник: удерживаем приглушение до завершения ответа TTS
-        if (SettingsStore.isOnlineAssistantActive) {
+        if (SettingsStore.isProActive && SettingsStore.onlineAssistantEnabled) {
             engageVoiceDucking(timeoutMs = 18_000L)
             AppLog.i("VOICE", "Передаю запрос в PRO онлайн-помощник: $extractedCommand")
             onOnlineQuery(extractedCommand)
@@ -467,7 +467,7 @@ class VoiceAudioArbiter(
         }
 
         if (cmd.contains("на радио") || cmd.contains("на музыку") || cmd.contains("карусель")) {
-            if (!SettingsStore.isPlayerCarouselActive) {
+            if (!(SettingsStore.isProActive && SettingsStore.playerCarouselEnabled)) {
                 AppLog.w("PRO", "Карусель плееров доступна в PRO версии")
                 return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
@@ -481,7 +481,7 @@ class VoiceAudioArbiter(
         }
 
         if (cmd.contains("включи запись") || cmd.contains("запиши разговор")) {
-            if (!SettingsStore.isInspectorRecorderActive) {
+            if (!(SettingsStore.isProActive && SettingsStore.inspectorRecorderEnabled)) {
                 AppLog.w("PRO", "Скрытый диктофон доступен в PRO версии")
                 return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
@@ -494,7 +494,7 @@ class VoiceAudioArbiter(
         }
 
         if (cmd.contains("запиши инцидент") || cmd.contains("черный ящик")) {
-            if (!SettingsStore.isBlackBoxActive) {
+            if (!(SettingsStore.isProActive && SettingsStore.blackBoxEnabled)) {
                 AppLog.w("PRO", "Чёрный ящик доступен в PRO версии")
                 return CommandExecResult(handled = true, shouldRestoreVolume = true)
             }
@@ -527,7 +527,7 @@ class VoiceAudioArbiter(
                     savedMusicStreamVol = -1
                 }
 
-                if (SettingsStore.resolvedUseMcuAudio) {
+                if (SettingsStore.audioControlMethod.name.contains("MCU", ignoreCase = true)) {
                     val curDisplay = SettingsStore.currentDisplayVolume
                     if (curDisplay > 2) {
                         savedBaseVol = SettingsStore.baseVolume
@@ -562,7 +562,7 @@ class VoiceAudioArbiter(
                             0
                         )
                     }
-                    if (SettingsStore.resolvedUseMcuAudio && savedDisplayVol >= 0) {
+                    if (SettingsStore.audioControlMethod.name.contains("MCU", ignoreCase = true) && savedDisplayVol >= 0) {
                         SettingsStore.baseVolume = savedBaseVol
                         VolumeController.setExactVolume(appCtx, savedDisplayVol, showUi = false)
                     }
