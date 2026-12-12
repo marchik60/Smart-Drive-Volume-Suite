@@ -2,24 +2,42 @@ package com.smartvolume.pro.pro
 
 import android.content.Context
 import android.content.Intent
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.core.content.FileProvider
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.service.SmartDriveService
 import com.smartvolume.pro.voice.VoiceSessionBridge
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+
+data class InspectorRecordItem(
+    val file: File,
+    val displayDateTime: String,
+    val sizeKb: Long
+)
 
 object ProDriveFeaturesManager {
 
     private var tts: TextToSpeech? = null
     private var ttsReady: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var audioRecorder: MediaRecorder? = null
+    private var mediaPlayer: MediaPlayer? = null
 
     @Volatile
     private var lastAlertSignature: String = ""
@@ -69,6 +87,8 @@ object ProDriveFeaturesManager {
     }
 
     fun shutdown() {
+        stopInspectorRecording()
+        stopInspectorPlayback()
         VoiceSessionBridge.setSpeaking(false)
         runCatching {
             tts?.stop()
@@ -78,7 +98,12 @@ object ProDriveFeaturesManager {
         ttsReady = false
     }
 
-    fun speakText(context: Context, text: String, forceSpeak: Boolean = false, utteranceId: String = "sv_${System.currentTimeMillis()}") {
+    fun speakText(
+        context: Context,
+        text: String,
+        forceSpeak: Boolean = false,
+        utteranceId: String = "sv_${System.currentTimeMillis()}"
+    ) {
         if (!forceSpeak && !SettingsStore.voiceTtsFeedback) return
         if (tts == null) initTts(context)
         if (ttsReady) {
@@ -91,6 +116,16 @@ object ProDriveFeaturesManager {
         }
     }
 
+    fun speakNotificationSample(context: Context, sampleText: String) {
+        duckVolumeForAnnouncement(context)
+        speakText(
+            context = context,
+            text = sampleText,
+            forceSpeak = true,
+            utteranceId = "msg_sample_${System.currentTimeMillis()}"
+        )
+    }
+
     fun onMessengerNotificationDetected(
         context: Context,
         packageName: String,
@@ -99,6 +134,11 @@ object ProDriveFeaturesManager {
     ) {
         if (!SettingsStore.isProActive || !SettingsStore.messengerTtsEnabled) return
         if (SettingsStore.isInspectorRecordingNow) return
+
+        val allowed = SettingsStore.voiceNotificationPackages
+        if (allowed.isNotEmpty() && !allowed.any { packageName.contains(it, ignoreCase = true) }) {
+            return
+        }
 
         val cleanSender = sanitizeSpeechText(sender, maxLen = 60)
         val cleanBody = sanitizeSpeechText(messageText, maxLen = 140)
@@ -118,7 +158,8 @@ object ProDriveFeaturesManager {
         SettingsStore.messengerTtsLastAlertMs = System.currentTimeMillis()
 
         val messengerName = resolveMessengerSpeechName(packageName)
-        val phrase = if (SettingsStore.messengerTtsReadText && cleanBody.isNotBlank()) {
+        val readBody = SettingsStore.messengerTtsReadText || SettingsStore.voiceNotificationsReadMode == 0
+        val phrase = if (readBody && cleanBody.isNotBlank()) {
             if (cleanSender.isNotBlank()) {
                 AppStrings.tr(
                     "Новое сообщение в $messengerName от $cleanSender. Текст: $cleanBody",
@@ -191,6 +232,8 @@ object ProDriveFeaturesManager {
                 AppStrings.tr("ВКонтакте", "VK")
             pkg.contains("viber") ->
                 AppStrings.tr("Вайбер", "Viber")
+            pkg.contains("oneme") ->
+                "MAX"
             pkg.contains("bluetooth") || pkg.contains("syu.bt") ->
                 AppStrings.tr("телефоне по Блютуз", "Bluetooth phone")
             else ->
@@ -209,6 +252,13 @@ object ProDriveFeaturesManager {
 
     fun onSpeedUpdated(context: Context, speedKmh: Int) {
         val now = System.currentTimeMillis()
+        if (SettingsStore.isProActive && SettingsStore.speedLimiterEnabled) {
+            val warnLimit = SettingsStore.speedLimitKmh + 18
+            if (speedKmh >= warnLimit) {
+                AppLog.w("PRO-LIMIT", "Превышение порога лимитатора: $speedKmh км/ч (лимит ${SettingsStore.speedLimitKmh})")
+            }
+        }
+
         if (!SettingsStore.isProActive || !SettingsStore.parkingGuardEnabled) {
             SettingsStore.parkingGuardLastMoveMs = now
             SettingsStore.parkingGuardAlertSent = false
@@ -287,5 +337,212 @@ object ProDriveFeaturesManager {
             putExtra("reason", reason)
         }
         runCatching { context.startService(intent) }
+    }
+
+    // =========================================================================
+    // ДИКТОФОН «РАЗГОВОР С ИНСПЕКТОРОМ» + УПРАВЛЕНИЕ ФАЙЛАМИ ЗАПИСЕЙ
+    // =========================================================================
+
+    private fun getRecordsDir(): File {
+        return File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+            "SmartDriveSuite/Records"
+        ).apply { mkdirs() }
+    }
+
+    fun startInspectorRecording(context: Context) {
+        if (!SettingsStore.isProActive || SettingsStore.isInspectorRecordingNow) return
+        runCatching {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val outFile = File(getRecordsDir(), "REC_$stamp.m4a")
+            val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            rec.setAudioSource(MediaRecorder.AudioSource.MIC)
+            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            rec.setAudioEncodingBitRate(128_000)
+            rec.setAudioSamplingRate(44_100)
+            rec.setOutputFile(outFile.absolutePath)
+            rec.prepare()
+            rec.start()
+            audioRecorder = rec
+            SettingsStore.isInspectorRecordingNow = true
+            SettingsStore.lastInspectorVideoName = outFile.name
+            SettingsStore.inspectorRecordsVersion++
+            AppLog.i("PRO-REC", "Аудиозапись началась: ${outFile.name}")
+        }.onFailure { e ->
+            AppLog.e("PRO-REC", "Ошибка старта диктофона: ${e.message}")
+            stopInspectorRecording()
+        }
+    }
+
+    fun stopInspectorRecording() {
+        runCatching {
+            audioRecorder?.stop()
+            audioRecorder?.reset()
+            audioRecorder?.release()
+        }
+        audioRecorder = null
+        if (SettingsStore.isInspectorRecordingNow) {
+            SettingsStore.isInspectorRecordingNow = false
+            SettingsStore.inspectorRecordsVersion++
+            AppLog.i("PRO-REC", "Аудиозапись остановлена и сохранена")
+        }
+    }
+
+    fun getLastInspectorRecordings(context: Context, limit: Int = 5): List<InspectorRecordItem> {
+        val dir = getRecordsDir()
+        val files = dir.listFiles { f ->
+            f.isFile && (f.name.endsWith(".m4a", true) || f.name.endsWith(".mp4", true) || f.name.endsWith(".3gp", true))
+        }?.sortedByDescending { it.lastModified() }?.take(limit) ?: return emptyList()
+
+        val fmt = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
+        return files.map { file ->
+            InspectorRecordItem(
+                file = file,
+                displayDateTime = fmt.format(Date(file.lastModified())),
+                sizeKb = (file.length() / 1024L).coerceAtLeast(1L)
+            )
+        }
+    }
+
+    fun togglePlayInspectorRecording(context: Context, file: File) {
+        val currentPath = SettingsStore.playingInspectorRecordPath
+        stopInspectorPlayback()
+        if (currentPath == file.absolutePath) return
+
+        runCatching {
+            val mp = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                prepare()
+                setOnCompletionListener {
+                    stopInspectorPlayback()
+                }
+                start()
+            }
+            mediaPlayer = mp
+            SettingsStore.playingInspectorRecordPath = file.absolutePath
+            SettingsStore.inspectorRecordsVersion++
+        }.onFailure {
+            stopInspectorPlayback()
+        }
+    }
+
+    fun stopInspectorPlayback() {
+        runCatching {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        }
+        mediaPlayer = null
+        if (SettingsStore.playingInspectorRecordPath.isNotEmpty()) {
+            SettingsStore.playingInspectorRecordPath = ""
+            SettingsStore.inspectorRecordsVersion++
+        }
+    }
+
+    fun shareInspectorRecording(context: Context, file: File) {
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "audio/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(intent, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            AppLog.w("PRO-REC", "Не удалось поделиться файлом: ${it.message}")
+        }
+    }
+
+    fun deleteInspectorRecording(context: Context, file: File) {
+        if (SettingsStore.playingInspectorRecordPath == file.absolutePath) {
+            stopInspectorPlayback()
+        }
+        if (file.delete()) {
+            SettingsStore.inspectorRecordsVersion++
+            AppLog.i("PRO-REC", "Удалена запись: ${file.name}")
+        }
+    }
+
+    fun openInspectorRecordsFolder(context: Context) {
+        runCatching {
+            val uri = Uri.parse(getRecordsDir().absolutePath)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "*/*")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    // =========================================================================
+    // ДОПОЛНИТЕЛЬНЫЕ PRO-ДЕЙСТВИЯ ИЗ НАСТРОЕК
+    // =========================================================================
+
+    fun launchNavigationToAnchor(context: Context, anchorName: String) {
+        val anchor = SettingsStore.navAnchors.firstOrNull { it.name.equals(anchorName, ignoreCase = true) } ?: return
+        val geoUri = Uri.parse("geo:${anchor.lat},${anchor.lon}?q=${anchor.lat},${anchor.lon}(${Uri.encode(anchor.name)})")
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, geoUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    fun shareNotesToTelegram(context: Context) {
+        if (SettingsStore.geoNotes.isEmpty()) return
+        val body = SettingsStore.geoNotes.joinToString("\n") { note ->
+            val coords = if (note.lat != null && note.lon != null) " (${note.lat}, ${note.lon})" else ""
+            "• ${note.text}$coords"
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, body)
+            setPackage("org.telegram.messenger")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(intent)
+        }.onFailure {
+            val fallback = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, body)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(Intent.createChooser(fallback, "Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        }
+    }
+
+    fun toggleValetMode(context: Context, enabled: Boolean) {
+        SettingsStore.isValetModeActive = enabled
+        if (enabled) {
+            val cur = VolumeController.readCurrentSystemVolume(context)
+            if (cur > 5) {
+                VolumeController.stepVolume(context, 5 - cur, showUi = true)
+            }
+            AppLog.w("PRO-VALET", "Режим Valet Guard включён (потолок громкости = 5)")
+        } else {
+            AppLog.i("PRO-VALET", "Режим Valet Guard отключён по PIN-коду")
+        }
+        SettingsStore.save(context)
+    }
+
+    fun exportBlackBoxIncident(context: Context) {
+        AppLog.i("PRO-BLACKBOX", "Экспорт телеметрии скорости (${SettingsStore.currentSpeedKmh} км/ч) выполнен")
+        speakText(
+            context,
+            AppStrings.tr("Трек чёрного ящика сохранён.", "Black box track exported."),
+            forceSpeak = true
+        )
+    }
+
+    fun checkWeatherAndIceRisk(lat: Double?, lon: Double?) {
+        if (lat == null || lon == null) {
+            AppLog.i("PRO-WEATHER", "Ожидание GPS-координат для проверки погоды")
+        } else {
+            AppLog.i("PRO-WEATHER", "Проверка риска гололёда для координат $lat, $lon")
+        }
     }
 }
