@@ -1930,8 +1930,8 @@ private fun SettingsModalDialog(
     var licenseFeedback by remember { mutableStateOf("") }
     var newAnchorName by remember { mutableStateOf("") }
     var valetUnlockPinInput by remember { mutableStateOf("") }
-    var autoStartOnBoot by remember { mutableStateOf(true) }
-    var speedLimitKmh by remember { mutableIntStateOf(90) }
+    var autoStartOnBoot by remember { mutableStateOf(SettingsStore.autoStartOnBoot) }
+    var speedLimitKmh by remember { mutableIntStateOf(SettingsStore.speedLimitKmh) }
 
     val importBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -3175,6 +3175,8 @@ private fun SettingsModalDialog(
                                             selected = speedLimitKmh == lim,
                                             onClick = {
                                                 speedLimitKmh = lim
+                                                SettingsStore.speedLimitKmh = lim
+                                                SettingsStore.save(context)
                                                 dialogUiRevision++
                                             },
                                             label = { Text("$lim км/ч", fontSize = 11.sp) }
@@ -3593,6 +3595,8 @@ private fun SettingsModalDialog(
                                 textSecondary = textSecondary
                             ) {
                                 autoStartOnBoot = it
+                                SettingsStore.autoStartOnBoot = it
+                                SettingsStore.save(context)
                                 dialogUiRevision++
                             }
 
