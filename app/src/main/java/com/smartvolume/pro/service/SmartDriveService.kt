@@ -25,6 +25,7 @@ import android.hardware.camera2.CaptureRequest
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
@@ -58,7 +59,6 @@ import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
 import com.smartvolume.pro.ui.OverlayLifecycleGuard
 import com.smartvolume.pro.voice.OfflineVoiceEngine
-import com.smartvolume.pro.voice.VoiceAudioArbiter
 import com.smartvolume.pro.voice.VoiceSessionBridge
 import java.io.File
 import java.text.SimpleDateFormat
@@ -85,6 +85,10 @@ class SmartDriveService : Service() {
     private lateinit var overlayGuard: OverlayLifecycleGuard
     private lateinit var speedOverlayGuard: OverlayLifecycleGuard
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    // Голосовой движок
+    private var voiceEngine: OfflineVoiceEngine? = null
+    private var isVoiceEngineStarted: Boolean = false
 
     // Отдельный верхний центральный оверлей бегущей строки для вертикальной ориентации панели
     private var topTickerView: View? = null
@@ -184,6 +188,7 @@ class SmartDriveService : Service() {
         SettingsStore.load(this)
         overlayGuard = OverlayLifecycleGuard(this)
         speedOverlayGuard = OverlayLifecycleGuard(this)
+        voiceEngine = OfflineVoiceEngine(applicationContext)
 
         createNotificationChannel()
         startForegroundCompat()
@@ -223,7 +228,7 @@ class SmartDriveService : Service() {
                 syncVoiceAssistantState()
             }
             ACTION_RELOAD_VOICE -> {
-                OfflineVoiceEngine.stop()
+                stopVoiceEngineInternal()
                 syncVoiceAssistantState()
             }
             ACTION_START_INSPECTOR_RECORD -> {
@@ -243,7 +248,7 @@ class SmartDriveService : Service() {
         super.onDestroy()
         mainHandler.removeCallbacks(uiRefreshRunnable)
         stopInspectorVideoRecording()
-        OfflineVoiceEngine.stop()
+        stopVoiceEngineInternal()
         ProDriveFeaturesManager.shutdown()
         overlayGuard.removeSafely()
         speedOverlayGuard.removeSafely()
@@ -253,6 +258,26 @@ class SmartDriveService : Service() {
         runCatching { unregisterReceiver(screenUnlockReceiver) }
         volumeObserver?.let { runCatching { contentResolver.unregisterContentObserver(it) } }
         AppLog.i("SERVICE", "SmartDriveService остановлен")
+    }
+
+    private fun startVoiceEngineInternal() {
+        val engine = voiceEngine ?: OfflineVoiceEngine(applicationContext).also { voiceEngine = it }
+        engine.start()
+        isVoiceEngineStarted = true
+    }
+
+    private fun stopVoiceEngineInternal() {
+        voiceEngine?.stop()
+        isVoiceEngineStarted = false
+    }
+
+    private fun isExternalVoiceBusy(): Boolean {
+        if (VoiceSessionBridge.isBusy) return true
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val mode = am.mode
+        return mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION ||
+            mode == AudioManager.MODE_RINGTONE
     }
 
     private fun startForegroundCompat() {
@@ -333,17 +358,17 @@ class SmartDriveService : Service() {
         val shouldListen = SettingsStore.voiceAssistantEnabled &&
             !SettingsStore.isInspectorRecordingNow &&
             !VoiceSessionBridge.isSpeaking &&
-            !VoiceAudioArbiter.isExternalVoiceBusy() &&
+            !isExternalVoiceBusy() &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
         if (shouldListen) {
-            if (!OfflineVoiceEngine.isRunning) {
+            if (!isVoiceEngineStarted) {
                 startForegroundCompat()
-                OfflineVoiceEngine.start()
+                startVoiceEngineInternal()
             }
         } else {
-            if (OfflineVoiceEngine.isRunning) {
-                OfflineVoiceEngine.stop()
+            if (isVoiceEngineStarted) {
+                stopVoiceEngineInternal()
             }
         }
     }
@@ -982,7 +1007,7 @@ class SmartDriveService : Service() {
                 facing == CameraCharacteristics.LENS_FACING_BACK
             } ?: camManager.cameraIdList.firstOrNull() ?: return
 
-            OfflineVoiceEngine.stop()
+            stopVoiceEngineInternal()
             SettingsStore.isInspectorRecordingNow = true
             SettingsStore.lastInspectorVideoName = videoFile.name
             startForegroundCompat()
