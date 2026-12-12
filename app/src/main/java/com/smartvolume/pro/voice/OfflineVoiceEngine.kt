@@ -60,10 +60,15 @@ class OfflineVoiceEngine(private val context: Context) {
     @Volatile
     private var workerThread: Thread? = null
 
+    private val onlineAssistant by lazy { OnlineAssistantHelper(appCtx) }
+
     private val arbiter = VoiceAudioArbiter(
         context = appCtx,
         onPauseVosk = { paused -> setPaused(paused) },
-        onOnlineQuery = { query -> dispatchOnlineQuery(query) }
+        onOnlineQuery = { query -> dispatchOnlineQuery(query) },
+        onSpeakClarification = { question, prefix ->
+            onlineAssistant.speakClarification(question, prefix)
+        }
     )
 
     init {
@@ -119,6 +124,7 @@ class OfflineVoiceEngine(private val context: Context) {
         if (SettingsStore.isInspectorRecordingNow) {
             ProDriveFeaturesManager.stopInspectorRecording()
         }
+        onlineAssistant.stopSpeaking()
         arbiter.stop()
         stopWorkerOnly()
         SettingsStore.voiceEngineStatus = AppStrings.tr("Остановлен", "Stopped")
@@ -245,6 +251,7 @@ class OfflineVoiceEngine(private val context: Context) {
             AppLog.i("VOICE", "Микрофон запущен (16 kHz, wakeWord='${SettingsStore.voiceWakeWord}')")
 
             val buffer = ShortArray(2048)
+            val pcmByteBuffer = ByteArray(buffer.size * 2)
             while (isRunning.get() && !Thread.currentThread().isInterrupted) {
                 if (isPaused.get()) {
                     Thread.sleep(60L)
@@ -260,7 +267,12 @@ class OfflineVoiceEngine(private val context: Context) {
                 val read = rec.read(buffer, 0, buffer.size)
                 if (read > 0) {
                     if (SettingsStore.isInspectorRecordingNow) {
-                        ProDriveFeaturesManager.feedInspectorPcmChunk(buffer, read)
+                        for (i in 0 until read) {
+                            val sample = buffer[i].toInt()
+                            pcmByteBuffer[i * 2] = (sample and 0xFF).toByte()
+                            pcmByteBuffer[i * 2 + 1] = ((sample shr 8) and 0xFF).toByte()
+                        }
+                        ProDriveFeaturesManager.feedInspectorPcmChunk(pcmByteBuffer, read * 2)
                     }
                     if (recognizer.acceptWaveForm(buffer, read)) {
                         val parsed = parseVoskResult(recognizer.result)
@@ -430,7 +442,7 @@ class OfflineVoiceEngine(private val context: Context) {
         val tempZip = File(appCtx.cacheDir, "vosk_model_$langKey.zip.part")
         var connection: HttpURLConnection? = null
         try {
-            AppLog.i("VOICE", "Скачивание модели Vosk ($langKey): $urlStr")
+            AppLog.i("VOICE", "Скачивание модели Vosk ($langKey):$urlStr")
             SettingsStore.voiceEngineStatus = AppStrings.tr(
                 "Скачивание голосовой модели ($langKey): 0%...",
                 "Downloading voice model ($langKey): 0%..."
@@ -488,15 +500,15 @@ class OfflineVoiceEngine(private val context: Context) {
                             if (pct != lastReportedPct && (pct % 5 == 0 || pct == 100)) {
                                 lastReportedPct = pct
                                 SettingsStore.voiceEngineStatus = AppStrings.tr(
-                                    "Скачивание голосовой модели ($langKey): $pct%...",
-                                    "Downloading voice model ($langKey): $pct%..."
+                                    "Скачивание голосовой модели ($langKey):$pct%...",
+                                    "Downloading voice model ($langKey):$pct%..."
                                 )
                             }
                         } else {
                             val mb = downloadedBytes / (1024 * 1024)
                             SettingsStore.voiceEngineStatus = AppStrings.tr(
-                                "Скачивание голосовой модели ($langKey): $mb МБ...",
-                                "Downloading voice model ($langKey): $mb MB..."
+                                "Скачивание голосовой модели ($langKey):$mb МБ...",
+                                "Downloading voice model ($langKey):$mb MB..."
                             )
                         }
                     }
@@ -595,13 +607,67 @@ class OfflineVoiceEngine(private val context: Context) {
             }
             true
         } catch (t: Throwable) {
-            AppLog.w("VOICE", "Ошибка распаковки $assetPath: ${t.message}")
+            AppLog.w("VOICE", "Ошибка распаковки $assetPath:${t.message}")
             false
         }
     }
 
     private fun dispatchOnlineQuery(query: String) {
         AppLog.i("VOICE", "Онлайн-запрос: $query")
-        ProDriveFeaturesManager.handleOnlineVoiceQuery(appCtx, query)
+        onlineAssistant.handleQuery(query)
+    }
+}
+
+object VoiceSessionBridge {
+    @Volatile
+    var arbiter: VoiceAudioArbiter? = null
+
+    @Volatile
+    private var speakingFlag: Boolean = false
+
+    @Volatile
+    private var busyFlag: Boolean = false
+
+    val isSpeaking: Boolean
+        get() = speakingFlag
+
+    val isAssistantSpeaking: Boolean
+        get() = speakingFlag
+
+    val isBusy: Boolean
+        get() = busyFlag
+
+    fun setAssistantSpeaking(speaking: Boolean) {
+        setSpeaking(speaking)
+    }
+
+    fun setSpeaking(speaking: Boolean) {
+        speakingFlag = speaking
+        arbiter?.setPaused(speaking || busyFlag)
+        if (!speaking && !busyFlag) {
+            arbiter?.onAssistantCycleFinished()
+        }
+    }
+
+    fun setBusy(busy: Boolean) {
+        busyFlag = busy
+        arbiter?.setPaused(busyFlag || speakingFlag)
+        if (!busyFlag && !speakingFlag) {
+            arbiter?.onAssistantCycleFinished()
+        }
+    }
+
+    fun openClarificationWindow(contextPrefix: String, speechDurationMs: Long) {
+        arbiter?.openClarificationWindow(contextPrefix, speechDurationMs)
+    }
+
+    fun pauseListening() {
+        arbiter?.setPaused(true)
+    }
+
+    fun resumeListening() {
+        if (!speakingFlag && !busyFlag) {
+            arbiter?.setPaused(false)
+        }
     }
 }
