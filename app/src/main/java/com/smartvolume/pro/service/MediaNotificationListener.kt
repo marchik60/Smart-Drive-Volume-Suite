@@ -1,32 +1,182 @@
 package com.smartvolume.pro.service
 
 import android.app.Notification
+import android.content.ComponentName
+import android.content.Context
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.Build
+import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.smartvolume.pro.data.AppLog
+import com.smartvolume.pro.data.SettingsStore
+import com.smartvolume.pro.pro.ProDriveFeaturesManager
 
 class MediaNotificationListener : NotificationListenerService() {
 
-    companion object {
-        @Volatile
-        var isConnected: Boolean = false
-            private set
+    private var sessionManager: MediaSessionManager? = null
+    private var activeController: MediaController? = null
+
+    private val controllerCallback = object : MediaController.Callback() {
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            updateTrackFromMetadata(metadata)
+        }
+
+        override fun onPlaybackStateChanged(state: PlaybackState?) {
+            val playing = state?.state == PlaybackState.STATE_PLAYING
+            SettingsStore.isTrackPlaying = playing
+            if (!playing && SettingsStore.currentTrackTitle.isBlank()) {
+                SettingsStore.currentTrackTitle = ""
+            }
+        }
     }
+
+    private val sessionsChangedListener =
+        MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
+            bindBestController(controllers)
+        }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        isConnected = true
+        AppLog.i("MEDIA", "NotificationListener подключён к системным медиа-сессиям и уведомлениям")
+        try {
+            sessionManager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+            val cn = ComponentName(this, MediaNotificationListener::class.java)
+            sessionManager?.addOnActiveSessionsChangedListener(sessionsChangedListener, cn)
+            val current = sessionManager?.getActiveSessions(cn)
+            bindBestController(current)
+        } catch (e: Exception) {
+            AppLog.w("MEDIA", "Не удалось подписаться на MediaSession: ${e.message}")
+        }
     }
 
     override fun onListenerDisconnected() {
-        isConnected = false
         super.onListenerDisconnected()
+        try {
+            activeController?.unregisterCallback(controllerCallback)
+            sessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
+        } catch (_: Exception) { }
+        activeController = null
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val notification = sbn?.notification ?: return
-        // Игнорируем постоянные фоновые уведомления служб, реагируем только на реальные оповещения
+        val pkg = sbn.packageName?.lowercase().orEmpty()
+        if (pkg.isBlank() || pkg == packageName.lowercase()) return
+
+        // PRO-функция: озвучивание уведомлений Telegram и мессенджеров
+        if (!SettingsStore.isProActive || !SettingsStore.messengerTtsEnabled) return
+        if (!isSupportedMessengerPackage(pkg)) return
+
+        // Игнорируем сводки групп и постоянные фоновые уведомления
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
-        val pkg = sbn.packageName ?: return
-        ProDriveFeaturesManager.onRadarNotificationDetected(applicationContext, pkg)
+
+        val extras = notification.extras ?: return
+        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val rawConversationTitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
+        } else {
+            ""
+        }
+        val rawBigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+        val rawText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+
+        val sender = when {
+            rawConversationTitle.isNotBlank() && rawTitle.isNotBlank() && rawConversationTitle != rawTitle ->
+                "$rawConversationTitle, $rawTitle"
+            rawTitle.isNotBlank() -> rawTitle
+            else -> ""
+        }
+        val bodyText = rawBigText.ifBlank { rawText }
+
+        if (sender.isBlank() && bodyText.isBlank()) return
+        if (isServiceNoiseNotification(sender, bodyText)) return
+
+        ProDriveFeaturesManager.onMessengerNotificationDetected(
+            context = applicationContext,
+            packageName = pkg,
+            sender = sender,
+            messageText = bodyText
+        )
+    }
+
+    private fun isSupportedMessengerPackage(pkg: String): Boolean {
+        return pkg in setOf(
+            "org.telegram.messenger",
+            "org.telegram.messenger.web",
+            "org.telegram.plus",
+            "org.thunderdog.challegram",
+            "com.radolyn.ayugram",
+            "org.thunderstorm.kgram",
+            "com.whatsapp",
+            "com.whatsapp.w4b",
+            "com.vkontakte.android",
+            "com.viber.voip",
+            "com.android.bluetooth",
+            "com.syu.bt"
+        ) || pkg.contains("telegram") || pkg.contains("ayugram")
+    }
+
+    private fun isServiceNoiseNotification(sender: String, body: String): Boolean {
+        val combined = "$sender $body".lowercase()
+        val noisePatterns = listOf(
+            "проверка новых сообщений",
+            "checking for new messages",
+            "telegram запущен",
+            "подключение",
+            "connecting",
+            "ожидание сети",
+            "waiting for network",
+            "резервное копирование",
+            "backup in progress",
+            "синхронизация"
+        )
+        return noisePatterns.any { combined.contains(it) }
+    }
+
+    private fun bindBestController(controllers: List<MediaController>?) {
+        if (controllers.isNullOrEmpty()) return
+        val chosen = controllers.firstOrNull {
+            it.playbackState?.state == PlaybackState.STATE_PLAYING
+        } ?: controllers.firstOrNull() ?: return
+
+        if (activeController?.sessionToken != chosen.sessionToken) {
+            try {
+                activeController?.unregisterCallback(controllerCallback)
+            } catch (_: Exception) { }
+            activeController = chosen
+            chosen.registerCallback(controllerCallback)
+        }
+        SettingsStore.isTrackPlaying = chosen.playbackState?.state == PlaybackState.STATE_PLAYING
+        updateTrackFromMetadata(chosen.metadata)
+    }
+
+    private fun updateTrackFromMetadata(metadata: MediaMetadata?) {
+        if (metadata == null) return
+        val title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
+        val artist = metadata.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim().orEmpty()
+        val display = when {
+            artist.isNotBlank() && title.isNotBlank() -> "$artist — $title"
+            title.isNotBlank() -> title
+            artist.isNotBlank() -> artist
+            else -> ""
+        }
+        if (display.isNotBlank()) {
+            SettingsStore.currentTrackTitle = display
+        }
+    }
+
+    companion object {
+        fun isNotificationAccessGranted(context: Context): Boolean {
+            val flat = Settings.Secure.getString(
+                context.contentResolver,
+                "enabled_notification_listeners"
+            ) ?: return false
+            return flat.contains(context.packageName)
+        }
     }
 }
