@@ -159,7 +159,7 @@ object ProDriveFeaturesManager {
         lastAlertElapsedMs = nowElapsed
         SettingsStore.messengerTtsLastAlertMs = System.currentTimeMillis()
 
-        val messengerName = resolveMessengerSpeechName(packageName)
+       val messengerName = resolveMessengerSpeechName(packageName)
         val readBody = SettingsStore.messengerTtsReadText || SettingsStore.voiceNotificationsReadMode == 0
         val phrase = if (readBody && cleanBody.isNotBlank()) {
             if (cleanSender.isNotBlank()) {
@@ -177,7 +177,7 @@ object ProDriveFeaturesManager {
             if (cleanSender.isNotBlank()) {
                 AppStrings.tr(
                     "Новое сообщение в $messengerName от $cleanSender",
-                    "New message in $messengerName from$cleanSender"
+                    "New message in $messengerName from $cleanSender"
                 )
             } else {
                 AppStrings.tr(
