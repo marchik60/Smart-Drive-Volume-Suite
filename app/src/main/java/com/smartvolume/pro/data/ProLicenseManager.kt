@@ -4,7 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
-import com.smartvolume.pro.service.ProDriveFeaturesManager
+import com.smartvolume.pro.pro.ProDriveFeaturesManager
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
@@ -42,10 +42,13 @@ object ProLicenseManager {
         SettingsStore.testerForceProMode = testerPro
         if (savedKey.isNotBlank() && verifyKeyForDevice(context, savedKey)) {
             SettingsStore.savedLicenseKey = savedKey
-            SettingsStore.licensedPlan = detectPlanFromKey(savedKey)
+            val plan = detectPlanFromKey(savedKey)
+            SettingsStore.licensedPlan = plan
+            SettingsStore.isProUnlocked = plan != LicensePlan.FREE
         } else {
             SettingsStore.savedLicenseKey = ""
             SettingsStore.licensedPlan = LicensePlan.FREE
+            SettingsStore.isProUnlocked = false
         }
     }
 
@@ -58,7 +61,7 @@ object ProLicenseManager {
             .apply()
 
         if (!SettingsStore.isProActive) {
-            ProDriveFeaturesManager.onDowngradedToFree()
+            ProDriveFeaturesManager.shutdown()
         }
         AppLog.i(
             "PRO",
@@ -75,6 +78,7 @@ object ProLicenseManager {
         val plan = detectPlanFromKey(normalized)
         SettingsStore.savedLicenseKey = normalized
         SettingsStore.licensedPlan = plan
+        SettingsStore.isProUnlocked = plan != LicensePlan.FREE
 
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
