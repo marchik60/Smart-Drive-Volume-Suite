@@ -218,11 +218,15 @@ class OnlineAssistantHelper(private val context: Context) {
 
     fun shutdown() {
         stopSpeaking()
+        mainHandler.removeCallbacksAndMessages(null)
         try {
             tts?.shutdown()
         } catch (_: Exception) { }
         tts = null
         isTtsReady = false
+        try {
+            networkExecutor.shutdownNow()
+        } catch (_: Exception) { }
     }
 
     fun release() = shutdown()
