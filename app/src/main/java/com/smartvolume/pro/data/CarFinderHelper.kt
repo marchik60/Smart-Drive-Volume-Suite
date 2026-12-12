@@ -120,7 +120,7 @@ object CarFinderHelper {
         }
     }
 
-        fun releaseBluetoothProxies(context: Context) {
+    fun releaseBluetoothProxies(context: Context) {
         val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         val adapter = bm?.adapter ?: return
         a2dpProxy?.let { runCatching { adapter.closeProfileProxy(BluetoothProfile.A2DP, it) } }
