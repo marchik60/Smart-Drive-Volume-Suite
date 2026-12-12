@@ -242,8 +242,8 @@ class OnlineAssistantHelper(private val context: Context) {
             }
         }
 
-        if (lower.contains("какая скорость") || lower.contains("текущая скорость") || lower.contains("current speed")) {
-            val spd = SettingsStore.currentSpeedKmh.roundToInt()
+         if (lower.contains("какая скорость") || lower.contains("текущая скорость") || lower.contains("current speed")) {
+            val spd = SettingsStore.currentSpeedKmh
             return if (isRu) {
                 "Текущая скорость $spd километров в час."
             } else {
