@@ -283,19 +283,34 @@ class SmartDriveService : Service() {
     private fun startForegroundCompat() {
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+
+            val hasLocation = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (hasLocation) {
+                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            }
+
             if (SettingsStore.voiceAssistantEnabled &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             ) {
                 fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
+
             if (SettingsStore.isInspectorRecordingNow &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
             ) {
                 fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             }
-            startForeground(NOTIF_ID, notification, fgsType)
+
+            try {
+                startForeground(NOTIF_ID, notification, fgsType)
+            } catch (e: Exception) {
+                AppLog.w("SERVICE", "Откат FGS-типа на mediaPlayback: ${e.message}")
+                runCatching {
+                    startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                }
+            }
         } else {
             startForeground(NOTIF_ID, notification)
         }
@@ -966,10 +981,8 @@ class SmartDriveService : Service() {
         }
 
         try {
-            val dir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
-                "SmartVolume_Inspector"
-            ).apply { mkdirs() }
+            val baseMovies = getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: File(filesDir, "movies")
+            val dir = File(baseMovies, "SmartVolume_Inspector").apply { mkdirs() }
 
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val videoFile = File(dir, "INSPECTOR_$stamp.mp4")
