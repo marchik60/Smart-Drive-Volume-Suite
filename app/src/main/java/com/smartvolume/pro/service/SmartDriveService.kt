@@ -32,7 +32,6 @@ import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
@@ -366,7 +365,6 @@ class SmartDriveService : Service() {
             updateOverlayVolumeText()
         }
 
-        // Отдельная бегущая строка сверху по центру экрана при вертикальной ориентации панели
         syncTopTickerOverlayState()
     }
 
@@ -619,9 +617,6 @@ class SmartDriveService : Service() {
         val spacing = dp(SettingsStore.overlayButtonSpacingDp * scale)
         val alphaInt = (SettingsStore.overlayAlpha * 255).roundToInt().coerceIn(64, 255)
 
-        // Внешний общий контейнер с единым фоном и рамкой:
-        // Для горизонтальной панели: сверху ряд кнопок, снизу во всю ширину бегущая строка.
-        // Для вертикальной панели: только вертикальная колонка кнопок (бегущая строка вынесена наверх экрана).
         val rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -899,7 +894,6 @@ class SmartDriveService : Service() {
             trackTickerTextView?.isSelected = true
         }
 
-        // Синхронизируем верхний центральный оверлей бегущей строки в вертикальном режиме
         syncTopTickerOverlayState()
 
         speedTextView?.text = "${SettingsStore.currentSpeedKmh}"
@@ -992,7 +986,7 @@ class SmartDriveService : Service() {
                                 captureSession = session
                                 session.setRepeatingRequest(requestBuilder.build(), null, mainHandler)
                                 recorder.start()
-                                AppLog.i("PRO-CAM", "Запись инспектора началась ($reason): ${videoFile.name}")
+                                AppLog.i("PRO-CAM", "Запись инспектора началась ($reason):${videoFile.name}")
                                 mainHandler.postDelayed({
                                     stopInspectorVideoRecording()
                                 }, 180_000L)
@@ -1097,8 +1091,8 @@ class SmartDriveService : Service() {
         }
 
         val title = AppStrings.tr(
-            "Громкость: $vol/${SettingsStore.maxVolumeSteps}  •  $speed км/ч",
-            "Volume: $vol/${SettingsStore.maxVolumeSteps}  •  $speed km/h"
+            "Громкость: $vol/${SettingsStore.maxVolumeSteps}  •$speed км/ч",
+            "Volume: $vol/${SettingsStore.maxVolumeSteps}  •$speed km/h"
         )
         val text = AppStrings.tr(
             "База: ${SettingsStore.baseVolume} (+$boost)$proStatus",
