@@ -22,7 +22,10 @@ import kotlin.math.min
 class VoiceAudioArbiter(
     private val context: Context,
     private val onPauseVosk: (Boolean) -> Unit = {},
-    private val onOnlineQuery: (String) -> Unit = {}
+    private val onOnlineQuery: (String) -> Unit = {},
+    private val onSpeakClarification: (String, String) -> Unit = { question, _ ->
+        ProDriveFeaturesManager.speakText(context, question, forceSpeak = true)
+    }
 ) {
     private val appCtx = context.applicationContext
     private val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -145,7 +148,7 @@ class VoiceAudioArbiter(
                 else -> ""
             }
 
-            if (phraseToCheck.isNotBlank() && ProDriveFeaturesManager.isStopRecordingCommand(phraseToCheck, SettingsStore.voiceWakeWord)) {
+            if (phraseToCheck.isNotBlank() && isStopRecordingPhrase(phraseToCheck, wakeWord)) {
                 activeCommandWindowUntil = 0L
                 ProDriveFeaturesManager.stopInspectorRecording()
                 SettingsStore.lastVoiceHeardText = "${SettingsStore.voiceWakeWord} → остановить запись"
@@ -247,7 +250,7 @@ class VoiceAudioArbiter(
                 "Could you please clarify which city or place you mean?"
             )
             AppLog.i("VOICE", "Неполный запрос («$extractedCommand»), запрашиваю уточнение")
-            ProDriveFeaturesManager.speakClarification(appCtx, question, contextPrefix = extractedCommand)
+            onSpeakClarification(question, extractedCommand)
             return
         }
 
@@ -268,7 +271,7 @@ class VoiceAudioArbiter(
                 )
             }
             AppLog.i("VOICE", "Низкая уверенность Vosk (min=$minConfidence, word='$lowestConfidenceWord'), переспрашиваю")
-            ProDriveFeaturesManager.speakClarification(appCtx, question, contextPrefix = safePrefix)
+            onSpeakClarification(question, safePrefix)
             return
         }
 
@@ -280,6 +283,22 @@ class VoiceAudioArbiter(
         } else {
             releaseVoiceDucking(restoreVolume = true)
         }
+    }
+
+    private fun isStopRecordingPhrase(phrase: String, wakeWord: String): Boolean {
+        val norm = normalizePhrase(phrase)
+        val match = matchWakeWordPrefix(norm, wakeWord)
+        if (!match.matched) return false
+        val cmd = match.remainingCommand
+        return containsAny(
+            cmd,
+            "останови запись",
+            "остановить запись",
+            "стоп запись",
+            "выключи запись",
+            "выключи диктофон",
+            "stop recording"
+        )
     }
 
     private fun isIncompleteQuery(cmd: String): Boolean {
@@ -721,59 +740,5 @@ class VoiceAudioArbiter(
             .replace(Regex("[^a-zа-я0-9\\s]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-    }
-}
-
-object VoiceSessionBridge {
-    @Volatile
-    var arbiter: VoiceAudioArbiter? = null
-
-    @Volatile
-    private var speakingFlag: Boolean = false
-
-    @Volatile
-    private var busyFlag: Boolean = false
-
-    val isSpeaking: Boolean
-        get() = speakingFlag
-
-    val isAssistantSpeaking: Boolean
-        get() = speakingFlag
-
-    val isBusy: Boolean
-        get() = busyFlag
-
-    fun setAssistantSpeaking(speaking: Boolean) {
-        setSpeaking(speaking)
-    }
-
-    fun setSpeaking(speaking: Boolean) {
-        speakingFlag = speaking
-        arbiter?.setPaused(speaking || busyFlag)
-        if (!speaking && !busyFlag) {
-            arbiter?.onAssistantCycleFinished()
-        }
-    }
-
-    fun setBusy(busy: Boolean) {
-        busyFlag = busy
-        arbiter?.setPaused(busyFlag || speakingFlag)
-        if (!busyFlag && !speakingFlag) {
-            arbiter?.onAssistantCycleFinished()
-        }
-    }
-
-    fun openClarificationWindow(contextPrefix: String, speechDurationMs: Long) {
-        arbiter?.openClarificationWindow(contextPrefix, speechDurationMs)
-    }
-
-    fun pauseListening() {
-        arbiter?.setPaused(true)
-    }
-
-    fun resumeListening() {
-        if (!speakingFlag && !busyFlag) {
-            arbiter?.setPaused(false)
-        }
     }
 }
