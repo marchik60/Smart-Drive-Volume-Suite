@@ -2371,8 +2371,8 @@ private fun SettingsModalDialog(
                                     ) {
                                         Text(
                                             text = AppStrings.tr(
-                                                "Усиление микрофона: ${(micGainState * 100).roundToInt()}%",
-                                                "Microphone Gain: ${(micGainState * 100).roundToInt()}%"
+                                                "Усиление микрофона (Выставлять в интервале 130% - 160%, чтобы не было искажений): ${(micGain * 100).roundToInt()}%",
+    						"Microphone gain (Set within 130% - 160% to avoid distortion): ${(micGain * 100).roundToInt()}%"
                                             ),
                                             color = textPrimary,
                                             fontWeight = FontWeight.Bold,
