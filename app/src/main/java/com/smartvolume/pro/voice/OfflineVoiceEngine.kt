@@ -10,6 +10,7 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.os.Process
 import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
@@ -75,6 +76,8 @@ class OfflineVoiceEngine(private val context: Context) {
 
     private var dcPrevInput = 0f
     private var dcPrevOutput = 0f
+    private var bassPrevInput = 0f
+    private var bassPrevOutput = 0f
 
     private val onlineAssistant by lazy { OnlineAssistantHelper(appCtx) }
 
@@ -206,6 +209,8 @@ class OfflineVoiceEngine(private val context: Context) {
         var recognizer: Recognizer? = null
         dcPrevInput = 0f
         dcPrevOutput = 0f
+        bassPrevInput = 0f
+        bassPrevOutput = 0f
 
         try {
             if (model == null || loadedLangKey != targetLang) {
@@ -364,25 +369,31 @@ class OfflineVoiceEngine(private val context: Context) {
     }
 
     /**
-     * Убирает постоянное смещение (DC offset от питания ГУ), усиливает сигнал на [gain]
-     * с лёгким шумопорогом (noise gate) и применяет мягкий лимитер.
+     * Двухкаскадный фильтр верхних частот (срезает DC-смещение питания и низкочастотный гул/бас музыки < 160 Гц),
+     * усиливает сигнал на [rawGain] с мягким шумопорогом и лимитером без жёсткого клиппинга согласных.
      */
     private fun applyPreampAndLimiter(samples: ShortArray, count: Int, rawGain: Float): Float {
         val gain = rawGain.coerceIn(1.0f, 3.0f)
         var sumSq = 0.0
-        val threshold = 23000f
+        val threshold = 22500f
         val maxVal = 32767f
         val headroom = maxVal - threshold
-        val noiseGate = 90f
+        val noiseGate = if (SettingsStore.isTrackPlaying) 130f else 85f
 
         for (i in 0 until count) {
             val x = samples[i].toFloat()
-            val hp = x - dcPrevInput + 0.992f * dcPrevOutput
-            dcPrevInput = x
-            dcPrevOutput = hp
 
-            // Подавляем слабый фоновый гул в паузах речи, чтобы АРУ/усилитель не вытягивал его в слова
-            val gated = if (abs(hp) < noiseGate) hp * 0.2f else hp
+            // 1-й каскад: удаление DC offset
+            val hp1 = x - dcPrevInput + 0.992f * dcPrevOutput
+            dcPrevInput = x
+            dcPrevOutput = hp1
+
+            // 2-й каскад: ослабление низкочастотного гула салона и баса музыки (~150 Гц при 16 кГц)
+            val hp2 = hp1 - bassPrevInput + 0.942f * bassPrevOutput
+            bassPrevInput = hp1
+            bassPrevOutput = hp2
+
+            val gated = if (abs(hp2) < noiseGate) hp2 * 0.18f else hp2
 
             var amplified = gated * gain
             val absAmp = abs(amplified)
@@ -454,12 +465,23 @@ class OfflineVoiceEngine(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun createBestAudioRecord(sampleRate: Int, bufferSize: Int): AudioRecord? {
-        val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            MediaRecorder.AudioSource.DEFAULT
-        )
+        // Если включено эхоподавление (AEC), VOICE_COMMUNICATION активирует системный DSP-фильтр
+        // вычитания звука музыки из микрофона на большинстве смартфонов и магнитол.
+        val sources = buildList {
+            if (SettingsStore.micEchoCanceler) {
+                add(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            }
+            add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                add(MediaRecorder.AudioSource.UNPROCESSED)
+            }
+            add(MediaRecorder.AudioSource.MIC)
+            if (!SettingsStore.micEchoCanceler) {
+                add(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            }
+            add(MediaRecorder.AudioSource.DEFAULT)
+        }.distinct()
+
         for (src in sources) {
             try {
                 val candidate = AudioRecord(
@@ -471,7 +493,6 @@ class OfflineVoiceEngine(private val context: Context) {
                 )
                 if (candidate.state == AudioRecord.STATE_INITIALIZED) {
                     val sessionId = candidate.audioSessionId
-                    // Отключаем аппаратный AGC при программном усилении > 115%, чтобы избежать перегруза и искажений
                     val useHardwareAgc = SettingsStore.micGain <= 1.15f
                     if (AutomaticGainControl.isAvailable()) {
                         runCatching {
