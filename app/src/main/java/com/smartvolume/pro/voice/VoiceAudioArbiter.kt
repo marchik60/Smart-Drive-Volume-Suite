@@ -170,8 +170,11 @@ class VoiceAudioArbiter(
             return
         }
 
-        if (!isFinal) {
-            if (wakeMatch.matched || now <= activeCommandWindowUntil) {
+         if (!isFinal) {
+            val startsWithWake = cleaned.length >= 4 &&
+                wakeWord.length >= 4 &&
+                (cleaned.startsWith(wakeWord.take(4)) || wakeMatch.matched)
+            if (startsWithWake || now <= activeCommandWindowUntil) {
                 engageVoiceDucking(timeoutMs = 6_000L)
                 if (wakeMatch.matched) {
                     activeCommandWindowUntil = now + 5_000L
