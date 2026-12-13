@@ -187,7 +187,7 @@ object SettingsStore {
     @Volatile var voiceWakeWordRequired: Boolean = true
     @Volatile var voiceTtsFeedback: Boolean = true
     @Volatile var voiceLanguage: VoiceLanguage = VoiceLanguage.SYSTEM
-    @Volatile var onlineAssistantEnabled: Boolean = false
+    @Volatile var onlineAssistantEnabled: Boolean = true
     @Volatile var playerCarouselEnabled: Boolean = false
 
     // PRO: Озвучивание уведомлений Telegram и мессенджеров
@@ -386,7 +386,7 @@ object SettingsStore {
         voiceLanguage = runCatching {
             VoiceLanguage.valueOf(prefs.getString("voiceLanguage", VoiceLanguage.SYSTEM.name)!!)
         }.getOrDefault(VoiceLanguage.SYSTEM)
-        onlineAssistantEnabled = prefs.getBoolean("onlineAssistantEnabled", false)
+        onlineAssistantEnabled = prefs.getBoolean("onlineAssistantEnabled", true)
         playerCarouselEnabled = prefs.getBoolean("playerCarouselEnabled", false)
 
         messengerTtsEnabled = prefs.getBoolean("messengerTtsEnabled", false)
