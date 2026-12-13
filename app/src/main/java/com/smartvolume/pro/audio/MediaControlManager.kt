@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 import com.smartvolume.pro.data.AppLog
+import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.service.MediaNotificationListener
 
 object MediaControlManager {
@@ -24,6 +25,22 @@ object MediaControlManager {
         "com.aimp.player"
     )
 
+    @Volatile
+    private var lastTrackCmdElapsedMs: Long = 0L
+
+    @Volatile
+    private var lastTrackCmdKey: String = ""
+
+    private fun shouldDebounceTrackCmd(cmdKey: String): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (cmdKey == lastTrackCmdKey && (now - lastTrackCmdElapsedMs) < 350L) {
+            return true
+        }
+        lastTrackCmdKey = cmdKey
+        lastTrackCmdElapsedMs = now
+        return false
+    }
+
     fun isNotificationListenerEnabled(context: Context): Boolean {
         return try {
             val expected = ComponentName(context, MediaNotificationListener::class.java).flattenToString()
@@ -35,6 +52,7 @@ object MediaControlManager {
     }
 
     fun isAnyMusicPlaying(context: Context): Boolean {
+        if (SettingsStore.isTrackPlaying) return true
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (am.isMusicActive) return true
         val controller = findTargetMediaController(context)
@@ -54,11 +72,13 @@ object MediaControlManager {
     }
 
     fun play(context: Context) {
+        if (shouldDebounceTrackCmd("play")) return
         val appCtx = context.applicationContext
         val controller = findTargetMediaController(appCtx)
         if (controller != null) {
             try {
                 controller.transportControls.play()
+                SettingsStore.isTrackPlaying = true
                 AppLog.i("MEDIA", "MediaSession.play() -> ${controller.packageName}")
                 return
             } catch (e: Exception) {
@@ -67,18 +87,19 @@ object MediaControlManager {
         }
 
         val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (!am.isMusicActive) {
-            dispatchSingleMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY)
-            sendLegacyMusicBroadcast(appCtx, "play")
-        }
+        dispatchSingleMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY)
+        sendLegacyMusicBroadcast(appCtx, "play")
+        SettingsStore.isTrackPlaying = true
     }
 
     fun pause(context: Context) {
+        if (shouldDebounceTrackCmd("pause")) return
         val appCtx = context.applicationContext
         val controller = findTargetMediaController(appCtx)
         if (controller != null) {
             try {
                 controller.transportControls.pause()
+                SettingsStore.isTrackPlaying = false
                 AppLog.i("MEDIA", "MediaSession.pause() -> ${controller.packageName}")
                 return
             } catch (e: Exception) {
@@ -89,9 +110,32 @@ object MediaControlManager {
         val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         dispatchSingleMediaKey(am, KeyEvent.KEYCODE_MEDIA_PAUSE)
         sendLegacyMusicBroadcast(appCtx, "pause")
+        SettingsStore.isTrackPlaying = false
+    }
+
+    fun stop(context: Context) {
+        if (shouldDebounceTrackCmd("stop")) return
+        val appCtx = context.applicationContext
+        val controller = findTargetMediaController(appCtx)
+        if (controller != null) {
+            try {
+                controller.transportControls.stop()
+                SettingsStore.isTrackPlaying = false
+                AppLog.i("MEDIA", "MediaSession.stop() -> ${controller.packageName}")
+                return
+            } catch (e: Exception) {
+                AppLog.w("MEDIA", "Ошибка MediaSession.stop(): ${e.message}")
+            }
+        }
+
+        val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        dispatchSingleMediaKey(am, KeyEvent.KEYCODE_MEDIA_STOP)
+        sendLegacyMusicBroadcast(appCtx, "stop")
+        SettingsStore.isTrackPlaying = false
     }
 
     fun nextTrack(context: Context) {
+        if (shouldDebounceTrackCmd("next")) return
         val appCtx = context.applicationContext
         val controller = findTargetMediaController(appCtx)
         if (controller != null) {
@@ -105,6 +149,7 @@ object MediaControlManager {
     }
 
     fun previousTrack(context: Context) {
+        if (shouldDebounceTrackCmd("prev")) return
         val appCtx = context.applicationContext
         val controller = findTargetMediaController(appCtx)
         if (controller != null) {
