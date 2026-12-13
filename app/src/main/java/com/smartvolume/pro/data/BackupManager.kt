@@ -49,14 +49,9 @@ object BackupManager {
 
             put("parkingGuardEnabled", SettingsStore.parkingGuardEnabled)
             put("dashcamGuardEnabled", SettingsStore.dashcamGuardEnabled)
-            put("voltmeterEnabled", SettingsStore.voltmeterEnabled)
-            put("lowVoltageAlertThreshold", SettingsStore.lowVoltageAlertThreshold.toDouble())
             put("valetPinCode", SettingsStore.valetPinCode)
 
             put("appLanguage", SettingsStore.appLanguage)
-            put("speedOverlayX", SettingsStore.speedOverlayX)
-            put("speedOverlayY", SettingsStore.speedOverlayY)
-            put("isSpeedOverlayVisible", SettingsStore.isSpeedOverlayVisible)
             put("showTrackTicker", SettingsStore.showTrackTicker)
             put("keepScreenOnDriving", SettingsStore.keepScreenOnDriving)
             put("showShadeNotification", SettingsStore.showShadeNotification)
@@ -163,14 +158,9 @@ object BackupManager {
 
             SettingsStore.parkingGuardEnabled = obj.optBoolean("parkingGuardEnabled", SettingsStore.parkingGuardEnabled)
             SettingsStore.dashcamGuardEnabled = obj.optBoolean("dashcamGuardEnabled", SettingsStore.dashcamGuardEnabled)
-            SettingsStore.voltmeterEnabled = obj.optBoolean("voltmeterEnabled", SettingsStore.voltmeterEnabled)
-            SettingsStore.lowVoltageAlertThreshold = obj.optDouble("lowVoltageAlertThreshold", SettingsStore.lowVoltageAlertThreshold.toDouble()).toFloat().coerceIn(10.5f, 13.0f)
             SettingsStore.valetPinCode = obj.optString("valetPinCode", SettingsStore.valetPinCode).takeIf { it.length == 4 } ?: "0000"
 
             SettingsStore.appLanguage = obj.optString("appLanguage", SettingsStore.appLanguage).takeIf { it == "ru" || it == "en" } ?: "ru"
-            SettingsStore.speedOverlayX = obj.optInt("speedOverlayX", SettingsStore.speedOverlayX)
-            SettingsStore.speedOverlayY = obj.optInt("speedOverlayY", SettingsStore.speedOverlayY)
-            SettingsStore.isSpeedOverlayVisible = obj.optBoolean("isSpeedOverlayVisible", SettingsStore.isSpeedOverlayVisible)
             SettingsStore.showTrackTicker = obj.optBoolean("showTrackTicker", SettingsStore.showTrackTicker)
             SettingsStore.keepScreenOnDriving = obj.optBoolean("keepScreenOnDriving", SettingsStore.keepScreenOnDriving)
             SettingsStore.showShadeNotification = obj.optBoolean("showShadeNotification", SettingsStore.showShadeNotification)
