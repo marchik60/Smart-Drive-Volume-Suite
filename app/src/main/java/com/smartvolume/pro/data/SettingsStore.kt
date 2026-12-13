@@ -190,6 +190,12 @@ object SettingsStore {
     @Volatile var onlineAssistantEnabled: Boolean = true
     @Volatile var playerCarouselEnabled: Boolean = false
 
+    // Усиление и шумоподавление микрофона
+    @Volatile var micGain: Float = 1.8f
+    @Volatile var micNoiseSuppression: Boolean = true
+    @Volatile var micEchoCanceler: Boolean = true
+    @Volatile var currentMicLevel: Float = 0f
+
     // PRO: Озвучивание уведомлений Telegram и мессенджеров
     @Volatile var messengerTtsEnabled: Boolean = false
     @Volatile var messengerTtsReadText: Boolean = false
@@ -389,6 +395,10 @@ object SettingsStore {
         onlineAssistantEnabled = prefs.getBoolean("onlineAssistantEnabled", true)
         playerCarouselEnabled = prefs.getBoolean("playerCarouselEnabled", false)
 
+        micGain = prefs.getFloat("micGain", 1.8f).coerceIn(1.0f, 4.0f)
+        micNoiseSuppression = prefs.getBoolean("micNoiseSuppression", true)
+        micEchoCanceler = prefs.getBoolean("micEchoCanceler", true)
+
         messengerTtsEnabled = prefs.getBoolean("messengerTtsEnabled", false)
         messengerTtsReadText = prefs.getBoolean("messengerTtsReadText", false)
         voiceNotificationsReadMode = prefs.getInt("voiceNotificationsReadMode", 0)
@@ -452,7 +462,7 @@ object SettingsStore {
 
     fun save(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val anchorsSerialized = navAnchors.joinToString(";") { "${it.name}|${it.lat}|${it.lon}" }
+        val anchorsSerialized = navAnchors.joinToString(";") { "${it.name}|${it.lat}\vert{}${it.lon}" }
         val editor = prefs.edit()
             .putBoolean("isEnabled", isEnabled)
             .putBoolean("isOverlayVisible", isOverlayVisible)
@@ -496,6 +506,9 @@ object SettingsStore {
             .putString("voiceLanguage", voiceLanguage.name)
             .putBoolean("onlineAssistantEnabled", onlineAssistantEnabled)
             .putBoolean("playerCarouselEnabled", playerCarouselEnabled)
+            .putFloat("micGain", micGain)
+            .putBoolean("micNoiseSuppression", micNoiseSuppression)
+            .putBoolean("micEchoCanceler", micEchoCanceler)
             .putBoolean("messengerTtsEnabled", messengerTtsEnabled)
             .putBoolean("messengerTtsReadText", messengerTtsReadText)
             .putInt("voiceNotificationsReadMode", voiceNotificationsReadMode)
