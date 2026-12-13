@@ -2320,6 +2320,111 @@ private fun SettingsModalDialog(
                                 }
                             }
 
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = cardBorder.copy(alpha = 0.25f),
+                                border = BorderStroke(1.dp, cardBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    var micLevelTick by remember { mutableFloatStateOf(SettingsStore.currentMicLevel) }
+                                    var micGainState by remember(dialogUiRevision) {
+                                        mutableFloatStateOf(SettingsStore.micGain)
+                                    }
+
+                                    LaunchedEffect(SettingsStore.voiceAssistantEnabled, selectedTab) {
+                                        while (selectedTab == 1) {
+                                            micLevelTick = SettingsStore.currentMicLevel
+                                            delay(90L)
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = AppStrings.tr(
+                                                "Усиление микрофона: ${(micGainState * 100).roundToInt()}%",
+                                                "Microphone Gain: ${(micGainState * 100).roundToInt()}%"
+                                            ),
+                                            color = textPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            text = "${(micLevelTick * 100).roundToInt()}%",
+                                            color = if (micLevelTick > 0.75f) accentAmber else accentGreen,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+
+                                    // Живой индикатор уровня голоса с микрофона
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(cardBorder)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(micLevelTick.coerceIn(0f, 1f))
+                                                .height(8.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(
+                                                    if (micLevelTick > 0.8f) accentAmber else accentGreen
+                                                )
+                                        )
+                                    }
+
+                                    Slider(
+                                        value = micGainState,
+                                        onValueChange = { v ->
+                                            val clamped = v.coerceIn(1.0f, 4.0f)
+                                            micGainState = clamped
+                                            SettingsStore.micGain = clamped
+                                        },
+                                        onValueChangeFinished = {
+                                            SettingsStore.save(context)
+                                            dialogUiRevision++
+                                        },
+                                        valueRange = 1.0f..4.0f
+                                    )
+
+                                    SettingSwitchRow(
+                                        title = AppStrings.tr("Шумоподавление (Noise Suppressor)", "Noise Suppressor"),
+                                        subtitle = AppStrings.tr("Подавление шума дороги и вентилятора печки", "Suppress road & cabin fan noise"),
+                                        checked = SettingsStore.micNoiseSuppression,
+                                        textPrimary = textPrimary,
+                                        textSecondary = textSecondary
+                                    ) { enabled ->
+                                        SettingsStore.micNoiseSuppression = enabled
+                                        SettingsStore.save(context)
+                                        dialogUiRevision++
+                                        restartDriveService(context, reloadVoice = true)
+                                    }
+
+                                    SettingSwitchRow(
+                                        title = AppStrings.tr("Эхоподавление музыки (AEC)", "Acoustic Echo Canceler"),
+                                        subtitle = AppStrings.tr("Вычитание музыки магнитолы из сигнала микрофона", "Cancel head-unit music from mic input"),
+                                        checked = SettingsStore.micEchoCanceler,
+                                        textPrimary = textPrimary,
+                                        textSecondary = textSecondary
+                                    ) { enabled ->
+                                        SettingsStore.micEchoCanceler = enabled
+                                        SettingsStore.save(context)
+                                        dialogUiRevision++
+                                        restartDriveService(context, reloadVoice = true)
+                                    }
+                                }
+                            }
+
                             OutlinedButton(
                                 onClick = {
                                     val granted = ContextCompat.checkSelfPermission(
