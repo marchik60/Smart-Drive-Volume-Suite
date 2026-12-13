@@ -14,6 +14,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraCaptureSession
@@ -40,6 +41,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowManager
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -83,20 +85,24 @@ class SmartDriveService : Service() {
     private lateinit var overlayGuard: OverlayLifecycleGuard
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // Голосовой движок
     private var voiceEngine: OfflineVoiceEngine? = null
     private var isVoiceEngineStarted: Boolean = false
+
+    // Отдельный верхний центральный оверлей бегущей строки только для вертикальной ориентации
+    private var topTickerView: View? = null
+    private var topTickerTextView: TextView? = null
+    private var lastTopTickerConfigKey: String = ""
 
     private var locationManager: LocationManager? = null
     private var volumeTextView: TextView? = null
     private var muteButtonView: ImageButton? = null
+    private var lockButtonView: ImageButton? = null
     private var trackTickerTextView: TextView? = null
+    private var trackTickerDividerView: View? = null
     private var lastOverlayConfigKey: String = ""
-    private var lastPlayingState: Boolean? = null
 
     private var volumeObserver: ContentObserver? = null
 
-    // Экстренная видеозапись (Инспектор)
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var mediaRecorder: MediaRecorder? = null
@@ -204,6 +210,7 @@ class SmartDriveService : Service() {
             }
             ACTION_REFRESH_UI -> {
                 lastOverlayConfigKey = ""
+                lastTopTickerConfigKey = ""
                 syncOverlayState()
                 updateOverlayVolumeText()
                 syncVoiceAssistantState()
@@ -232,6 +239,7 @@ class SmartDriveService : Service() {
         stopVoiceEngineInternal()
         ProDriveFeaturesManager.shutdown()
         overlayGuard.removeSafely()
+        removeTopTickerOverlaySafely()
         runCatching { locationManager?.removeUpdates(gpsListener) }
         runCatching { unregisterReceiver(systemVolumeReceiver) }
         runCatching { unregisterReceiver(screenUnlockReceiver) }
@@ -370,43 +378,174 @@ class SmartDriveService : Service() {
     private fun syncOverlayState() {
         if (!SettingsStore.isOverlayVisible || !Settings.canDrawOverlays(this)) {
             overlayGuard.removeSafely()
+            removeTopTickerOverlaySafely()
             lastOverlayConfigKey = ""
-            lastPlayingState = null
+            lastTopTickerConfigKey = ""
             return
         }
 
         val isNight = SettingsStore.resolveIsNight(this)
-        val isPlayingNow = SettingsStore.isTrackPlaying || MediaControlManager.isAnyMusicPlaying(this)
-        val configKey = "${SettingsStore.overlayOrientation.name}_${SettingsStore.overlayAlpha}_${SettingsStore.overlayScale}_${SettingsStore.overlayButtonSpacingDp}_${SettingsStore.overlayIconSizeDp}_${SettingsStore.overlayLocked}_${SettingsStore.showTrackTicker}_${SettingsStore.appLanguage}_${isNight}_${SettingsStore.themeScheduleMode.name}_${SettingsStore.manualDarkTheme}_$isPlayingNow"
-
-        if (configKey != lastOverlayConfigKey || lastPlayingState != isPlayingNow || !overlayGuard.isShowing) {
+        val isPlaying = SettingsStore.isTrackPlaying
+        val configKey = "${SettingsStore.overlayOrientation.name}_${SettingsStore.overlayAlpha}_${SettingsStore.overlayScale}_${SettingsStore.overlayButtonSpacingDp}_${SettingsStore.overlayIconSizeDp}_${SettingsStore.overlayLocked}_${SettingsStore.showTrackTicker}_${SettingsStore.appLanguage}_${isNight}_${isPlaying}"
+        if (configKey != lastOverlayConfigKey || !overlayGuard.isShowing) {
             lastOverlayConfigKey = configKey
-            lastPlayingState = isPlayingNow
             overlayGuard.removeSafely()
             overlayGuard.showOrUpdate(
-                viewFactory = { buildFloatingOverlayView(isNight, isPlayingNow) },
+                viewFactory = { buildFloatingOverlayView(isNight, isPlaying) },
                 x = SettingsStore.overlayX,
                 y = SettingsStore.overlayY
             )
             updateOverlayVolumeText()
         }
+
+        syncTopTickerOverlayState(isNight, isPlaying)
     }
 
-    private fun buildFloatingOverlayView(isNight: Boolean, isPlayingNow: Boolean): View {
+    private fun syncTopTickerOverlayState(isNight: Boolean, isPlaying: Boolean) {
+        val trackTitle = SettingsStore.currentTrackTitle.trim()
+        val showSeparateTopTicker = SettingsStore.isOverlayVisible &&
+            Settings.canDrawOverlays(this) &&
+            SettingsStore.overlayOrientation == OverlayOrientation.VERTICAL &&
+            SettingsStore.showTrackTicker &&
+            isPlaying &&
+            trackTitle.isNotBlank()
+
+        if (!showSeparateTopTicker) {
+            removeTopTickerOverlaySafely()
+            lastTopTickerConfigKey = ""
+            return
+        }
+
+        val tickerConfigKey = "${SettingsStore.overlayAlpha}_${SettingsStore.overlayScale}_${isNight}"
+        if (topTickerView == null || topTickerView?.isAttachedToWindow != true || tickerConfigKey != lastTopTickerConfigKey) {
+            lastTopTickerConfigKey = tickerConfigKey
+            removeTopTickerOverlaySafely()
+            attachTopTickerOverlay(isNight)
+        }
+
+        val formatted = "♪  $trackTitle"
+        if (topTickerTextView?.text?.toString() != formatted) {
+            topTickerTextView?.text = formatted
+            topTickerTextView?.isSelected = true
+        }
+    }
+
+    private fun attachTopTickerOverlay(isNight: Boolean) {
+        val scale = SettingsStore.overlayScale.coerceIn(0.6f, 2.5f)
+        val alphaInt = (SettingsStore.overlayAlpha * 255).roundToInt().coerceIn(64, 255)
+        val windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+        val bgColor = if (isNight) Color.argb(alphaInt, 15, 23, 42) else Color.argb(alphaInt, 248, 250, 252)
+        val strokeColor = if (isNight) Color.argb(175, 56, 189, 248) else Color.argb(190, 37, 99, 235)
+        val textColor = if (isNight) Color.parseColor("#E0F2FE") else Color.parseColor("#0F172A")
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val padH = dp(14 * scale)
+            val padV = dp(7 * scale)
+            setPadding(padH, padV, padH, padV)
+            background = GradientDrawable().apply {
+                setColor(bgColor)
+                cornerRadius = dp(14 * scale).toFloat()
+                setStroke(dp(1.2f), strokeColor)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                elevation = dp(8).toFloat()
+            }
+        }
+
+        val tickerTv = TextView(this).apply {
+            setTextColor(textColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * scale)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 1
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.MARQUEE
+            marqueeRepeatLimit = -1
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isSelected = true
+            gravity = Gravity.CENTER
+            val maxW = (resources.displayMetrics.widthPixels * 0.62f).roundToInt().coerceAtLeast(dp(180))
+            maxWidth = maxW
+        }
+
+        container.addView(tickerTv)
+
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = dp(10)
+        }
+
+        try {
+            windowManager.addView(container, params)
+            topTickerView = container
+            topTickerTextView = tickerTv
+        } catch (e: Exception) {
+            AppLog.w("OVERLAY", "Не удалось создать верхнюю бегущую строку: ${e.message}")
+            topTickerView = null
+            topTickerTextView = null
+        }
+    }
+
+    private fun removeTopTickerOverlaySafely() {
+        val view = topTickerView
+        if (view != null) {
+            try {
+                if (view.isAttachedToWindow) {
+                    val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                    wm.removeViewImmediate(view)
+                }
+            } catch (_: Exception) { }
+        }
+        topTickerView = null
+        topTickerTextView = null
+    }
+
+    // Порядок кнопок слева направо (или сверху вниз):
+    // 1. Параметры (открывает настройки приложения)
+    // 2. Трек назад (только при воспроизведении)
+    // 3. Mute
+    // 4. Громкость −
+    // 5. Цифра громкости (по клику открывает стандартный ползунок громкости)
+    // 6. Громкость +
+    // 7. Трек вперёд (только при воспроизведении)
+    // 8. Стоп (только при воспроизведении)
+    // 9. Закреп
+    private fun buildFloatingOverlayView(isNight: Boolean, isPlaying: Boolean): View {
         val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
         val scale = SettingsStore.overlayScale.coerceIn(0.6f, 2.5f)
         val spacing = dp(SettingsStore.overlayButtonSpacingDp * scale)
         val alphaInt = (SettingsStore.overlayAlpha * 255).roundToInt().coerceIn(64, 255)
 
-        val bgColor = if (isNight) {
-            Color.argb(alphaInt, 15, 23, 42)
+        val panelBg = if (isNight) Color.argb(alphaInt, 15, 23, 42) else Color.argb(alphaInt, 248, 250, 252)
+        val panelStroke = if (SettingsStore.overlayLocked) {
+            Color.argb(190, 245, 158, 11)
+        } else if (isNight) {
+            Color.argb(150, 56, 189, 248)
         } else {
-            Color.argb(alphaInt, 248, 250, 252)
+            Color.argb(180, 37, 99, 235)
         }
-        val fgColor = if (isNight) Color.WHITE else Color(0xFF0F172A)
-        val mutedFg = if (isNight) Color(0xFF94A3B8) else Color(0xFF475569)
-        val accentColor = if (isNight) Color(0xFF38BDF8) else Color(0xFF2563EB)
-        val btnBgColor = if (isNight) Color.argb(45, 255, 255, 255) else Color.argb(28, 15, 23, 42)
+        val iconDefault = if (isNight) Color.WHITE else Color.parseColor("#0F172A")
+        val accentTint = if (isNight) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
+        val btnFill = if (isNight) Color.argb(45, 255, 255, 255) else Color.argb(38, 15, 23, 42)
 
         val rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -415,13 +554,9 @@ class SmartDriveService : Service() {
             val padV = dp(8 * scale)
             setPadding(padH, padV, padH, padV)
             background = GradientDrawable().apply {
-                setColor(bgColor)
+                setColor(panelBg)
                 cornerRadius = dp(20 * scale).toFloat()
-                setStroke(
-                    dp(1.2f),
-                    if (SettingsStore.overlayLocked) Color.argb(190, 245, 158, 11)
-                    else Color.argb(150, 56, 189, 248)
-                )
+                setStroke(dp(1.2f), panelStroke)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 elevation = dp(10).toFloat()
@@ -439,26 +574,27 @@ class SmartDriveService : Service() {
 
         val btnSize = dp(SettingsStore.overlayIconSizeDp * scale)
 
-        // 1. Параметры (открывает сразу настройки приложения)
-        val settingsBtn = createOverlayIconButton(R.drawable.ic_ov_settings, btnSize, accentColor, btnBgColor) {
+        // 1. Параметры (открывает напрямую настройки приложения)
+        val settingsBtn = createOverlayIconButton(R.drawable.ic_ov_settings, btnSize, accentTint, btnFill) {
             openAppSettings()
         }
-        addControlWithSpacing(controlsRow, settingsBtn, isHoriz, spacing)
+        controlsRow.addView(settingsBtn)
 
-        // 2. Назад трек (только при проигрывании музыки)
-        if (isPlayingNow) {
-            val prevTrackBtn = createOverlayIconButton(R.drawable.ic_ov_prev, btnSize, fgColor, btnBgColor) {
+        // 2. Трек назад (только при воспроизведении)
+        if (isPlaying) {
+            val prevTrackBtn = createOverlayIconButton(R.drawable.ic_ov_prev, btnSize, iconDefault, btnFill) {
                 MediaControlManager.previousTrack(this)
+                updateOverlayVolumeText()
             }
             addControlWithSpacing(controlsRow, prevTrackBtn, isHoriz, spacing)
         }
 
-        // 3. Кнопка Mute / Unmute
+        // 3. Кнопка Mute
         val muteBtn = createOverlayIconButton(
             R.drawable.ic_ov_mute,
             btnSize,
-            if (SettingsStore.isMuted) Color.parseColor("#F87171") else fgColor,
-            btnBgColor
+            if (SettingsStore.isMuted) Color.parseColor("#F87171") else iconDefault,
+            btnFill
         ) {
             VolumeController.toggleMute(this)
             updateOverlayVolumeText()
@@ -466,58 +602,64 @@ class SmartDriveService : Service() {
         muteButtonView = muteBtn
         addControlWithSpacing(controlsRow, muteBtn, isHoriz, spacing)
 
-        // 4. Громкость минус (−)
-        val minusBtn = createOverlayIconButton(R.drawable.ic_ov_prev, btnSize, fgColor, btnBgColor) {
-            VolumeController.stepVolume(this, -1, showUi = false)
+        // 4. Громкость −
+        val minusBtn = createOverlayTextButton("−", btnSize, iconDefault, btnFill) {
+            VolumeController.stepVolume(this, -1, showUi = true)
             updateOverlayVolumeText()
         }
         addControlWithSpacing(controlsRow, minusBtn, isHoriz, spacing)
 
-        // 5. Цифра громкости (по клику открывает стандартный ползунок громкости)
+        // 5. Цифра текущей громкости (по клику — стандартный ползунок громкости)
         val volText = TextView(this).apply {
             text = "${VolumeController.getDisplayVolume(this@SmartDriveService)}"
-            setTextColor(if (SettingsStore.isMuted) Color.parseColor("#F87171") else fgColor)
+            setTextColor(iconDefault)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f * scale)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            minWidth = dp(32 * scale)
+            minWidth = dp(34 * scale)
+            val padSide = dp(4 * scale)
+            setPadding(padSide, dp(4 * scale), padSide, dp(4 * scale))
+            background = GradientDrawable().apply {
+                setColor(btnFill)
+                cornerRadius = dp(10 * scale).toFloat()
+            }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
                 if (isHoriz) {
-                    marginStart = spacing / 2
-                    marginEnd = spacing / 2
+                    marginStart = spacing
+                    marginEnd = spacing
                 } else {
-                    topMargin = spacing / 2
-                    bottomMargin = spacing / 2
+                    topMargin = spacing
+                    bottomMargin = spacing
                 }
             }
             setOnClickListener {
-                VolumeController.openSystemVolumeSlider(this@SmartDriveService)
+                VolumeController.showSystemVolumeUi(this@SmartDriveService)
             }
         }
         volumeTextView = volText
         controlsRow.addView(volText)
 
-        // 6. Громкость плюс (+)
-        val plusBtn = createOverlayIconButton(R.drawable.ic_ov_next, btnSize, fgColor, btnBgColor) {
-            VolumeController.stepVolume(this, +1, showUi = false)
+        // 6. Громкость +
+        val plusBtn = createOverlayTextButton("+", btnSize, iconDefault, btnFill) {
+            VolumeController.stepVolume(this, +1, showUi = true)
             updateOverlayVolumeText()
         }
         addControlWithSpacing(controlsRow, plusBtn, isHoriz, spacing)
 
-        // 7. Вперёд трек (только при проигрывании музыки)
-        if (isPlayingNow) {
-            val nextTrackBtn = createOverlayIconButton(R.drawable.ic_ov_next, btnSize, fgColor, btnBgColor) {
+        // 7. Трек вперёд (только при воспроизведении)
+        if (isPlaying) {
+            val nextTrackBtn = createOverlayIconButton(R.drawable.ic_ov_next, btnSize, iconDefault, btnFill) {
                 MediaControlManager.nextTrack(this)
+                updateOverlayVolumeText()
             }
             addControlWithSpacing(controlsRow, nextTrackBtn, isHoriz, spacing)
 
-            // 8. Кнопка Стоп (только при проигрывании музыки)
-            val stopBtn = createOverlayTextButton("■", btnSize, Color.parseColor("#F87171"), btnBgColor) {
-                MediaControlManager.pause(this)
-                SettingsStore.isTrackPlaying = false
+            // 8. Стоп (только при воспроизведении)
+            val stopBtn = createOverlayTextButton("■", btnSize, Color.parseColor("#F87171"), btnFill) {
+                MediaControlManager.stop(this)
                 lastOverlayConfigKey = ""
                 syncOverlayState()
             }
@@ -528,20 +670,21 @@ class SmartDriveService : Service() {
         val lockBtn = createOverlayIconButton(
             if (SettingsStore.overlayLocked) R.drawable.ic_ov_pin_locked else R.drawable.ic_ov_pin_unlocked,
             btnSize,
-            if (SettingsStore.overlayLocked) Color.parseColor("#F59E0B") else mutedFg,
-            btnBgColor
+            if (SettingsStore.overlayLocked) Color.parseColor("#F59E0B") else iconDefault,
+            btnFill
         ) {
             SettingsStore.overlayLocked = !SettingsStore.overlayLocked
             SettingsStore.save(this)
             lastOverlayConfigKey = ""
             syncOverlayState()
         }
-        controlsRow.addView(lockBtn)
+        lockButtonView = lockBtn
+        addControlWithSpacing(controlsRow, lockBtn, isHoriz, spacing)
 
         rootContainer.addView(controlsRow)
 
-        // Единая бегущая строка текущего трека внутри панели (без дублирования при смене ориентации)
-        if (SettingsStore.showTrackTicker && isPlayingNow) {
+        // Бегущая строка текущего трека — ТОЛЬКО в горизонтальной ориентации
+        if (isHoriz && SettingsStore.showTrackTicker && isPlaying) {
             val divider = View(this).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -550,16 +693,14 @@ class SmartDriveService : Service() {
                     topMargin = dp(6 * scale)
                     bottomMargin = dp(5 * scale)
                 }
-                setBackgroundColor(Color.argb(65, 56, 189, 248))
+                setBackgroundColor(if (isNight) Color.argb(65, 56, 189, 248) else Color.argb(65, 37, 99, 235))
             }
-            rootContainer.addView(divider)
+            trackTickerDividerView = divider
 
             val tickerTv = TextView(this).apply {
-                val track = SettingsStore.currentTrackTitle.ifBlank {
-                    AppStrings.tr("Воспроизведение", "Playing")
-                }
-                text = "♪  $track"
-                setTextColor(if (isNight) Color.parseColor("#BAE6FD") else Color(0xFF1E3A8A))
+                val track = SettingsStore.currentTrackTitle.trim()
+                text = if (track.isNotBlank()) "♪  $track" else ""
+                setTextColor(if (isNight) Color.parseColor("#BAE6FD") else Color.parseColor("#1E293B"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f * scale)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 maxLines = 1
@@ -576,8 +717,10 @@ class SmartDriveService : Service() {
                 )
             }
             trackTickerTextView = tickerTv
+            rootContainer.addView(divider)
             rootContainer.addView(tickerTv)
         } else {
+            trackTickerDividerView = null
             trackTickerTextView = null
         }
 
@@ -617,7 +760,7 @@ class SmartDriveService : Service() {
         return TextView(this).apply {
             text = label
             setTextColor(textColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, sizePx * 0.42f)
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, sizePx * 0.48f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
@@ -633,9 +776,9 @@ class SmartDriveService : Service() {
         val lp = (view.layoutParams as? LinearLayout.LayoutParams)
             ?: LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         if (isHoriz) {
-            lp.marginEnd = spacing
+            lp.marginStart = spacing
         } else {
-            lp.bottomMargin = spacing
+            lp.topMargin = spacing
         }
         view.layoutParams = lp
         container.addView(view)
@@ -643,7 +786,7 @@ class SmartDriveService : Service() {
 
     private fun attachDragListener(view: View) {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
-        val swipeThreshold = dp(56)
+        val swipeThreshold = dp(64)
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
@@ -658,10 +801,10 @@ class SmartDriveService : Service() {
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     isDragging = false
-                    true
+                    false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (SettingsStore.overlayLocked) return@setOnTouchListener true
+                    if (SettingsStore.overlayLocked) return@setOnTouchListener false
                     val dx = (event.rawX - initialTouchX).roundToInt()
                     val dy = (event.rawY - initialTouchY).roundToInt()
                     if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
@@ -671,28 +814,33 @@ class SmartDriveService : Service() {
                         val updated = overlayGuard.updatePosition(initialX + dx, initialY + dy)
                         SettingsStore.overlayX = updated.first
                         SettingsStore.overlayY = updated.second
+                        return@setOnTouchListener true
                     }
-                    true
+                    false
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     val totalDx = event.rawX - initialTouchX
                     val totalDy = event.rawY - initialTouchY
+                    if (isDragging) {
+                        SettingsStore.save(this@SmartDriveService)
+                        isDragging = false
+                        return@setOnTouchListener true
+                    }
                     if (SettingsStore.overlayLocked &&
                         SettingsStore.isProActive &&
                         SettingsStore.overlaySwipesEnabled &&
                         abs(totalDx) > swipeThreshold &&
-                        abs(totalDx) > abs(totalDy) * 1.4f
+                        abs(totalDx) > abs(totalDy) * 1.5f
                     ) {
                         if (totalDx > 0) {
                             MediaControlManager.nextTrack(this@SmartDriveService)
                         } else {
                             MediaControlManager.previousTrack(this@SmartDriveService)
                         }
-                    } else if (isDragging) {
-                        SettingsStore.save(this@SmartDriveService)
+                        return@setOnTouchListener true
                     }
                     isDragging = false
-                    true
+                    false
                 }
                 else -> false
             }
@@ -701,25 +849,25 @@ class SmartDriveService : Service() {
 
     private fun updateOverlayVolumeText() {
         val isNight = SettingsStore.resolveIsNight(this)
-        val fgColor = if (isNight) Color.WHITE else Color(0xFF0F172A)
+        val iconDefault = if (isNight) Color.WHITE else Color.parseColor("#0F172A")
         val vol = VolumeController.getDisplayVolume(this)
         volumeTextView?.text = if (SettingsStore.isMuted) "MUTE" else "$vol"
         volumeTextView?.setTextColor(
-            if (SettingsStore.isMuted) Color.parseColor("#F87171") else fgColor
+            if (SettingsStore.isMuted) Color.parseColor("#F87171") else iconDefault
         )
         muteButtonView?.setImageResource(R.drawable.ic_ov_mute)
         muteButtonView?.setColorFilter(
-            if (SettingsStore.isMuted) Color.parseColor("#F87171") else fgColor
+            if (SettingsStore.isMuted) Color.parseColor("#F87171") else iconDefault
         )
 
-        val track = SettingsStore.currentTrackTitle.ifBlank {
-            AppStrings.tr("Воспроизведение", "Playing")
-        }
-        val formattedTrack = "♪  $track"
+        val track = SettingsStore.currentTrackTitle.trim()
+        val formattedTrack = if (SettingsStore.isTrackPlaying && track.isNotBlank()) "♪  $track" else ""
         if (trackTickerTextView?.text?.toString() != formattedTrack) {
             trackTickerTextView?.text = formattedTrack
-            trackTickerTextView?.isSelected = true
+            trackTickerTextView?.isSelected = formattedTrack.isNotBlank()
         }
+
+        syncTopTickerOverlayState(isNight, SettingsStore.isTrackPlaying)
     }
 
     private fun openAppSettings() {
@@ -862,7 +1010,7 @@ class SmartDriveService : Service() {
                     "SmartVolume Pro Service",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Автоматическая регулировка громкости по скорости"
+                    description = "Автоматическая регулировка громкости по скорости GPS"
                     setShowBadge(false)
                 }
                 nm.createNotificationChannel(channel)
