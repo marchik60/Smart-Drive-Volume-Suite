@@ -14,7 +14,7 @@ enum class OverlayOrientation {
 
 enum class AudioControlMethod {
     AUTO,
-    UNIVERSAL_MULTI_CHANNEL,
+    UNIVERSAL_MULTI_PROBE,
     FYT_TEYES_MCU,
     FYT_MCU_BROADCAST,
     FYT_ROOT_DIRECT,
@@ -172,8 +172,8 @@ object SettingsStore {
     @Volatile var radarDuckingEnabled: Boolean = false
     @Volatile var speedSourceMode: SpeedSourceMode = SpeedSourceMode.HYBRID
 
-    // PRO & Голосовой ассистент «Марчик» (по умолчанию PRO включён для тестировщика)
-    @Volatile var isProUnlocked: Boolean = false
+    // PRO & Голосовой ассистент «Марчик»
+    @Volatile var isProUnlocked: Boolean = true
     @Volatile var licensedPlan: LicensePlan = LicensePlan.FREE
     @Volatile var proPromoUntilMs: Long = 0L
     @Volatile var testerForceProMode: Boolean = true
@@ -256,7 +256,7 @@ object SettingsStore {
     @Volatile var showShadeNotification: Boolean = true
     @Volatile var lockScreenGesturesEnabled: Boolean = true
 
-    // Живые данные телеметрии (без вольтажа и спидометра)
+    // Живые данные телеметрии
     @Volatile var currentSpeedKmh: Int = 0
     @Volatile var hasGpsFix: Boolean = false
     @Volatile var connectedSatellites: Int = 0
@@ -374,9 +374,9 @@ object SettingsStore {
             SpeedSourceMode.valueOf(prefs.getString("speedSourceMode", SpeedSourceMode.HYBRID.name)!!)
         }.getOrDefault(SpeedSourceMode.HYBRID)
 
-        isProUnlocked = prefs.getBoolean("isProUnlocked", false)
-        proPromoUntilMs = prefs.getLong("proPromoUntilMs", 0L)
         testerForceProMode = prefs.getBoolean("testerForceProMode", true)
+        isProUnlocked = prefs.getBoolean("isProUnlocked", testerForceProMode)
+        proPromoUntilMs = prefs.getLong("proPromoUntilMs", 0L)
         savedLicenseKey = prefs.getString("savedLicenseKey", "") ?: ""
 
         voiceAssistantEnabled = prefs.getBoolean("voiceAssistantEnabled", false)
