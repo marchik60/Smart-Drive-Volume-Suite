@@ -393,7 +393,6 @@ class SmartDriveService : Service() {
             if (locationManager?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) == true) {
                 locationManager?.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2500L, 5.0f, gpsListener)
             }
-            // Подтягиваем последние известные координаты для погоды и навигации до первого GPS-фикса
             if (SettingsStore.lastLatitude == null || SettingsStore.lastLongitude == null) {
                 val lastLoc = listOf(
                     LocationManager.GPS_PROVIDER,
@@ -413,8 +412,6 @@ class SmartDriveService : Service() {
     }
 
     private fun syncVoiceAssistantState() {
-        // Не останавливаем движок полностью во время ответа TTS: VoiceSessionBridge сам ставит
-        // распознаватель на мягкую паузу на время речи ассистента.
         val shouldListen = SettingsStore.voiceAssistantEnabled &&
             !SettingsStore.isInspectorRecordingNow &&
             !isExternalVoiceBusy() &&
@@ -964,7 +961,7 @@ class SmartDriveService : Service() {
 
         val btnSize = dp(SettingsStore.overlayIconSizeDp * scale)
 
-        // 0. Ручка перетаскивания
+        // Ручка перетаскивания (многоточие сверху в вертикальном режиме и слева в горизонтальном)
         val dragHandleView = TextView(this).apply {
             text = if (isHoriz) "⋮⋮" else "•••"
             setTextColor(if (SettingsStore.overlayLocked) Color.parseColor("#D97706") else fgMuted)
@@ -981,25 +978,21 @@ class SmartDriveService : Service() {
             layoutParams = LinearLayout.LayoutParams(w, h)
         }
         dragHandleTextView = dragHandleView
-        addControlWithSpacing(controlsRow, dragHandleView, isHoriz, spacing)
 
-        // 1. Параметры
+        // Параметры (первая в overlayIconButtons -> подсвечивается accentColor)
         val settingsBtn = createOverlayIconButton(R.drawable.ic_ov_settings, btnSize, accentColor, isNight) {
             openAppSettings()
         }
         overlayIconButtons.add(settingsBtn)
-        addControlWithSpacing(controlsRow, settingsBtn, isHoriz, spacing)
 
-        // 2. Переключение трека назад
-        if (isPlaying) {
-            val prevTrackBtn = createOverlayIconButton(R.drawable.ic_ov_prev, btnSize, fgNormal, isNight) {
+        // Назад трек
+        val prevTrackBtn = if (isPlaying) {
+            createOverlayIconButton(R.drawable.ic_ov_prev, btnSize, fgNormal, isNight) {
                 MediaControlManager.previousTrack(this)
-            }
-            overlayIconButtons.add(prevTrackBtn)
-            addControlWithSpacing(controlsRow, prevTrackBtn, isHoriz, spacing)
-        }
+            }.also { overlayIconButtons.add(it) }
+        } else null
 
-        // 3. Кнопка Mute
+        // Кнопка Mute
         val muteBtn = createOverlayIconButton(
             R.drawable.ic_ov_mute,
             btnSize,
@@ -1011,17 +1004,15 @@ class SmartDriveService : Service() {
         }
         muteButtonView = muteBtn
         overlayIconButtons.add(muteBtn)
-        addControlWithSpacing(controlsRow, muteBtn, isHoriz, spacing)
 
-        // 4. Громкость минус
+        // Громкость минус
         val minusBtn = createOverlayTextButton("−", btnSize, fgNormal, isNight, scale) {
             VolumeController.stepVolume(this, -1, showUi = true)
             updateOverlayVolumeText()
         }
         overlayTextButtons.add(minusBtn)
-        addControlWithSpacing(controlsRow, minusBtn, isHoriz, spacing)
 
-        // 5. Цифровой индикатор громкости
+        // Цифровой индикатор громкости
         val volText = TextView(this).apply {
             text = if (SettingsStore.isMuted) "MUTE" else "${VolumeController.getDisplayVolume(this@SmartDriveService)}"
             setTextColor(if (SettingsStore.isMuted) Color.parseColor("#EF4444") else fgNormal)
@@ -1046,28 +1037,24 @@ class SmartDriveService : Service() {
             }
         }
         volumeTextView = volText
-        controlsRow.addView(volText)
 
-        // 6. Громкость плюс
+        // Громкость плюс
         val plusBtn = createOverlayTextButton("+", btnSize, fgNormal, isNight, scale) {
             VolumeController.stepVolume(this, +1, showUi = true)
             updateOverlayVolumeText()
         }
         overlayTextButtons.add(plusBtn)
-        addControlWithSpacing(controlsRow, plusBtn, isHoriz, spacing)
 
-        // 7. Вперёд трек
-        if (isPlaying) {
-            val nextTrackBtn = createOverlayIconButton(R.drawable.ic_ov_next, btnSize, fgNormal, isNight) {
+        // Вперёд трек
+        val nextTrackBtn = if (isPlaying) {
+            createOverlayIconButton(R.drawable.ic_ov_next, btnSize, fgNormal, isNight) {
                 MediaControlManager.nextTrack(this)
-            }
-            overlayIconButtons.add(nextTrackBtn)
-            addControlWithSpacing(controlsRow, nextTrackBtn, isHoriz, spacing)
-        }
+            }.also { overlayIconButtons.add(it) }
+        } else null
 
-        // 8. Кнопка Стоп
-        if (isPlaying) {
-            val stopTextBtn = TextView(this).apply {
+        // Кнопка Стоп
+        val stopTextBtn = if (isPlaying) {
+            TextView(this).apply {
                 text = "■"
                 setTextColor(fgNormal)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, (SettingsStore.overlayIconSizeDp * 0.42f) * scale)
@@ -1086,12 +1073,10 @@ class SmartDriveService : Service() {
                     SettingsStore.isTrackPlaying = false
                     syncOverlayState(forceStyleUpdate = true)
                 }
-            }
-            stopButtonView = stopTextBtn
-            controlsRow.addView(stopTextBtn)
-        }
+            }.also { stopButtonView = it }
+        } else null
 
-        // 9. Закреп
+        // Закреп
         val lockBtn = createOverlayIconButton(
             if (SettingsStore.overlayLocked) R.drawable.ic_ov_pin_locked else R.drawable.ic_ov_pin_unlocked,
             btnSize,
@@ -1104,11 +1089,37 @@ class SmartDriveService : Service() {
         }
         lockButtonView = lockBtn
         overlayIconButtons.add(lockBtn)
-        controlsRow.addView(lockBtn)
+
+        if (isHoriz) {
+            // Горизонтальный порядок: ручка, параметры, назад, мут, минус, цифра, плюс, вперёд, стоп, закреп
+            addControlWithSpacing(controlsRow, dragHandleView, true, spacing)
+            addControlWithSpacing(controlsRow, settingsBtn, true, spacing)
+            prevTrackBtn?.let { addControlWithSpacing(controlsRow, it, true, spacing) }
+            addControlWithSpacing(controlsRow, muteBtn, true, spacing)
+            addControlWithSpacing(controlsRow, minusBtn, true, spacing)
+            controlsRow.addView(volText)
+            addControlWithSpacing(controlsRow, plusBtn, true, spacing)
+            nextTrackBtn?.let { addControlWithSpacing(controlsRow, it, true, spacing) }
+            stopTextBtn?.let { controlsRow.addView(it) }
+            controlsRow.addView(lockBtn)
+        } else {
+            // Вертикальный порядок сверху вниз:
+            // многоточие, параметры, вперед, стоп, плюс, цифра громкости, минус, мут, назад, закреп
+            addControlWithSpacing(controlsRow, dragHandleView, false, spacing)
+            addControlWithSpacing(controlsRow, settingsBtn, false, spacing)
+            nextTrackBtn?.let { addControlWithSpacing(controlsRow, it, false, spacing) }
+            stopTextBtn?.let { controlsRow.addView(it) }
+            addControlWithSpacing(controlsRow, plusBtn, false, spacing)
+            controlsRow.addView(volText)
+            addControlWithSpacing(controlsRow, minusBtn, false, spacing)
+            addControlWithSpacing(controlsRow, muteBtn, false, spacing)
+            prevTrackBtn?.let { addControlWithSpacing(controlsRow, it, false, spacing) }
+            controlsRow.addView(lockBtn)
+        }
 
         rootContainer.addView(controlsRow)
 
-        // 10. Бегущая строка текущего трека — ТОЛЬКО в горизонтальной ориентации с фиксированной шириной
+        // Бегущая строка текущего трека — ТОЛЬКО в горизонтальной ориентации с фиксированной шириной
         if (isHoriz && SettingsStore.showTrackTicker && isPlaying && SettingsStore.currentTrackTitle.isNotBlank()) {
             val tickerW = computeHorizontalTickerWidthPx(scale)
             val initialTitle = SettingsStore.currentTrackTitle.trim()
