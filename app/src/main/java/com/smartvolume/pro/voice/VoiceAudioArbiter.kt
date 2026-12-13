@@ -99,6 +99,12 @@ class VoiceAudioArbiter(
     fun onAssistantCycleFinished() {
         if (!VoiceSessionBridge.isSpeaking && !VoiceSessionBridge.isBusy) {
             releaseVoiceDucking(restoreVolume = true)
+            if (isActive && SettingsStore.voiceAssistantEnabled) {
+                SettingsStore.voiceEngineStatus = AppStrings.tr(
+                    "Микрофон активен — жду «${SettingsStore.voiceWakeWord}»",
+                    "Mic active — waiting for \"${SettingsStore.voiceWakeWord}\""
+                )
+            }
         }
     }
 
@@ -242,20 +248,20 @@ class VoiceAudioArbiter(
             return
         }
 
-        // 2. Проверка неполных запросов (удерживаем приглушение музыки во время вопроса TTS)
+        // 2. Проверка действительно неполных запросов (где без объекта ответить невозможно)
         if (isIncompleteQuery(extractedCommand) && clarificationAttemptCount < 1) {
             engageVoiceDucking(timeoutMs = 15_000L)
             val question = AppStrings.tr(
-                "Уточните, пожалуйста, о каком городе или объекте идёт речь?",
-                "Could you please clarify which city or place you mean?"
+                "Уточните, пожалуйста, о каком объекте или городе идёт речь?",
+                "Could you please clarify which place or city you mean?"
             )
             AppLog.i("VOICE", "Неполный запрос («$extractedCommand»), запрашиваю уточнение")
             onSpeakClarification(question, extractedCommand)
             return
         }
 
-        // 3. Проверка искажения слов при распознавании Vosk
-        val isLowConfidence = (minConfidence < 0.54f || avgConfidence < 0.64f)
+        // 3. Проверка критического искажения слов при распознавании Vosk
+        val isLowConfidence = (minConfidence < 0.45f && avgConfidence < 0.58f)
         if (isLowConfidence && clarificationAttemptCount < 1) {
             engageVoiceDucking(timeoutMs = 15_000L)
             val safePrefix = cleanPrefixFromWakeWord(confidentPrefix, wakeWord)
@@ -275,12 +281,16 @@ class VoiceAudioArbiter(
             return
         }
 
-        // 4. PRO онлайн-помощник: удерживаем приглушение до завершения ответа TTS
-        if (SettingsStore.isProActive && SettingsStore.onlineAssistantEnabled) {
-            engageVoiceDucking(timeoutMs = 18_000L)
-            AppLog.i("VOICE", "Передаю запрос в PRO онлайн-помощник: $extractedCommand")
+        // 4. Передача вопроса в онлайн-помощник (погода, курсы валют, достопримечательности, справка)
+        if (SettingsStore.onlineAssistantEnabled || SettingsStore.isProActive) {
+            engageVoiceDucking(timeoutMs = 20_000L)
+            AppLog.i("VOICE", "Передаю запрос в онлайн-помощник: «$extractedCommand»")
             onOnlineQuery(extractedCommand)
         } else {
+            AppLog.w(
+                "VOICE",
+                "Онлайн-помощник отключён (isProActive=${SettingsStore.isProActive}, onlineAssistantEnabled=${SettingsStore.onlineAssistantEnabled})"
+            )
             releaseVoiceDucking(restoreVolume = true)
         }
     }
@@ -302,15 +312,13 @@ class VoiceAudioArbiter(
     }
 
     private fun isIncompleteQuery(cmd: String): Boolean {
+        // «погода», «курс», «достопримечательности» больше не блокируются — они работают по GPS / ЦБ РФ!
         val incompleteSet = setOf(
-            "достопримечательности",
-            "погода",
             "погода в",
-            "прогноз",
             "прогноз в",
-            "курс",
             "что такое",
             "кто такой",
+            "кто такая",
             "расскажи про",
             "расскажи о",
             "поехали",
@@ -464,7 +472,7 @@ class VoiceAudioArbiter(
             }
         }
 
-        if (cmd.startsWith("поехали ") || cmd.contains("ближайшая заправка") || cmd.contains("навигатор ")) {
+        if (cmd.startsWith("поехали ") || cmd.contains("ближайшая заправка") || cmd.startsWith("навигатор ")) {
             if (!SettingsStore.isProActive) {
                 AppLog.w("PRO", "Навигация по якорям доступна в PRO версии")
                 return CommandExecResult(handled = true, shouldRestoreVolume = true)
