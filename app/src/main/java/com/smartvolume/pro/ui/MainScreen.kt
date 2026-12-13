@@ -447,8 +447,7 @@ fun MainScreen(
                             DropdownMenu(
                                 expanded = audioMenuExpanded,
                                 onDismissRequest = { audioMenuExpanded = false },
-                                containerColor = cardBg,
-                                border = BorderStroke(1.dp, cardBorder)
+                                modifier = Modifier.background(cardBg)
                             ) {
                                 AudioControlMethod.entries.forEach { method ->
                                     val title = VolumeController.getAudioMethodFullLabel(method)
