@@ -39,6 +39,9 @@ class VoiceAudioArbiter(
     private var activeCommandWindowUntil = 0L
 
     @Volatile
+    private var partialWakeDetectedAtMs = 0L
+
+    @Volatile
     private var pendingClarificationPrefix: String = ""
 
     @Volatile
@@ -77,6 +80,7 @@ class VoiceAudioArbiter(
     fun start() {
         isActive = true
         activeCommandWindowUntil = 0L
+        partialWakeDetectedAtMs = 0L
         pendingClarificationPrefix = ""
         clarificationAttemptCount = 0
     }
@@ -84,6 +88,7 @@ class VoiceAudioArbiter(
     fun stop() {
         isActive = false
         activeCommandWindowUntil = 0L
+        partialWakeDetectedAtMs = 0L
         pendingClarificationPrefix = ""
         clarificationAttemptCount = 0
         releaseVoiceDucking(restoreVolume = true)
@@ -170,15 +175,18 @@ class VoiceAudioArbiter(
             return
         }
 
+        // Частичная (потоковая) гипотеза: как только слышим начало имени (включая фонетические искажения
+        // при музыке вроде "жар", "ярв", "чар" для "джарвис"), мгновенно приглушаем музыку,
+        // чтобы сама команда договорилась уже в тишине.
         if (!isFinal) {
-            val prefixLen = min(3, wakeWord.length)
-            val partialHasPrefix = prefixLen >= 2 &&
-                cleaned.split(" ").take(3).any { tok ->
-                    tok.startsWith(wakeWord.take(prefixLen))
-                }
+            val tokens = cleaned.split(" ").take(3)
+            val partialHasPrefix = tokens.any { tok ->
+                isPartialPrefixMatch(tok, wakeWord)
+            }
             if (partialHasPrefix || wakeMatch.matched || now <= activeCommandWindowUntil) {
                 engageVoiceDucking(timeoutMs = 6_000L)
                 if (wakeMatch.matched) {
+                    partialWakeDetectedAtMs = now
                     activeCommandWindowUntil = now + 5_000L
                 }
                 SettingsStore.voiceEngineStatus = AppStrings.tr(
@@ -189,7 +197,10 @@ class VoiceAudioArbiter(
             return
         }
 
-        val isFollowUpReply = !wakeMatch.matched && now <= activeCommandWindowUntil
+        val hadRecentPartialWake = (now - partialWakeDetectedAtMs) in 1..3_500L
+        partialWakeDetectedAtMs = 0L
+
+        val isFollowUpReply = !wakeMatch.matched && (now <= activeCommandWindowUntil || hadRecentPartialWake)
 
         val extractedCommand: String? = when {
             wakeMatch.matched -> {
@@ -551,19 +562,19 @@ class VoiceAudioArbiter(
                 requestDuckAudioFocus()
 
                 val curStream = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                if (curStream > 1) {
+                if (curStream > 0) {
                     savedMusicStreamVol = curStream
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 1, 0)
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
                 } else {
                     savedMusicStreamVol = -1
                 }
 
                 if (SettingsStore.audioControlMethod.name.contains("MCU", ignoreCase = true)) {
                     val curDisplay = SettingsStore.currentDisplayVolume
-                    if (curDisplay > 2) {
+                    if (curDisplay > 1) {
                         savedBaseVol = SettingsStore.baseVolume
                         savedDisplayVol = curDisplay
-                        VolumeController.setExactVolume(appCtx, 2, showUi = false)
+                        VolumeController.setExactVolume(appCtx, 1, showUi = false)
                     } else {
                         savedDisplayVol = -1
                     }
@@ -611,7 +622,7 @@ class VoiceAudioArbiter(
     private fun requestDuckAudioFocus() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -658,17 +669,48 @@ class VoiceAudioArbiter(
         val remainingCommand: String
     )
 
+    private fun isPartialPrefixMatch(token: String, wakeWord: String): Boolean {
+        if (token.length < 2) return false
+        val variants = resolveWakeVariants(wakeWord)
+        return variants.any { variant ->
+            val prefixLen = min(3, variant.length)
+            prefixLen >= 2 && (
+                token.startsWith(variant.take(prefixLen)) ||
+                    phoneticSkeleton(token).startsWith(phoneticSkeleton(variant).take(2))
+                )
+        }
+    }
+
+    private fun resolveWakeVariants(wakeWord: String): List<String> {
+        val compact = wakeWord.replace(" ", "")
+        val base = mutableListOf(compact)
+        when (compact) {
+            "джарвис", "jarvis" -> base.addAll(
+                listOf("ярви", "ярвис", "жарвис", "жарви", "чарвис", "шарвис", "сервис", "дарвис", "jarvis")
+            )
+            "марчик", "marchik" -> base.addAll(
+                listOf("мальчик", "марсик", "марк", "марш", "арчик", "барсик", "marchik")
+            )
+            "кеша", "kesha" -> base.addAll(
+                listOf("кеш", "теша", "пеша", "геша", "kesha")
+            )
+            "алиса", "alisa" -> base.addAll(
+                listOf("лиса", "алис", "ариса", "alisa")
+            )
+        }
+        return base.distinct()
+    }
+
     /**
-     * Ищет имя ассистента в начале фразы (0-й токен), а также допускает до 2 шумовых/вводных
-     * слов перед именем (например, "эй джарвис громче", "ну кеша включи музыку") и склеивание
-     * разбитого Vosk имени из 2-3 слогов (например, "джар вис" -> "джарвис", "тех на" -> "техно").
+     * Ищет имя ассистента в начале фразы (0-й токен), допускает до 2 шумовых/вводных
+     * слов перед именем, склеивание разбитого Vosk имени из 2-3 слогов и типичные фонетические
+     * ослышки при фоновой музыке (например, "ярви" -> "джарвис").
      */
     private fun matchWakeWordAnywhere(phrase: String, wakeWord: String): WakeMatch {
         val tokens = phrase.split(" ").filter { it.isNotBlank() }
         if (tokens.isEmpty()) return WakeMatch(false, "")
 
-        val wakeCompact = wakeWord.replace(" ", "")
-        val wakeSkeleton = phoneticSkeleton(wakeCompact)
+        val wakeVariants = resolveWakeVariants(wakeWord)
         val maxStartIdx = min(2, tokens.size - 1)
 
         for (startIdx in 0..maxStartIdx) {
@@ -678,8 +720,11 @@ class VoiceAudioArbiter(
                 val rest = tokens.drop(startIdx + count).joinToString(" ").trim()
                 val hasKnownTrailingCommand = looksLikeKnownCommand(rest)
 
-                if (isWakeWordMatch(candidateCompact, wakeCompact, wakeSkeleton, hasKnownTrailingCommand)) {
-                    return WakeMatch(true, rest)
+                for (variant in wakeVariants) {
+                    val variantSkeleton = phoneticSkeleton(variant)
+                    if (isWakeWordMatch(candidateCompact, variant, variantSkeleton, hasKnownTrailingCommand)) {
+                        return WakeMatch(true, rest)
+                    }
                 }
             }
         }
@@ -701,11 +746,19 @@ class VoiceAudioArbiter(
             return true
         }
 
+        // При музыке Vosk часто "съедает" первый и/или последний согласный звук ("джарвис" -> "ярви", "марчик" -> "арчи")
+        if (wake.length >= 5 && candidate.length >= 4) {
+            val wakeCore = wake.drop(1).dropLast(1)
+            if (wakeCore.length >= 3 && (candidate.contains(wakeCore) || levenshtein(candidate, wakeCore) <= 1)) {
+                return true
+            }
+        }
+
         val maxDist = when {
             relaxedByCommand && wake.length >= 5 -> 3
             relaxedByCommand && wake.length >= 3 -> 2
             wake.length >= 6 -> 2
-            wake.length >= 3 -> 1
+            wake.length >= 4 -> 1
             else -> 0
         }
         return levenshtein(candidate, wake) <= maxDist
@@ -716,7 +769,7 @@ class VoiceAudioArbiter(
         var prev = '\u0000'
         for (ch in word) {
             val mapped = when (ch) {
-                'а', 'о', 'у', 'ы', 'э', 'е', 'ё', 'и', 'ю', 'я', 'ь', 'ъ' -> '\u0000'
+                'а', 'о', 'у', 'ы', 'э', 'е', 'ё', 'и', 'й', 'ю', 'я', 'ь', 'ъ' -> '\u0000'
                 'х', 'к', 'г' -> 'к'
                 'б', 'п' -> 'п'
                 'в', 'ф' -> 'ф'
