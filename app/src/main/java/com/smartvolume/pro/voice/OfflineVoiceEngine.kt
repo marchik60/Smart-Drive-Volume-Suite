@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Process
@@ -27,6 +28,9 @@ import java.net.URL
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 class OfflineVoiceEngine(private val context: Context) {
 
@@ -58,7 +62,19 @@ class OfflineVoiceEngine(private val context: Context) {
     private var audioRecord: AudioRecord? = null
 
     @Volatile
+    private var agcEffect: AutomaticGainControl? = null
+
+    @Volatile
+    private var nsEffect: NoiseSuppressor? = null
+
+    @Volatile
+    private var aecEffect: AcousticEchoCanceler? = null
+
+    @Volatile
     private var workerThread: Thread? = null
+
+    private var dcPrevInput = 0f
+    private var dcPrevOutput = 0f
 
     private val onlineAssistant by lazy { OnlineAssistantHelper(appCtx) }
 
@@ -78,6 +94,7 @@ class OfflineVoiceEngine(private val context: Context) {
     fun start() {
         if (!SettingsStore.voiceAssistantEnabled) {
             SettingsStore.voiceEngineStatus = AppStrings.tr("Выключен", "Disabled")
+            SettingsStore.currentMicLevel = 0f
             return
         }
 
@@ -121,6 +138,7 @@ class OfflineVoiceEngine(private val context: Context) {
     fun stop() {
         isRunning.set(false)
         isPaused.set(true)
+        SettingsStore.currentMicLevel = 0f
         if (SettingsStore.isInspectorRecordingNow) {
             ProDriveFeaturesManager.stopInspectorRecording()
         }
@@ -132,6 +150,9 @@ class OfflineVoiceEngine(private val context: Context) {
 
     fun setPaused(paused: Boolean) {
         isPaused.set(paused)
+        if (paused) {
+            SettingsStore.currentMicLevel = 0f
+        }
         val rec = audioRecord ?: return
         try {
             if (paused) {
@@ -153,7 +174,17 @@ class OfflineVoiceEngine(private val context: Context) {
         return if (tag.startsWith("ru", ignoreCase = true)) "ru" else "en"
     }
 
+    private fun releaseAudioEffects() {
+        runCatching { agcEffect?.release() }
+        agcEffect = null
+        runCatching { nsEffect?.release() }
+        nsEffect = null
+        runCatching { aecEffect?.release() }
+        aecEffect = null
+    }
+
     private fun stopWorkerOnly() {
+        releaseAudioEffects()
         try {
             audioRecord?.let { rec ->
                 if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
@@ -173,6 +204,9 @@ class OfflineVoiceEngine(private val context: Context) {
     @SuppressLint("MissingPermission")
     private fun runCaptureLoop(targetLang: String) {
         var recognizer: Recognizer? = null
+        dcPrevInput = 0f
+        dcPrevOutput = 0f
+
         try {
             if (model == null || loadedLangKey != targetLang) {
                 isPreparingModel.set(true)
@@ -244,16 +278,18 @@ class OfflineVoiceEngine(private val context: Context) {
                 rec.startRecording()
             }
 
+            val gainPct = (SettingsStore.micGain * 100f).roundToInt()
             SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Микрофон активен — жду «${SettingsStore.voiceWakeWord}»",
-                "Mic active — waiting for \"${SettingsStore.voiceWakeWord}\""
+                "Микрофон активен ($gainPct%) — жду «${SettingsStore.voiceWakeWord}»",
+                "Mic active ($gainPct%) — waiting for \"${SettingsStore.voiceWakeWord}\""
             )
-            AppLog.i("VOICE", "Микрофон запущен (16 kHz, wakeWord='${SettingsStore.voiceWakeWord}')")
+            AppLog.i("VOICE", "Микрофон запущен (16 kHz, gain=$gainPct%, wakeWord='${SettingsStore.voiceWakeWord}')")
 
             val buffer = ShortArray(2048)
             val pcmByteBuffer = ByteArray(buffer.size * 2)
             while (isRunning.get() && !Thread.currentThread().isInterrupted) {
                 if (isPaused.get()) {
+                    SettingsStore.currentMicLevel = 0f
                     Thread.sleep(60L)
                     continue
                 }
@@ -266,6 +302,10 @@ class OfflineVoiceEngine(private val context: Context) {
 
                 val read = rec.read(buffer, 0, buffer.size)
                 if (read > 0) {
+                    // Применяем фильтр DC-помех, программный предусилитель и мягкий лимитер
+                    val rmsLevel = applyPreampAndLimiter(buffer, read, SettingsStore.micGain)
+                    SettingsStore.currentMicLevel = rmsLevel
+
                     if (SettingsStore.isInspectorRecordingNow) {
                         for (i in 0 until read) {
                             val sample = buffer[i].toInt()
@@ -311,7 +351,9 @@ class OfflineVoiceEngine(private val context: Context) {
         } finally {
             isPreparingModel.set(false)
             isRunning.set(false)
+            SettingsStore.currentMicLevel = 0f
             runCatching { recognizer?.close() }
+            releaseAudioEffects()
             runCatching {
                 audioRecord?.let {
                     if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) it.stop()
@@ -320,6 +362,42 @@ class OfflineVoiceEngine(private val context: Context) {
             }
             audioRecord = null
         }
+    }
+
+    /**
+     * Убирает постоянное смещение (DC offset от питания ГУ), усиливает сигнал на [gain]
+     * и применяет мягкий лимитер, чтобы громкие звуки не клиппировали с искажениями.
+     * Возвращает нормализованный уровень RMS [0f..1f] для индикатора микрофона.
+     */
+    private fun applyPreampAndLimiter(samples: ShortArray, count: Int, rawGain: Float): Float {
+        val gain = rawGain.coerceIn(1.0f, 4.5f)
+        var sumSq = 0.0
+        val threshold = 24000f
+        val maxVal = 32767f
+        val headroom = maxVal - threshold
+
+        for (i in 0 until count) {
+            val x = samples[i].toFloat()
+            // Высокочастотный DC-фильтр (срез ~25 Гц)
+            val hp = x - dcPrevInput + 0.992f * dcPrevOutput
+            dcPrevInput = x
+            dcPrevOutput = hp
+
+            var amplified = hp * gain
+            val absAmp = abs(amplified)
+            if (absAmp > threshold) {
+                val excess = absAmp - threshold
+                val compressed = threshold + headroom * (excess / (excess + headroom))
+                amplified = if (amplified >= 0f) compressed else -compressed
+            }
+
+            val finalSample = amplified.roundToInt().coerceIn(-32768, 32767)
+            samples[i] = finalSample.toShort()
+            sumSq += (finalSample * finalSample).toDouble()
+        }
+
+        val rms = sqrt(sumSq / count.coerceAtLeast(1)).toFloat()
+        return (rms / 12000f).coerceIn(0f, 1f)
     }
 
     private fun parseVoskResult(json: String?): VoskParsedResult {
@@ -377,6 +455,7 @@ class OfflineVoiceEngine(private val context: Context) {
     private fun createBestAudioRecord(sampleRate: Int, bufferSize: Int): AudioRecord? {
         val sources = listOf(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.MIC,
             MediaRecorder.AudioSource.DEFAULT
         )
@@ -390,17 +469,32 @@ class OfflineVoiceEngine(private val context: Context) {
                     bufferSize
                 )
                 if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    val sessionId = candidate.audioSessionId
                     if (AutomaticGainControl.isAvailable()) {
                         runCatching {
-                            AutomaticGainControl.create(candidate.audioSessionId)?.enabled = true
+                            agcEffect = AutomaticGainControl.create(sessionId)?.apply {
+                                enabled = true
+                            }
                         }
                     }
                     if (NoiseSuppressor.isAvailable()) {
                         runCatching {
-                            NoiseSuppressor.create(candidate.audioSessionId)?.enabled = false
+                            nsEffect = NoiseSuppressor.create(sessionId)?.apply {
+                                enabled = SettingsStore.micNoiseSuppression
+                            }
                         }
                     }
-                    AppLog.i("VOICE", "Выбран аудиовход AudioSource=$src")
+                    if (AcousticEchoCanceler.isAvailable()) {
+                        runCatching {
+                            aecEffect = AcousticEchoCanceler.create(sessionId)?.apply {
+                                enabled = SettingsStore.micEchoCanceler
+                            }
+                        }
+                    }
+                    AppLog.i(
+                        "VOICE",
+                        "Выбран аудиовход AudioSource=$src (AGC=${agcEffect?.enabled}, NS=${nsEffect?.enabled}, AEC=${aecEffect?.enabled})"
+                    )
                     return candidate
                 }
                 candidate.release()
@@ -442,7 +536,7 @@ class OfflineVoiceEngine(private val context: Context) {
         val tempZip = File(appCtx.cacheDir, "vosk_model_$langKey.zip.part")
         var connection: HttpURLConnection? = null
         try {
-            AppLog.i("VOICE", "Скачивание модели Vosk ($langKey):$urlStr")
+            AppLog.i("VOICE", "Скачивание модели Vosk ($langKey): $urlStr")
             SettingsStore.voiceEngineStatus = AppStrings.tr(
                 "Скачивание голосовой модели ($langKey): 0%...",
                 "Downloading voice model ($langKey): 0%..."
@@ -500,15 +594,15 @@ class OfflineVoiceEngine(private val context: Context) {
                             if (pct != lastReportedPct && (pct % 5 == 0 || pct == 100)) {
                                 lastReportedPct = pct
                                 SettingsStore.voiceEngineStatus = AppStrings.tr(
-                                    "Скачивание голосовой модели ($langKey):$pct%...",
-                                    "Downloading voice model ($langKey):$pct%..."
+                                    "Скачивание голосовой модели ($langKey): $pct%...",
+                                    "Downloading voice model ($langKey): $pct%..."
                                 )
                             }
                         } else {
                             val mb = downloadedBytes / (1024 * 1024)
                             SettingsStore.voiceEngineStatus = AppStrings.tr(
-                                "Скачивание голосовой модели ($langKey):$mb МБ...",
-                                "Downloading voice model ($langKey):$mb MB..."
+                                "Скачивание голосовой модели ($langKey): $mb МБ...",
+                                "Downloading voice model ($langKey): $mb MB..."
                             )
                         }
                     }
@@ -607,7 +701,7 @@ class OfflineVoiceEngine(private val context: Context) {
             }
             true
         } catch (t: Throwable) {
-            AppLog.w("VOICE", "Ошибка распаковки $assetPath:${t.message}")
+            AppLog.w("VOICE", "Ошибка распаковки $assetPath: ${t.message}")
             false
         }
     }
