@@ -393,15 +393,30 @@ class SmartDriveService : Service() {
             if (locationManager?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) == true) {
                 locationManager?.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2500L, 5.0f, gpsListener)
             }
+            // Подтягиваем последние известные координаты для погоды и навигации до первого GPS-фикса
+            if (SettingsStore.lastLatitude == null || SettingsStore.lastLongitude == null) {
+                val lastLoc = listOf(
+                    LocationManager.GPS_PROVIDER,
+                    LocationManager.NETWORK_PROVIDER,
+                    LocationManager.PASSIVE_PROVIDER
+                ).firstNotNullOfOrNull { provider ->
+                    runCatching { locationManager?.getLastKnownLocation(provider) }.getOrNull()
+                }
+                if (lastLoc != null) {
+                    SettingsStore.lastLatitude = lastLoc.latitude
+                    SettingsStore.lastLongitude = lastLoc.longitude
+                }
+            }
         } catch (e: Exception) {
             AppLog.e("GPS", "Ошибка запуска GPS: ${e.message}")
         }
     }
 
     private fun syncVoiceAssistantState() {
+        // Не останавливаем движок полностью во время ответа TTS: VoiceSessionBridge сам ставит
+        // распознаватель на мягкую паузу на время речи ассистента.
         val shouldListen = SettingsStore.voiceAssistantEnabled &&
             !SettingsStore.isInspectorRecordingNow &&
-            !VoiceSessionBridge.isSpeaking &&
             !isExternalVoiceBusy() &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
@@ -457,8 +472,6 @@ class SmartDriveService : Service() {
             )
             updateOverlayVolumeText()
         } else if (forceStyleUpdate || styleKey != lastOverlayStyleKey) {
-            // Обновляем геометрию и updateViewLayout ТОЛЬКО при реальном изменении настроек стиля/позиции,
-            // чтобы не сбрасывать анимацию бегущей строки MARQUEE каждую секунду!
             lastOverlayStyleKey = styleKey
             applyLiveOverlayStyling(isNight)
             val updated = overlayGuard.requestRelayout(
@@ -476,7 +489,6 @@ class SmartDriveService : Service() {
     private fun computeHorizontalTickerWidthPx(scale: Float): Int {
         val btnSize = dp(SettingsStore.overlayIconSizeDp * scale)
         val spacing = dp(SettingsStore.overlayButtonSpacingDp * scale)
-        // Ограничиваем ширину тикера по ширине ряда кнопок, чтобы он не растягивал и не ломал оверлей
         val approxRowWidth = (btnSize * 7) + (spacing * 6)
         val screenMax = (resources.displayMetrics.widthPixels * 0.72f).roundToInt()
         return approxRowWidth.coerceIn(dp(200 * scale), screenMax.coerceAtLeast(dp(220)))
@@ -681,7 +693,6 @@ class SmartDriveService : Service() {
         val tv = topTickerTextView ?: return
         if (tv.text?.toString() != formatted) {
             tv.text = formatted
-            // Перезапускаем marquee только при реальной смене трека
             tv.isSelected = false
             tv.post { tv.isSelected = true }
         } else if (!tv.isSelected) {
@@ -725,7 +736,6 @@ class SmartDriveService : Service() {
     }
 
     private fun attachTopTickerOverlay(isNight: Boolean) {
-        // Гарантируем отсутствие дубликатов перед добавлением нового View
         removeTopTickerOverlaySafely()
 
         val scale = SettingsStore.overlayScale.coerceIn(0.6f, 2.5f)
@@ -766,7 +776,6 @@ class SmartDriveService : Service() {
             setFadingEdgeLength(dp(14))
             isSelected = true
             gravity = Gravity.CENTER
-            // Фиксированная ширина исключает скачки размера окна при скролле и наложение символов
             layoutParams = LinearLayout.LayoutParams(
                 fixedW,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1231,7 +1240,6 @@ class SmartDriveService : Service() {
                 if (track != lastShownTrackTitle) {
                     lastShownTrackTitle = track
                     tv.text = "♪  $track"
-                    // Плавный перезапуск marquee только при смене названия трека
                     tv.isSelected = false
                     tv.post { tv.isSelected = true }
                 } else if (!tv.isSelected) {
@@ -1246,7 +1254,7 @@ class SmartDriveService : Service() {
     private fun openAppSettings() {
         val intent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            putExtra("open_settings", true)
+            putExtra("OPEN_SETTINGS", true)
         }
         startActivity(intent)
     }
