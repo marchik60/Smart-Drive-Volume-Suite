@@ -127,7 +127,7 @@ object SettingsStore {
     private const val PREFS_NAME = "smartvolume_pro_prefs"
 
     @Volatile var isEnabled: Boolean = true
-    @Volatile var isOverlayVisible: Boolean = true
+    @Volatile var isOverlayVisible: Boolean = false
     @Volatile var overlayLocked: Boolean = false
     @Volatile var overlayOrientation: OverlayOrientation = OverlayOrientation.HORIZONTAL
     @Volatile var overlayAlpha: Float = 0.88f
@@ -328,7 +328,7 @@ object SettingsStore {
     fun load(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         isEnabled = prefs.getBoolean("isEnabled", true)
-        isOverlayVisible = prefs.getBoolean("isOverlayVisible", true)
+        isOverlayVisible = prefs.getBoolean("isOverlayVisible", false)
         overlayLocked = prefs.getBoolean("overlayLocked", false)
         overlayOrientation = runCatching {
             OverlayOrientation.valueOf(prefs.getString("overlayOrientation", OverlayOrientation.HORIZONTAL.name)!!)
