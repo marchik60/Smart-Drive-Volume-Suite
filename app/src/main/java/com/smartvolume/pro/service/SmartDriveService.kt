@@ -525,6 +525,78 @@ class SmartDriveService : Service() {
         topTickerTextView = null
     }
 
+    private inner class DraggableOverlayContainer(context: Context) : LinearLayout(context) {
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private var initialX = 0
+        private var initialY = 0
+        private var initialTouchX = 0f
+        private var initialTouchY = 0f
+        private var isDragging = false
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            if (SettingsStore.overlayLocked) return false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = SettingsStore.overlayX
+                    initialY = SettingsStore.overlayY
+                    initialTouchX = ev.rawX
+                    initialTouchY = ev.rawY
+                    isDragging = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (ev.rawX - initialTouchX).roundToInt()
+                    val dy = (ev.rawY - initialTouchY).roundToInt()
+                    if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        isDragging = true
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isDragging = false
+                }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = SettingsStore.overlayX
+                    initialY = SettingsStore.overlayY
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    isDragging = false
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (SettingsStore.overlayLocked) return false
+                    val dx = (event.rawX - initialTouchX).roundToInt()
+                    val dy = (event.rawY - initialTouchY).roundToInt()
+                    if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        isDragging = true
+                    }
+                    if (isDragging) {
+                        val updated = overlayGuard.updatePosition(initialX + dx, initialY + dy)
+                        SettingsStore.overlayX = updated.first
+                        SettingsStore.overlayY = updated.second
+                        return true
+                    }
+                    return false
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (isDragging) {
+                        SettingsStore.save(this@SmartDriveService)
+                        isDragging = false
+                        return true
+                    }
+                    isDragging = false
+                    return false
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+    }
+
     private fun buildFloatingOverlayView(isNight: Boolean, isPlaying: Boolean): View {
         val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
         val scale = SettingsStore.overlayScale.coerceIn(0.6f, 2.5f)
@@ -536,11 +608,11 @@ class SmartDriveService : Service() {
         val accentHex = if (isNight) "#38BDF8" else "#2563EB"
         val accentColor = Color.parseColor(accentHex)
 
-        val rootContainer = LinearLayout(this).apply {
+        val rootContainer = DraggableOverlayContainer(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            val padH = dp(10 * scale)
-            val padV = dp(8 * scale)
+            val padH = dp(12 * scale)
+            val padV = dp(10 * scale)
             setPadding(padH, padV, padH, padV)
             background = GradientDrawable().apply {
                 if (isNight) {
@@ -576,6 +648,24 @@ class SmartDriveService : Service() {
 
         val btnSize = dp(SettingsStore.overlayIconSizeDp * scale)
 
+        // 0. Ручка перетаскивания (удобная область захвата панели пальцем)
+        val dragHandleView = TextView(this).apply {
+            text = if (isHoriz) "⋮⋮" else "•••"
+            setTextColor(if (SettingsStore.overlayLocked) Color.parseColor("#D97706") else fgMuted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * scale)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            background = GradientDrawable().apply {
+                setColor(if (isNight) Color.argb(28, 255, 255, 255) else Color.argb(18, 15, 23, 42))
+                cornerRadius = dp(10 * scale).toFloat()
+            }
+            val w = if (isHoriz) dp(24 * scale) else btnSize
+            val h = if (isHoriz) btnSize else dp(22 * scale)
+            layoutParams = LinearLayout.LayoutParams(w, h)
+        }
+        addControlWithSpacing(controlsRow, dragHandleView, isHoriz, spacing)
+
         // 1. Параметры (открывает настройки приложения)
         val settingsBtn = createOverlayIconButton(R.drawable.ic_ov_settings, btnSize, accentColor, isNight) {
             openAppSettings()
@@ -603,8 +693,8 @@ class SmartDriveService : Service() {
         muteButtonView = muteBtn
         addControlWithSpacing(controlsRow, muteBtn, isHoriz, spacing)
 
-        // 4. Громкость минус
-        val minusBtn = createOverlayIconButton(R.drawable.ic_ov_prev, btnSize, fgNormal, isNight) {
+        // 4. Громкость минус (явный символ "−")
+        val minusBtn = createOverlayTextButton("−", btnSize, fgNormal, isNight, scale) {
             VolumeController.stepVolume(this, -1, showUi = true)
             updateOverlayVolumeText()
         }
@@ -637,8 +727,8 @@ class SmartDriveService : Service() {
         volumeTextView = volText
         controlsRow.addView(volText)
 
-        // 6. Громкость плюс
-        val plusBtn = createOverlayIconButton(R.drawable.ic_ov_next, btnSize, fgNormal, isNight) {
+        // 6. Громкость плюс (явный символ "+")
+        val plusBtn = createOverlayTextButton("+", btnSize, fgNormal, isNight, scale) {
             VolumeController.stepVolume(this, +1, showUi = true)
             updateOverlayVolumeText()
         }
@@ -660,6 +750,7 @@ class SmartDriveService : Service() {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, (SettingsStore.overlayIconSizeDp * 0.42f) * scale)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
+                includeFontPadding = false
                 background = GradientDrawable().apply {
                     setColor(if (isNight) Color.argb(45, 255, 255, 255) else Color.argb(30, 15, 23, 42))
                     cornerRadius = (btnSize / 2f)
@@ -734,7 +825,6 @@ class SmartDriveService : Service() {
             trackTickerTextView = null
         }
 
-        attachDragListener(rootContainer)
         return rootContainer
     }
 
@@ -760,6 +850,30 @@ class SmartDriveService : Service() {
         }
     }
 
+    private fun createOverlayTextButton(
+        symbol: String,
+        sizePx: Int,
+        textColor: Int,
+        isNight: Boolean,
+        scale: Float,
+        onClick: () -> Unit
+    ): TextView {
+        return TextView(this).apply {
+            text = symbol
+            setTextColor(textColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, (SettingsStore.overlayIconSizeDp * 0.56f) * scale)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            background = GradientDrawable().apply {
+                setColor(if (isNight) Color.argb(45, 255, 255, 255) else Color.argb(30, 15, 23, 42))
+                cornerRadius = (sizePx / 2f)
+            }
+            layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
+            setOnClickListener { onClick() }
+        }
+    }
+
     private fun addControlWithSpacing(container: LinearLayout, view: View, isHoriz: Boolean, spacing: Int) {
         val lp = (view.layoutParams as? LinearLayout.LayoutParams)
             ?: LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -770,53 +884,6 @@ class SmartDriveService : Service() {
         }
         view.layoutParams = lp
         container.addView(view)
-    }
-
-    private fun attachDragListener(view: View) {
-        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
-        var initialX = 0
-        var initialY = 0
-        var initialTouchX = 0f
-        var initialTouchY = 0f
-        var isDragging = false
-
-        view.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    initialX = SettingsStore.overlayX
-                    initialY = SettingsStore.overlayY
-                    initialTouchX = event.rawX
-                    initialTouchY = event.rawY
-                    isDragging = false
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (SettingsStore.overlayLocked) return@setOnTouchListener false
-                    val dx = (event.rawX - initialTouchX).roundToInt()
-                    val dy = (event.rawY - initialTouchY).roundToInt()
-                    if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
-                        isDragging = true
-                    }
-                    if (isDragging) {
-                        val updated = overlayGuard.updatePosition(initialX + dx, initialY + dy)
-                        SettingsStore.overlayX = updated.first
-                        SettingsStore.overlayY = updated.second
-                        return@setOnTouchListener true
-                    }
-                    false
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (isDragging) {
-                        SettingsStore.save(this@SmartDriveService)
-                        isDragging = false
-                        return@setOnTouchListener true
-                    }
-                    isDragging = false
-                    false
-                }
-                else -> false
-            }
-        }
     }
 
     private fun updateOverlayVolumeText() {
