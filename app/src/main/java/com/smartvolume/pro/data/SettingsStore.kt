@@ -14,7 +14,7 @@ enum class OverlayOrientation {
 
 enum class AudioControlMethod {
     AUTO,
-    UNIVERSAL_MULTI_BRIDGE,
+    UNIVERSAL_MULTI_CHANNEL,
     FYT_TEYES_MCU,
     FYT_MCU_BROADCAST,
     FYT_ROOT_DIRECT,
@@ -103,7 +103,7 @@ object HardwareInfo {
         return when {
             combined.contains("fyt") || combined.contains("syu") || combined.contains("teyes") ||
                 combined.contains("dudu") || combined.contains("uis7862") || combined.contains("ums512") ||
-                combined.contains("uis8581") || combined.contains("sp9853") -> AudioControlMethod.UNIVERSAL_MULTI_BRIDGE
+                combined.contains("uis8581") || combined.contains("sp9853") -> AudioControlMethod.FYT_TEYES_MCU
             combined.contains("topway") || combined.contains("ts10") || combined.contains("ts18") || combined.contains("ts9") -> AudioControlMethod.TOPWAY_TW
             combined.contains("allwinner") || combined.contains("qf") || combined.contains("t3") || combined.contains("t5") -> AudioControlMethod.QF_ALLWINNER
             combined.contains("microntek") || combined.contains("mtc") || combined.contains("hct") -> AudioControlMethod.MTK_MICRONTEK
@@ -172,7 +172,7 @@ object SettingsStore {
     @Volatile var radarDuckingEnabled: Boolean = false
     @Volatile var speedSourceMode: SpeedSourceMode = SpeedSourceMode.HYBRID
 
-    // PRO & Голосовой ассистент «Марчик»
+    // PRO & Голосовой ассистент «Марчик» (по умолчанию PRO включён для тестировщика)
     @Volatile var isProUnlocked: Boolean = false
     @Volatile var licensedPlan: LicensePlan = LicensePlan.FREE
     @Volatile var proPromoUntilMs: Long = 0L
@@ -256,7 +256,7 @@ object SettingsStore {
     @Volatile var showShadeNotification: Boolean = true
     @Volatile var lockScreenGesturesEnabled: Boolean = true
 
-    // Живые данные телеметрии
+    // Живые данные телеметрии (без вольтажа и спидометра)
     @Volatile var currentSpeedKmh: Int = 0
     @Volatile var hasGpsFix: Boolean = false
     @Volatile var connectedSatellites: Int = 0
