@@ -12,14 +12,15 @@ import android.speech.tts.UtteranceProgressListener
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -29,14 +30,6 @@ class OnlineAssistantHelper(private val context: Context) {
     private val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
-
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .writeTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
 
     @Volatile
     private var tts: TextToSpeech? = null
@@ -570,22 +563,46 @@ class OnlineAssistantHelper(private val context: Context) {
     }
 
     private fun httpGet(urlStr: String): String? {
+        var conn: HttpURLConnection? = null
         return try {
-            val req = Request.Builder()
-                .url(urlStr)
-                .header("User-Agent", "SmartDriveAssistant/2.0 (Android)")
-                .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    AppLog.w("ONLINE", "HTTP ${resp.code} для $urlStr")
-                    return null
+            var currentUrl = urlStr
+            var redirects = 0
+            while (redirects < 4) {
+                val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8_000
+                    readTimeout = 10_000
+                    instanceFollowRedirects = true
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "SmartDriveAssistant/2.0 (Android)")
                 }
-                resp.body?.string()
+                val code = c.responseCode
+                if (code in 300..399) {
+                    val loc = c.getHeaderField("Location")
+                    c.disconnect()
+                    if (loc.isNullOrBlank()) return null
+                    currentUrl = loc
+                    redirects++
+                } else {
+                    conn = c
+                    break
+                }
+            }
+
+            val activeConn = conn ?: return null
+            val code = activeConn.responseCode
+            if (code !in 200..299) {
+                AppLog.w("ONLINE", "HTTP $code для $urlStr")
+                return null
+            }
+
+            BufferedReader(InputStreamReader(activeConn.inputStream, Charsets.UTF_8)).use { reader ->
+                reader.readText()
             }
         } catch (t: Throwable) {
             AppLog.w("ONLINE", "Сбой запроса $urlStr: ${t.message}")
             null
+        } finally {
+            runCatching { conn?.disconnect() }
         }
     }
 
