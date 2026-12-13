@@ -452,7 +452,7 @@ object SettingsStore {
 
     fun save(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val anchorsSerialized = navAnchors.joinToString(";") { "${it.name}|${it.lat}\vert{}${it.lon}" }
+        val anchorsSerialized = navAnchors.joinToString(";") { "${it.name}|${it.lat}|${it.lon}" }
         val editor = prefs.edit()
             .putBoolean("isEnabled", isEnabled)
             .putBoolean("isOverlayVisible", isOverlayVisible)
