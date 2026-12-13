@@ -1,6 +1,11 @@
 package com.smartvolume.pro.voice
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.location.LocationManager
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -40,6 +45,14 @@ class OnlineAssistantHelper(private val context: Context) {
     @Volatile
     private var pendingSpeechAfterInit: String? = null
 
+    private val speechSafetyTimeoutRunnable = Runnable {
+        if (VoiceSessionBridge.isSpeaking) {
+            AppLog.w("TTS", "Таймаут завершения речи TTS, возвращаю микрофон и звук")
+            VoiceSessionBridge.setAssistantSpeaking(false)
+            MediaControlManager.resumeAfterAssistant(appCtx)
+        }
+    }
+
     init {
         initTts()
     }
@@ -60,6 +73,7 @@ class OnlineAssistantHelper(private val context: Context) {
                         }
 
                         override fun onDone(utteranceId: String?) {
+                            mainHandler.removeCallbacks(speechSafetyTimeoutRunnable)
                             VoiceSessionBridge.setAssistantSpeaking(false)
                             mainHandler.post {
                                 MediaControlManager.resumeAfterAssistant(appCtx)
@@ -68,6 +82,7 @@ class OnlineAssistantHelper(private val context: Context) {
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
+                            mainHandler.removeCallbacks(speechSafetyTimeoutRunnable)
                             VoiceSessionBridge.setAssistantSpeaking(false)
                             mainHandler.post {
                                 MediaControlManager.resumeAfterAssistant(appCtx)
@@ -75,6 +90,7 @@ class OnlineAssistantHelper(private val context: Context) {
                         }
 
                         override fun onError(utteranceId: String?, errorCode: Int) {
+                            mainHandler.removeCallbacks(speechSafetyTimeoutRunnable)
                             VoiceSessionBridge.setAssistantSpeaking(false)
                             mainHandler.post {
                                 MediaControlManager.resumeAfterAssistant(appCtx)
@@ -99,6 +115,14 @@ class OnlineAssistantHelper(private val context: Context) {
 
     private fun applyTtsLocale() {
         val engine = tts ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            engine.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+        }
         val tag = SettingsStore.resolveVoiceLocaleTag()
         val targetLocale = if (tag.lowercase(Locale.ROOT).startsWith("ru")) {
             Locale("ru", "RU")
@@ -150,7 +174,7 @@ class OnlineAssistantHelper(private val context: Context) {
             return
         }
 
-        // 3. Погода (по GPS или по названию города в фразе)
+        // 3. Погода (по GPS, сетевой локации или по названию города в фразе)
         if (isWeatherQuery(lower)) {
             SettingsStore.voiceEngineStatus = AppStrings.tr("Запрашиваю погоду...", "Checking weather...")
             networkExecutor.execute {
@@ -217,15 +241,32 @@ class OnlineAssistantHelper(private val context: Context) {
         try {
             applyTtsLocale()
             VoiceSessionBridge.setAssistantSpeaking(true)
+
+            // Гарантируем слышимую громкость STREAM_MUSIC на время ответа ассистента
+            val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (am != null && !SettingsStore.isMuted) {
+                val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                val minAudible = (max * 0.35f).roundToInt().coerceAtLeast(3)
+                if (cur < minAudible && max >= minAudible) {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, minAudible, 0)
+                }
+            }
+
             val utteranceId = UUID.randomUUID().toString()
             val params = Bundle().apply {
                 putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
             }
             val result = tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
             if (result != TextToSpeech.SUCCESS) {
                 AppLog.w("TTS", "tts.speak вернул ошибку: $result")
                 VoiceSessionBridge.setAssistantSpeaking(false)
                 MediaControlManager.resumeAfterAssistant(appCtx)
+            } else {
+                mainHandler.removeCallbacks(speechSafetyTimeoutRunnable)
+                val safetyDelayMs = (clean.length * 85L + 3000L).coerceIn(5000L, 18000L)
+                mainHandler.postDelayed(speechSafetyTimeoutRunnable, safetyDelayMs)
             }
         } catch (e: Exception) {
             AppLog.e("TTS", "Ошибка озвучки ответа: ${e.message}")
@@ -235,6 +276,7 @@ class OnlineAssistantHelper(private val context: Context) {
     }
 
     fun stopSpeaking() {
+        mainHandler.removeCallbacks(speechSafetyTimeoutRunnable)
         try {
             tts?.stop()
         } catch (_: Exception) { }
@@ -255,6 +297,31 @@ class OnlineAssistantHelper(private val context: Context) {
     }
 
     fun release() = shutdown()
+
+    @SuppressLint("MissingPermission")
+    private fun resolveBestAvailableCoords(): Pair<Double, Double>? {
+        val lat = SettingsStore.lastLatitude ?: SettingsStore.parkedLat
+        val lon = SettingsStore.lastLongitude ?: SettingsStore.parkedLon
+        if (lat != null && lon != null) return lat to lon
+
+        return runCatching {
+            val lm = appCtx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+            val loc = listOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            ).firstNotNullOfOrNull { provider ->
+                runCatching { lm.getLastKnownLocation(provider) }.getOrNull()
+            }
+            if (loc != null) {
+                SettingsStore.lastLatitude = loc.latitude
+                SettingsStore.lastLongitude = loc.longitude
+                loc.latitude to loc.longitude
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
 
     // =========================================================
     // 1. Локальные быстрые ответы
@@ -308,7 +375,6 @@ class OnlineAssistantHelper(private val context: Context) {
     private fun fetchCurrencyRatesAnswer(lower: String): String {
         val isRu = SettingsStore.resolveVoiceLocaleTag().lowercase(Locale.ROOT).startsWith("ru")
 
-        // Источник 1: JSON ЦБ РФ (работает быстро и без ключей)
         try {
             val raw = httpGet("https://www.cbr-xml-daily.ru/daily_json.js", timeoutMs = 8000)
             if (!raw.isNullOrBlank()) {
@@ -347,7 +413,6 @@ class OnlineAssistantHelper(private val context: Context) {
             AppLog.w("CURRENCY", "CBR API fallback: ${e.message}")
         }
 
-        // Источник 2: Open Exchange Rate API
         try {
             val raw = httpGet("https://open.er-api.com/v6/latest/USD", timeoutMs = 8000)
             if (!raw.isNullOrBlank()) {
@@ -382,7 +447,7 @@ class OnlineAssistantHelper(private val context: Context) {
     }
 
     // =========================================================
-    // 3. Погода (по городу из запроса ИЛИ по координатам GPS)
+    // 3. Погода (по городу из запроса ИЛИ по координатам GPS/сети)
     // =========================================================
     private fun isWeatherQuery(lower: String): Boolean {
         val keywords = listOf(
@@ -395,7 +460,6 @@ class OnlineAssistantHelper(private val context: Context) {
     private fun fetchWeatherAnswer(lower: String): String {
         val isRu = SettingsStore.resolveVoiceLocaleTag().lowercase(Locale.ROOT).startsWith("ru")
 
-        // Проверяем, назван ли конкретный город (например: «погода в Москве», «какая погода в Казани»)
         val requestedCity = extractPlaceNameAfterPreposition(lower)
         var targetLat: Double? = null
         var targetLon: Double? = null
@@ -411,8 +475,9 @@ class OnlineAssistantHelper(private val context: Context) {
         }
 
         if (targetLat == null || targetLon == null) {
-            targetLat = SettingsStore.lastLatitude ?: SettingsStore.parkedLat
-            targetLon = SettingsStore.lastLongitude ?: SettingsStore.parkedLon
+            val coords = resolveBestAvailableCoords()
+            targetLat = coords?.first
+            targetLon = coords?.second
         }
 
         if (targetLat == null || targetLon == null) {
@@ -450,14 +515,14 @@ class OnlineAssistantHelper(private val context: Context) {
                 val prefix = if (!resolvedPlaceLabel.isNullOrBlank()) {
                     "В городе $resolvedPlaceLabel сейчас"
                 } else {
-                    "По данным GPS сейчас"
+                    "Сейчас на улице"
                 }
                 "$prefix $tempWord, ощущается как $feelsWord, $desc, ветер $wind метров в секунду."
             } else {
                 val prefix = if (!resolvedPlaceLabel.isNullOrBlank()) {
                     "In $resolvedPlaceLabel it is"
                 } else {
-                    "At your GPS location it is"
+                    "Outside it is"
                 }
                 "$prefix $tempInt degrees, feels like $feelsInt, $desc, wind $wind meters per second."
             }
@@ -514,11 +579,11 @@ class OnlineAssistantHelper(private val context: Context) {
         }
 
         if (targetLat == null || targetLon == null) {
-            targetLat = SettingsStore.lastLatitude ?: SettingsStore.parkedLat
-            targetLon = SettingsStore.lastLongitude ?: SettingsStore.parkedLon
+            val coords = resolveBestAvailableCoords()
+            targetLat = coords?.first
+            targetLon = coords?.second
         }
 
-        // Вариант А: Есть координаты — ищем интересные объекты поблизости через Wikipedia GeoSearch
         if (targetLat != null && targetLon != null) {
             try {
                 val geoUrl = String.format(
@@ -565,7 +630,6 @@ class OnlineAssistantHelper(private val context: Context) {
             }
         }
 
-        // Вариант Б: Текстовый поиск достопримечательностей по названию города
         if (!requestedCity.isNullOrBlank()) {
             val searchPhrase = if (isRu) "Достопримечательности $requestedCity" else "Landmarks in $requestedCity"
             return fetchFactualWebAnswer(searchPhrase)
@@ -586,7 +650,6 @@ class OnlineAssistantHelper(private val context: Context) {
         val cleanedTopic = cleanQuestionPrefix(query, isRu)
         val wikiLang = if (isRu) "ru" else "en"
 
-        // 1. Поиск через Wikipedia OpenSearch
         try {
             val encoded = URLEncoder.encode(cleanedTopic, "UTF-8")
             val searchUrl = "https://$wikiLang.wikipedia.org/w/api.php?action=opensearch&search=$encoded&limit=1&namespace=0&format=json"
@@ -606,7 +669,6 @@ class OnlineAssistantHelper(private val context: Context) {
             AppLog.w("SEARCH", "Wikipedia opensearch fallback: ${e.message}")
         }
 
-        // 2. Полнотекстовый поиск Wikipedia (list=search — находит даже склонения и сложные фразы)
         try {
             val encoded = URLEncoder.encode(cleanedTopic, "UTF-8")
             val fullSearchUrl = "https://$wikiLang.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&srlimit=1&format=json"
@@ -627,7 +689,6 @@ class OnlineAssistantHelper(private val context: Context) {
             AppLog.w("SEARCH", "Wikipedia fullsearch fallback: ${e.message}")
         }
 
-        // 3. Резервный запрос в DuckDuckGo Instant Answer
         try {
             val encoded = URLEncoder.encode(cleanedTopic, "UTF-8")
             val ddgUrl = "https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1"
@@ -669,7 +730,6 @@ class OnlineAssistantHelper(private val context: Context) {
         val rawPlace = match.groupValues[1].trim()
         if (rawPlace.isBlank()) return null
 
-        // Убираем падежное окончание только если слово длиннее 4 букв (например «Москве» -> «Москв»)
         val words = rawPlace.split(" ").filter { it.isNotBlank() }
         val normalizedWords = words.map { w ->
             if (w.length > 4 && (w.endsWith("е") || w.endsWith("и") || w.endsWith("у") || w.endsWith("ю"))) {
