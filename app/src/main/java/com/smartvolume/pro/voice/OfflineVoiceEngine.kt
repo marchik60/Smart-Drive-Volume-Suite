@@ -302,7 +302,6 @@ class OfflineVoiceEngine(private val context: Context) {
 
                 val read = rec.read(buffer, 0, buffer.size)
                 if (read > 0) {
-                    // Применяем фильтр DC-помех, программный предусилитель и мягкий лимитер
                     val rmsLevel = applyPreampAndLimiter(buffer, read, SettingsStore.micGain)
                     SettingsStore.currentMicLevel = rmsLevel
 
@@ -366,24 +365,26 @@ class OfflineVoiceEngine(private val context: Context) {
 
     /**
      * Убирает постоянное смещение (DC offset от питания ГУ), усиливает сигнал на [gain]
-     * и применяет мягкий лимитер, чтобы громкие звуки не клиппировали с искажениями.
-     * Возвращает нормализованный уровень RMS [0f..1f] для индикатора микрофона.
+     * с лёгким шумопорогом (noise gate) и применяет мягкий лимитер.
      */
     private fun applyPreampAndLimiter(samples: ShortArray, count: Int, rawGain: Float): Float {
-        val gain = rawGain.coerceIn(1.0f, 4.5f)
+        val gain = rawGain.coerceIn(1.0f, 3.0f)
         var sumSq = 0.0
-        val threshold = 24000f
+        val threshold = 23000f
         val maxVal = 32767f
         val headroom = maxVal - threshold
+        val noiseGate = 90f
 
         for (i in 0 until count) {
             val x = samples[i].toFloat()
-            // Высокочастотный DC-фильтр (срез ~25 Гц)
             val hp = x - dcPrevInput + 0.992f * dcPrevOutput
             dcPrevInput = x
             dcPrevOutput = hp
 
-            var amplified = hp * gain
+            // Подавляем слабый фоновый гул в паузах речи, чтобы АРУ/усилитель не вытягивал его в слова
+            val gated = if (abs(hp) < noiseGate) hp * 0.2f else hp
+
+            var amplified = gated * gain
             val absAmp = abs(amplified)
             if (absAmp > threshold) {
                 val excess = absAmp - threshold
@@ -455,8 +456,8 @@ class OfflineVoiceEngine(private val context: Context) {
     private fun createBestAudioRecord(sampleRate: Int, bufferSize: Int): AudioRecord? {
         val sources = listOf(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.DEFAULT
         )
         for (src in sources) {
@@ -470,10 +471,12 @@ class OfflineVoiceEngine(private val context: Context) {
                 )
                 if (candidate.state == AudioRecord.STATE_INITIALIZED) {
                     val sessionId = candidate.audioSessionId
+                    // Отключаем аппаратный AGC при программном усилении > 115%, чтобы избежать перегруза и искажений
+                    val useHardwareAgc = SettingsStore.micGain <= 1.15f
                     if (AutomaticGainControl.isAvailable()) {
                         runCatching {
                             agcEffect = AutomaticGainControl.create(sessionId)?.apply {
-                                enabled = true
+                                enabled = useHardwareAgc
                             }
                         }
                     }
