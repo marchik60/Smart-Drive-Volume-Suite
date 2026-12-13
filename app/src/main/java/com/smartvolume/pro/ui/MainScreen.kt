@@ -2364,19 +2364,22 @@ private fun SettingsModalDialog(
                                         }
                                     }
 
-                                    Row(
+                                                                        Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
                                             text = AppStrings.tr(
-                                                "Усиление микрофона (Выставлять в интервале 130% - 160%, чтобы не было искажений): ${(micGain * 100).roundToInt()}%",
-    						"Microphone gain (Set within 130% - 160% to avoid distortion): ${(micGain * 100).roundToInt()}%"
+                                                "Усиление микрофона (Выставлять в интервале 130% - 160%, чтобы не было искажений): ${(micGainState * 100).roundToInt()}%",
+                                                "Microphone gain (Set within 130% - 160% to avoid distortion): ${(micGainState * 100).roundToInt()}%"
                                             ),
                                             color = textPrimary,
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp
+                                            fontSize = 13.sp,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 8.dp)
                                         )
                                         Text(
                                             text = "${(micLevelTick * 100).roundToInt()}%",
@@ -2385,6 +2388,7 @@ private fun SettingsModalDialog(
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
+
 
                                     // Живой индикатор уровня голоса с микрофона
                                     Box(
