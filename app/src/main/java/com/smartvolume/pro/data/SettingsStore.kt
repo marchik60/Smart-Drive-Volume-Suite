@@ -14,6 +14,7 @@ enum class OverlayOrientation {
 
 enum class AudioControlMethod {
     AUTO,
+    UNIVERSAL_MULTI_BRIDGE,
     FYT_TEYES_MCU,
     FYT_MCU_BROADCAST,
     FYT_ROOT_DIRECT,
@@ -102,7 +103,7 @@ object HardwareInfo {
         return when {
             combined.contains("fyt") || combined.contains("syu") || combined.contains("teyes") ||
                 combined.contains("dudu") || combined.contains("uis7862") || combined.contains("ums512") ||
-                combined.contains("uis8581") || combined.contains("sp9853") -> AudioControlMethod.FYT_TEYES_MCU
+                combined.contains("uis8581") || combined.contains("sp9853") -> AudioControlMethod.UNIVERSAL_MULTI_BRIDGE
             combined.contains("topway") || combined.contains("ts10") || combined.contains("ts18") || combined.contains("ts9") -> AudioControlMethod.TOPWAY_TW
             combined.contains("allwinner") || combined.contains("qf") || combined.contains("t3") || combined.contains("t5") -> AudioControlMethod.QF_ALLWINNER
             combined.contains("microntek") || combined.contains("mtc") || combined.contains("hct") -> AudioControlMethod.MTK_MICRONTEK
@@ -175,7 +176,7 @@ object SettingsStore {
     @Volatile var isProUnlocked: Boolean = false
     @Volatile var licensedPlan: LicensePlan = LicensePlan.FREE
     @Volatile var proPromoUntilMs: Long = 0L
-    @Volatile var testerForceProMode: Boolean = false
+    @Volatile var testerForceProMode: Boolean = true
     @Volatile var savedLicenseKey: String = ""
 
     val isProActive: Boolean
@@ -204,13 +205,6 @@ object SettingsStore {
     @Volatile var inspectorRecorderEnabled: Boolean = false
     @Volatile var inspectorRecordsVersion: Int = 0
     @Volatile var playingInspectorRecordPath: String = ""
-
-    // PRO: Бортовой вольтметр
-    @Volatile var voltmeterEnabled: Boolean = false
-    @Volatile var lowVoltageAlertThreshold: Float = 11.8f
-    @Volatile var currentVehicleVoltage: Float? = null
-    @Volatile var voltageSourceTag: String = ""
-    @Volatile var lastLowVoltageAlertMs: Long = 0L
 
     // PRO: Режим «Парковщик / Мойка» (Valet Mode)
     @Volatile var isValetModeActive: Boolean = false
@@ -251,11 +245,6 @@ object SettingsStore {
     @Volatile var manualDarkTheme: Boolean = true
     @Volatile var screenOrientationMode: ScreenOrientationMode = ScreenOrientationMode.AUTO
     @Volatile var autoStartOnBoot: Boolean = true
-
-    // Позиция оверлея GPS спидометра
-    @Volatile var speedOverlayX: Int = 24
-    @Volatile var speedOverlayY: Int = 24
-    @Volatile var isSpeedOverlayVisible: Boolean = true
 
     // Бегущая строка текущего трека в оверлее
     @Volatile var showTrackTicker: Boolean = true
@@ -387,7 +376,7 @@ object SettingsStore {
 
         isProUnlocked = prefs.getBoolean("isProUnlocked", false)
         proPromoUntilMs = prefs.getLong("proPromoUntilMs", 0L)
-        testerForceProMode = prefs.getBoolean("testerForceProMode", false)
+        testerForceProMode = prefs.getBoolean("testerForceProMode", true)
         savedLicenseKey = prefs.getString("savedLicenseKey", "") ?: ""
 
         voiceAssistantEnabled = prefs.getBoolean("voiceAssistantEnabled", false)
@@ -408,9 +397,6 @@ object SettingsStore {
         parkingGuardEnabled = prefs.getBoolean("parkingGuardEnabled", false)
         dashcamGuardEnabled = prefs.getBoolean("dashcamGuardEnabled", false)
         inspectorRecorderEnabled = prefs.getBoolean("inspectorRecorderEnabled", false)
-
-        voltmeterEnabled = prefs.getBoolean("voltmeterEnabled", false)
-        lowVoltageAlertThreshold = prefs.getFloat("lowVoltageAlertThreshold", 11.8f).coerceIn(10.5f, 13.0f)
 
         isValetModeActive = prefs.getBoolean("isValetModeActive", false)
         valetPinCode = prefs.getString("valetPinCode", "0000")?.takeIf { it.length in 4..6 } ?: "0000"
@@ -457,10 +443,6 @@ object SettingsStore {
             ScreenOrientationMode.valueOf(prefs.getString("screenOrientationMode", ScreenOrientationMode.AUTO.name)!!)
         }.getOrDefault(ScreenOrientationMode.AUTO)
         autoStartOnBoot = prefs.getBoolean("autoStartOnBoot", true)
-
-        speedOverlayX = prefs.getInt("speedOverlayX", 24)
-        speedOverlayY = prefs.getInt("speedOverlayY", 24)
-        isSpeedOverlayVisible = prefs.getBoolean("isSpeedOverlayVisible", true)
 
         showTrackTicker = prefs.getBoolean("showTrackTicker", true)
         keepScreenOnDriving = prefs.getBoolean("keepScreenOnDriving", true)
@@ -521,8 +503,6 @@ object SettingsStore {
             .putBoolean("parkingGuardEnabled", parkingGuardEnabled)
             .putBoolean("dashcamGuardEnabled", dashcamGuardEnabled)
             .putBoolean("inspectorRecorderEnabled", inspectorRecorderEnabled)
-            .putBoolean("voltmeterEnabled", voltmeterEnabled)
-            .putFloat("lowVoltageAlertThreshold", lowVoltageAlertThreshold)
             .putBoolean("isValetModeActive", isValetModeActive)
             .putString("valetPinCode", valetPinCode)
             .putBoolean("speedLimiterEnabled", speedLimiterEnabled)
@@ -543,9 +523,6 @@ object SettingsStore {
             .putBoolean("manualDarkTheme", manualDarkTheme)
             .putString("screenOrientationMode", screenOrientationMode.name)
             .putBoolean("autoStartOnBoot", autoStartOnBoot)
-            .putInt("speedOverlayX", speedOverlayX)
-            .putInt("speedOverlayY", speedOverlayY)
-            .putBoolean("isSpeedOverlayVisible", isSpeedOverlayVisible)
             .putBoolean("showTrackTicker", showTrackTicker)
             .putBoolean("keepScreenOnDriving", keepScreenOnDriving)
             .putBoolean("showShadeNotification", showShadeNotification)
