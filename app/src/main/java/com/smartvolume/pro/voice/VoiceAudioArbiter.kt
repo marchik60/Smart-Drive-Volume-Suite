@@ -137,7 +137,7 @@ class VoiceAudioArbiter(
 
         val now = System.currentTimeMillis()
         val wakeWord = normalizePhrase(SettingsStore.voiceWakeWord).ifBlank { "марчик" }
-        val wakeMatch = matchWakeWordPrefix(cleaned, wakeWord)
+        val wakeMatch = matchWakeWordAnywhere(cleaned, wakeWord)
 
         // Режим скрытого диктофона: не приглушаем звук и реагируем ТОЛЬКО на "<Имя ассистента> + остановить запись"
         if (SettingsStore.isInspectorRecordingNow) {
@@ -149,7 +149,7 @@ class VoiceAudioArbiter(
             }
 
             val phraseToCheck = when {
-                wakeMatch.matched -> cleaned
+                wakeMatch.matched -> "$wakeWord ${wakeMatch.remainingCommand}".trim()
                 now <= activeCommandWindowUntil -> "$wakeWord $cleaned"
                 else -> ""
             }
@@ -170,11 +170,13 @@ class VoiceAudioArbiter(
             return
         }
 
-         if (!isFinal) {
-            val startsWithWake = cleaned.length >= 4 &&
-                wakeWord.length >= 4 &&
-                (cleaned.startsWith(wakeWord.take(4)) || wakeMatch.matched)
-            if (startsWithWake || now <= activeCommandWindowUntil) {
+        if (!isFinal) {
+            val prefixLen = min(3, wakeWord.length)
+            val partialHasPrefix = prefixLen >= 2 &&
+                cleaned.split(" ").take(3).any { tok ->
+                    tok.startsWith(wakeWord.take(prefixLen))
+                }
+            if (partialHasPrefix || wakeMatch.matched || now <= activeCommandWindowUntil) {
                 engageVoiceDucking(timeoutMs = 6_000L)
                 if (wakeMatch.matched) {
                     activeCommandWindowUntil = now + 5_000L
@@ -199,7 +201,7 @@ class VoiceAudioArbiter(
                         "Слушаю команду (5 сек)...",
                         "Listening for command (5s)..."
                     )
-                    AppLog.i("VOICE", "Активация по имени («$cleaned») — жду команду 5 сек")
+                    AppLog.i("VOICE", "Активация по имени («$cleaned» -> «$wakeWord») — жду команду 5 сек")
                     return
                 } else {
                     activeCommandWindowUntil = 0L
@@ -300,7 +302,7 @@ class VoiceAudioArbiter(
 
     private fun isStopRecordingPhrase(phrase: String, wakeWord: String): Boolean {
         val norm = normalizePhrase(phrase)
-        val match = matchWakeWordPrefix(norm, wakeWord)
+        val match = matchWakeWordAnywhere(norm, wakeWord)
         if (!match.matched) return false
         val cmd = match.remainingCommand
         return containsAny(
@@ -315,7 +317,6 @@ class VoiceAudioArbiter(
     }
 
     private fun isIncompleteQuery(cmd: String): Boolean {
-        // «погода», «курс», «достопримечательности» больше не блокируются — они работают по GPS / ЦБ РФ!
         val incompleteSet = setOf(
             "погода в",
             "прогноз в",
@@ -332,7 +333,7 @@ class VoiceAudioArbiter(
 
     private fun cleanPrefixFromWakeWord(prefix: String, wakeWord: String): String {
         val norm = normalizePhrase(prefix)
-        val match = matchWakeWordPrefix(norm, wakeWord)
+        val match = matchWakeWordAnywhere(norm, wakeWord)
         return if (match.matched) match.remainingCommand else norm
     }
 
@@ -647,6 +648,7 @@ class VoiceAudioArbiter(
             "музык", "игра", "пауз", "стоп", "останов", "следующ", "предыдущ",
             "громч", "тиш", "звук", "автомобил", "машин", "точк", "интернет",
             "лимит", "трасс", "поехал", "заправк", "заметк", "радио", "запис", "инцидент",
+            "погод", "курс", "сколько", "какой", "какая", "где", "что", "кто",
             "play", "pause", "stop", "next", "previous", "volume", "mute", "hotspot"
         ) || cmd == "сто" || cmd == "стол" || cmd == "стас"
     }
@@ -656,21 +658,29 @@ class VoiceAudioArbiter(
         val remainingCommand: String
     )
 
-    private fun matchWakeWordPrefix(phrase: String, wakeWord: String): WakeMatch {
+    /**
+     * Ищет имя ассистента в начале фразы (0-й токен), а также допускает до 2 шумовых/вводных
+     * слов перед именем (например, "эй джарвис громче", "ну кеша включи музыку") и склеивание
+     * разбитого Vosk имени из 2-3 слогов (например, "джар вис" -> "джарвис", "тех на" -> "техно").
+     */
+    private fun matchWakeWordAnywhere(phrase: String, wakeWord: String): WakeMatch {
         val tokens = phrase.split(" ").filter { it.isNotBlank() }
         if (tokens.isEmpty()) return WakeMatch(false, "")
 
         val wakeCompact = wakeWord.replace(" ", "")
         val wakeSkeleton = phoneticSkeleton(wakeCompact)
-        val maxPrefixTokens = min(3, tokens.size)
+        val maxStartIdx = min(2, tokens.size - 1)
 
-        for (count in maxPrefixTokens downTo 1) {
-            val candidateCompact = tokens.take(count).joinToString("")
-            val rest = tokens.drop(count).joinToString(" ").trim()
-            val hasKnownTrailingCommand = looksLikeKnownCommand(rest)
+        for (startIdx in 0..maxStartIdx) {
+            val maxSpan = min(3, tokens.size - startIdx)
+            for (count in maxSpan downTo 1) {
+                val candidateCompact = tokens.subList(startIdx, startIdx + count).joinToString("")
+                val rest = tokens.drop(startIdx + count).joinToString(" ").trim()
+                val hasKnownTrailingCommand = looksLikeKnownCommand(rest)
 
-            if (isWakeWordMatch(candidateCompact, wakeCompact, wakeSkeleton, hasKnownTrailingCommand)) {
-                return WakeMatch(true, rest)
+                if (isWakeWordMatch(candidateCompact, wakeCompact, wakeSkeleton, hasKnownTrailingCommand)) {
+                    return WakeMatch(true, rest)
+                }
             }
         }
         return WakeMatch(false, phrase)
@@ -687,30 +697,38 @@ class VoiceAudioArbiter(
         if (abs(candidate.length - wake.length) > maxLenDiff) return false
 
         val candSkeleton = phoneticSkeleton(candidate)
-        if (candSkeleton.length >= 3 && candSkeleton == wakeSkeleton) {
+        if (candSkeleton.length >= 2 && candSkeleton == wakeSkeleton) {
             return true
         }
 
         val maxDist = when {
             relaxedByCommand && wake.length >= 5 -> 3
+            relaxedByCommand && wake.length >= 3 -> 2
             wake.length >= 6 -> 2
-            else -> 1
+            wake.length >= 3 -> 1
+            else -> 0
         }
         return levenshtein(candidate, wake) <= maxDist
     }
 
     private fun phoneticSkeleton(word: String): String {
         val sb = StringBuilder()
+        var prev = '\u0000'
         for (ch in word) {
-            when (ch) {
-                'а', 'о', 'у', 'ы', 'э', 'е', 'ё', 'и', 'ю', 'я', 'ь', 'ъ' -> Unit
-                'х', 'к', 'г' -> sb.append('к')
-                'б', 'п' -> sb.append('п')
-                'в', 'ф' -> sb.append('ф')
-                'д', 'т', 'ч' -> sb.append('т')
-                'з', 'с', 'ц' -> sb.append('с')
-                'ж', 'ш', 'щ' -> sb.append('ш')
-                else -> sb.append(ch)
+            val mapped = when (ch) {
+                'а', 'о', 'у', 'ы', 'э', 'е', 'ё', 'и', 'ю', 'я', 'ь', 'ъ' -> '\u0000'
+                'х', 'к', 'г' -> 'к'
+                'б', 'п' -> 'п'
+                'в', 'ф' -> 'ф'
+                'д', 'т', 'ч', 'ц' -> 'т'
+                'з', 'с', 'ж', 'ш', 'щ' -> 'с'
+                'л', 'р' -> 'р'
+                'м', 'н' -> 'н'
+                else -> ch
+            }
+            if (mapped != '\u0000' && mapped != prev) {
+                sb.append(mapped)
+                prev = mapped
             }
         }
         return sb.toString()
