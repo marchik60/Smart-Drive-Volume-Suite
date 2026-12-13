@@ -294,31 +294,8 @@ object ProDriveFeaturesManager {
         }
     }
 
-    fun pollVoltmeter(context: Context) {
-        if (!SettingsStore.isProActive || !SettingsStore.voltmeterEnabled) {
-            SettingsStore.currentVehicleVoltage = null
-            SettingsStore.voltageSourceTag = ""
-            return
-        }
-        val reading = VolumeController.readVehicleVoltage(context)
-        SettingsStore.currentVehicleVoltage = reading?.first
-        SettingsStore.voltageSourceTag = reading?.second ?: ""
-        val volts = reading?.first
-        if (volts != null && volts < SettingsStore.lowVoltageAlertThreshold) {
-            val now = System.currentTimeMillis()
-            if (now - SettingsStore.lastLowVoltageAlertMs > 120_000L) {
-                SettingsStore.lastLowVoltageAlertMs = now
-                AppLog.w("PRO-VOLT", "Критически низкое напряжение бортсети: ${volts}V (${reading.second})")
-                speakText(
-                    context,
-                    AppStrings.tr(
-                        "Внимание! Низкое напряжение аккумулятора: $volts вольт. Заведите двигатель.",
-                        "Warning! Low battery voltage: $volts volts. Start the engine."
-                    ),
-                    forceSpeak = true
-                )
-            }
-        }
+    fun pollVoltmeter(@Suppress("UNUSED_PARAMETER") context: Context) {
+        // Мониторинг вольтажа отключён в текущей версии интерфейса
     }
 
     fun triggerEmergencyDashcamRecord(context: Context, reason: String) {
