@@ -94,12 +94,12 @@ object HardwareInfo {
             "microntek", "mtce", "mtcd", "mtch", "hct", "px5", "px6", "rk3399",
             "ac8227", "ac8257", "car", "automotive"
         )
-        val combined = "$board $manufacturer $brand $hardware $model $device $display"
+        val combined = "$board $manufacturer$brand $hardware$model $device$display"
         return keywords.any { combined.contains(it) }
     }
 
     fun detectRecommendedMethod(): AudioControlMethod {
-        val combined = "${Build.BOARD} ${Build.MANUFACTURER} ${Build.BRAND} ${Build.HARDWARE} ${Build.MODEL} ${Build.DISPLAY}".lowercase()
+        val combined = "${Build.BOARD}${Build.MANUFACTURER} ${Build.BRAND}${Build.HARDWARE} ${Build.MODEL}${Build.DISPLAY}".lowercase()
         return when {
             combined.contains("fyt") || combined.contains("syu") || combined.contains("teyes") ||
                 combined.contains("dudu") || combined.contains("uis7862") || combined.contains("ums512") ||
@@ -452,7 +452,7 @@ object SettingsStore {
 
     fun save(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val anchorsSerialized = navAnchors.joinToString(";") { "${it.name}|${it.lat}|${it.lon}" }
+        val anchorsSerialized = navAnchors.joinToString(";") { "${it.name}|${it.lat}\vert{}${it.lon}" }
         val editor = prefs.edit()
             .putBoolean("isEnabled", isEnabled)
             .putBoolean("isOverlayVisible", isOverlayVisible)
