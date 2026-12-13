@@ -49,10 +49,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
@@ -392,7 +392,7 @@ fun MainScreen(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.ExitToApp,
+                                        imageVector = Icons.AutoMirrored.Filled.ExitToApp,
                                         contentDescription = "Exit",
                                         tint = accentRed,
                                         modifier = Modifier.size(15.dp)
@@ -1853,12 +1853,27 @@ private fun SettingsModalDialog(
     val isPro = isProState && dialogUiRevision >= 0
 
     var freeNoticeMessage by remember { mutableStateOf("") }
+    var wakeWordInput by remember { mutableStateOf(SettingsStore.voiceWakeWord) }
+    var carBluetoothNameInput by remember { mutableStateOf(SettingsStore.carBluetoothName) }
+    var valetPinInput by remember { mutableStateOf(SettingsStore.valetPinCode) }
     var licenseInput by remember { mutableStateOf(SettingsStore.savedLicenseKey) }
     var licenseFeedback by remember { mutableStateOf("") }
     var newAnchorName by remember { mutableStateOf("") }
     var valetUnlockPinInput by remember { mutableStateOf("") }
     var autoStartOnBoot by remember { mutableStateOf(SettingsStore.autoStartOnBoot) }
     var speedLimitKmh by remember { mutableIntStateOf(SettingsStore.speedLimitKmh) }
+
+    LaunchedEffect(wakeWordInput) {
+        val trimmed = wakeWordInput.trim()
+        if (trimmed.isNotEmpty() && trimmed != SettingsStore.voiceWakeWord) {
+            delay(650L)
+            SettingsStore.voiceWakeWord = trimmed
+            SettingsStore.save(context)
+            if (SettingsStore.voiceAssistantEnabled) {
+                restartDriveService(context, reloadVoice = true)
+            }
+        }
+    }
 
     val chipColors = FilterChipDefaults.filterChipColors(
         containerColor = if (isNight) Color(0xFF1E293B) else Color(0xFFF1F5F9),
@@ -1884,6 +1899,10 @@ private fun SettingsModalDialog(
             val ok = BackupManager.importBackupFromUri(context, uri)
             freeNoticeMessage = if (ok) {
                 isProState = SettingsStore.isProActive
+                wakeWordInput = SettingsStore.voiceWakeWord
+                carBluetoothNameInput = SettingsStore.carBluetoothName
+                valetPinInput = SettingsStore.valetPinCode
+                licenseInput = SettingsStore.savedLicenseKey
                 SettingsStore.resolveIsNight(context)
                 onThemeUpdated()
                 AppStrings.tr("Профиль настроек успешно загружен из файла!", "Settings backup imported successfully!")
@@ -2278,11 +2297,14 @@ private fun SettingsModalDialog(
                             }
 
                             OutlinedTextField(
-                                value = SettingsStore.voiceWakeWord,
-                                onValueChange = {
-                                    SettingsStore.voiceWakeWord = it
-                                    SettingsStore.save(context)
-                                    dialogUiRevision++
+                                value = wakeWordInput,
+                                onValueChange = { newValue ->
+                                    wakeWordInput = newValue
+                                    val trimmed = newValue.trim()
+                                    if (trimmed.isNotEmpty()) {
+                                        SettingsStore.voiceWakeWord = trimmed
+                                        SettingsStore.save(context)
+                                    }
                                 },
                                 label = {
                                     Text(
@@ -3046,12 +3068,12 @@ private fun SettingsModalDialog(
                             }
 
                             OutlinedTextField(
-                                value = SettingsStore.carBluetoothName,
+                                value = carBluetoothNameInput,
                                 onValueChange = {
+                                    carBluetoothNameInput = it
                                     SettingsStore.carBluetoothName = it
                                     if (it.isBlank()) SettingsStore.targetCarBtAddress = ""
                                     SettingsStore.save(context)
-                                    dialogUiRevision++
                                 },
                                 label = { Text(AppStrings.tr("Имя Bluetooth авто (фильтр)", "Car Bluetooth Name Filter")) },
                                 colors = textFieldColors,
@@ -3079,6 +3101,7 @@ private fun SettingsModalDialog(
                                             onClick = {
                                                 SettingsStore.targetCarBtAddress = addr
                                                 SettingsStore.carBluetoothName = name
+                                                carBluetoothNameInput = name
                                                 SettingsStore.save(context)
                                                 CarFinderHelper.isCarBluetoothActive(context)
                                                 dialogUiRevision++
@@ -3296,12 +3319,12 @@ private fun SettingsModalDialog(
                                     )
                                 } else {
                                     OutlinedTextField(
-                                        value = SettingsStore.valetPinCode,
+                                        value = valetPinInput,
                                         onValueChange = {
                                             if (it.length <= 6) {
+                                                valetPinInput = it
                                                 SettingsStore.valetPinCode = it
                                                 SettingsStore.save(context)
-                                                dialogUiRevision++
                                             }
                                         },
                                         label = { Text(AppStrings.tr("PIN-код для режима «Автомойка»", "Valet Guard PIN Code")) },
