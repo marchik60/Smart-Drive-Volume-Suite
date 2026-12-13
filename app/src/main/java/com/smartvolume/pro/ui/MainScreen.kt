@@ -2911,6 +2911,7 @@ private fun SettingsModalDialog(
                                             requireProOrWarn {
                                                 SettingsStore.overlaySnapAnchor = anchor
                                                 SettingsStore.save(context)
+                                                restartDriveService(context)
                                             }
                                         },
                                         colors = chipColors,
@@ -4653,6 +4654,9 @@ private fun openOverlayPermission(context: Context) {
 }
 
 private fun restartDriveService(context: Context, reloadVoice: Boolean = false) {
+    if (!reloadVoice) {
+        SmartDriveService.requestLiveOverlayUpdate()
+    }
     runCatching {
         val intent = Intent(context, SmartDriveService::class.java).apply {
             action = if (reloadVoice) {
