@@ -70,10 +70,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -167,7 +169,7 @@ fun MainScreen(
     val cardBg = if (isNight) Color(0xFF0F172A) else Color(0xFFFFFFFF)
     val cardBorder = if (isNight) Color(0xFF1E293B) else Color(0xFFE2E8F0)
     val textPrimary = if (isNight) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val textSecondary = if (isNight) Color(0xFF94A3B8) else Color(0xFF475569)
+    val textSecondary = if (isNight) Color(0xFFCBD5E1) else Color(0xFF475569)
     val accentBlue = if (isNight) Color(0xFF38BDF8) else Color(0xFF2563EB)
     val accentGreen = if (isNight) Color(0xFF34D399) else Color(0xFF059669)
     val accentAmber = if (isNight) Color(0xFFFBBF24) else Color(0xFFD97706)
@@ -444,7 +446,9 @@ fun MainScreen(
 
                             DropdownMenu(
                                 expanded = audioMenuExpanded,
-                                onDismissRequest = { audioMenuExpanded = false }
+                                onDismissRequest = { audioMenuExpanded = false },
+                                containerColor = cardBg,
+                                border = BorderStroke(1.dp, cardBorder)
                             ) {
                                 AudioControlMethod.entries.forEach { method ->
                                     val title = VolumeController.getAudioMethodFullLabel(method)
@@ -969,6 +973,7 @@ fun MainScreen(
                             ) {
                                 Text(
                                     text = AppStrings.tr("Переключить", "Toggle"),
+                                    color = accentBlue,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -1100,6 +1105,7 @@ fun MainScreen(
                 mainUiRevision++
                 showSettingsDialog = false
             },
+            isNight = isNight,
             cardBg = cardBg,
             cardBorder = cardBorder,
             textPrimary = textPrimary,
@@ -1833,6 +1839,7 @@ private fun SettingsModalDialog(
     onRequestAllPermissions: () -> Unit,
     onThemeUpdated: () -> Unit,
     onDismiss: () -> Unit,
+    isNight: Boolean,
     cardBg: Color,
     cardBorder: Color,
     textPrimary: Color,
@@ -1853,6 +1860,23 @@ private fun SettingsModalDialog(
     var valetUnlockPinInput by remember { mutableStateOf("") }
     var autoStartOnBoot by remember { mutableStateOf(SettingsStore.autoStartOnBoot) }
     var speedLimitKmh by remember { mutableIntStateOf(SettingsStore.speedLimitKmh) }
+
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = if (isNight) Color(0xFF1E293B) else Color(0xFFF1F5F9),
+        labelColor = textPrimary,
+        selectedContainerColor = accentBlue,
+        selectedLabelColor = Color.White
+    )
+
+    val textFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = textPrimary,
+        unfocusedTextColor = textPrimary,
+        focusedLabelColor = accentBlue,
+        unfocusedLabelColor = textSecondary,
+        focusedBorderColor = accentBlue,
+        unfocusedBorderColor = cardBorder,
+        cursorColor = accentBlue
+    )
 
     val importBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -1965,12 +1989,17 @@ private fun SettingsModalDialog(
                                 freeNoticeMessage = ""
                                 onSelectTab(idx)
                             },
+                            colors = chipColors,
                             label = {
                                 Text(
                                     text = title,
                                     fontSize = 12.sp,
                                     fontWeight = if (isProTab) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    color = if (isProTab && selectedTab != idx) accentAmber else Color.Unspecified
+                                    color = when {
+                                        selectedTab == idx -> Color.White
+                                        isProTab -> accentAmber
+                                        else -> textPrimary
+                                    }
                                 )
                             }
                         )
@@ -2007,7 +2036,7 @@ private fun SettingsModalDialog(
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                 ) {
-                                    Text("PRO / ID", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("PRO / ID", color = accentAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -2048,6 +2077,7 @@ private fun SettingsModalDialog(
                                             onThemeUpdated()
                                             dialogUiRevision++
                                         },
+                                        colors = chipColors,
                                         label = { Text(label, fontSize = 12.sp) }
                                     )
                                 }
@@ -2077,6 +2107,7 @@ private fun SettingsModalDialog(
                                             SettingsStore.save(context)
                                             dialogUiRevision++
                                         },
+                                        colors = chipColors,
                                         label = { Text(label) }
                                     )
                                 }
@@ -2219,6 +2250,7 @@ private fun SettingsModalDialog(
                                                 SettingsStore.save(context)
                                             }
                                         },
+                                        colors = chipColors,
                                         label = { Text(label) }
                                     )
                                 }
@@ -2261,6 +2293,7 @@ private fun SettingsModalDialog(
                                         )
                                     )
                                 },
+                                colors = textFieldColors,
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -2282,6 +2315,7 @@ private fun SettingsModalDialog(
                                             dialogUiRevision++
                                             restartDriveService(context, reloadVoice = true)
                                         },
+                                        colors = chipColors,
                                         label = { Text(label) }
                                     )
                                 }
@@ -2310,6 +2344,7 @@ private fun SettingsModalDialog(
                                     } else {
                                         AppStrings.tr("Разрешить и включить микрофон", "Grant & Enable Microphone")
                                     },
+                                    color = accentBlue,
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -2335,6 +2370,7 @@ private fun SettingsModalDialog(
                                     } else {
                                         AppStrings.tr("Разрешить управление плеерами (Яндекс Музыка)", "Grant MediaSession Access")
                                     },
+                                    color = if (hasMediaNotificationAccess) accentGreen else accentBlue,
                                     fontSize = 12.sp
                                 )
                             }
@@ -2427,6 +2463,7 @@ private fun SettingsModalDialog(
                                                         SettingsStore.save(context)
                                                         dialogUiRevision++
                                                     },
+                                                    colors = chipColors,
                                                     label = { Text(modeLabel, fontSize = 11.sp) }
                                                 )
                                             }
@@ -2483,6 +2520,7 @@ private fun SettingsModalDialog(
                                                         SettingsStore.save(context)
                                                         dialogUiRevision++
                                                     },
+                                                    colors = chipColors,
                                                     label = { Text(appLabel, fontSize = 11.sp) }
                                                 )
                                             }
@@ -2505,6 +2543,7 @@ private fun SettingsModalDialog(
                                                     "🔊 Проверить озвучку уведомления",
                                                     "🔊 Test Notification Voice"
                                                 ),
+                                                color = accentBlue,
                                                 fontSize = 12.sp
                                             )
                                         }
@@ -2557,6 +2596,7 @@ private fun SettingsModalDialog(
                                             value = newAnchorName,
                                             onValueChange = { newAnchorName = it },
                                             label = { Text(AppStrings.tr("Название (Домой, Работа...)", "Name (Home, Work...)")) },
+                                            colors = textFieldColors,
                                             singleLine = true,
                                             modifier = Modifier.weight(1f)
                                         )
@@ -2589,7 +2629,7 @@ private fun SettingsModalDialog(
                                                 }
                                             }
                                         ) {
-                                            Text(AppStrings.tr("Сохранить GPS", "Save GPS"), fontSize = 11.sp)
+                                            Text(AppStrings.tr("Сохранить GPS", "Save GPS"), color = accentBlue, fontSize = 11.sp)
                                         }
                                     }
 
@@ -2612,6 +2652,7 @@ private fun SettingsModalDialog(
                                                                 ProDriveFeaturesManager.launchNavigationToAnchor(context, anchor.name)
                                                             }
                                                         },
+                                                        colors = chipColors,
                                                         label = { Text("📍 ${anchor.name}", fontSize = 11.sp) }
                                                     )
                                                     IconButton(
@@ -2657,6 +2698,7 @@ private fun SettingsModalDialog(
                                                 "В Telegram (${SettingsStore.geoNotes.size})",
                                                 "Share (${SettingsStore.geoNotes.size})"
                                             ),
+                                            color = accentBlue,
                                             fontSize = 12.sp
                                         )
                                     }
@@ -2670,6 +2712,7 @@ private fun SettingsModalDialog(
                                     ) {
                                         Text(
                                             text = AppStrings.tr("Очистить", "Clear"),
+                                            color = accentBlue,
                                             fontSize = 12.sp
                                         )
                                     }
@@ -2712,6 +2755,7 @@ private fun SettingsModalDialog(
                                         restartDriveService(context)
                                         dialogUiRevision++
                                     },
+                                    colors = chipColors,
                                     label = { Text(AppStrings.tr("Вертикально", "Vertical")) }
                                 )
                                 FilterChip(
@@ -2722,6 +2766,7 @@ private fun SettingsModalDialog(
                                         restartDriveService(context)
                                         dialogUiRevision++
                                     },
+                                    colors = chipColors,
                                     label = { Text(AppStrings.tr("Горизонтально", "Horizontal")) }
                                 )
                             }
@@ -2869,6 +2914,7 @@ private fun SettingsModalDialog(
                                                 SettingsStore.save(context)
                                             }
                                         },
+                                        colors = chipColors,
                                         label = { Text(label) }
                                     )
                                 }
@@ -2903,6 +2949,7 @@ private fun SettingsModalDialog(
                                     dialogUiRevision++
                                 },
                                 label = { Text(AppStrings.tr("Имя Bluetooth авто (фильтр)", "Car Bluetooth Name Filter")) },
+                                colors = textFieldColors,
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -2931,6 +2978,7 @@ private fun SettingsModalDialog(
                                                 CarFinderHelper.isCarBluetoothActive(context)
                                                 dialogUiRevision++
                                             },
+                                            colors = chipColors,
                                             label = { Text(name, fontSize = 11.sp) }
                                         )
                                     }
@@ -3037,7 +3085,7 @@ private fun SettingsModalDialog(
                                             "Android Accessibility (for auto-hotspot)"
                                         )
                                     },
-                                    color = if (a11yActive) accentGreen else Color.Unspecified,
+                                    color = if (a11yActive) accentGreen else accentBlue,
                                     fontSize = 12.sp
                                 )
                             }
@@ -3056,6 +3104,7 @@ private fun SettingsModalDialog(
                             ) {
                                 Text(
                                     text = AppStrings.tr("Открыть сохранённую точку парковки на карте", "Open Parked Location on Map"),
+                                    color = accentBlue,
                                     fontSize = 12.sp
                                 )
                             }
@@ -3094,6 +3143,7 @@ private fun SettingsModalDialog(
                                                 SettingsStore.save(context)
                                                 dialogUiRevision++
                                             },
+                                            colors = chipColors,
                                             label = { Text("$lim км/ч", fontSize = 11.sp) }
                                         )
                                     }
@@ -3135,6 +3185,7 @@ private fun SettingsModalDialog(
                                         value = valetUnlockPinInput,
                                         onValueChange = { valetUnlockPinInput = it },
                                         label = { Text(AppStrings.tr("Введите PIN для отключения Valet Guard", "Enter PIN to unlock Valet Guard")) },
+                                        colors = textFieldColors,
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -3149,6 +3200,7 @@ private fun SettingsModalDialog(
                                             }
                                         },
                                         label = { Text(AppStrings.tr("PIN-код для режима «Автомойка»", "Valet Guard PIN Code")) },
+                                        colors = textFieldColors,
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -3182,6 +3234,7 @@ private fun SettingsModalDialog(
                                 ) {
                                     Text(
                                         text = AppStrings.tr("Выгрузить трек Чёрного ящика сейчас", "Export Black Box Track Now"),
+                                        color = accentBlue,
                                         fontSize = 12.sp
                                     )
                                 }
@@ -3237,6 +3290,7 @@ private fun SettingsModalDialog(
                                             } else {
                                                 AppStrings.tr("⏺ Начать запись", "⏺ Start Recording")
                                             },
+                                            color = if (isRecNow) accentAmber else accentBlue,
                                             fontSize = 12.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -3252,11 +3306,13 @@ private fun SettingsModalDialog(
                                         Icon(
                                             imageVector = Icons.Default.FolderOpen,
                                             contentDescription = "Records Folder",
+                                            tint = accentBlue,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(Modifier.width(5.dp))
                                         Text(
                                             text = AppStrings.tr("Папка", "Folder"),
+                                            color = accentBlue,
                                             fontSize = 12.sp
                                         )
                                     }
@@ -3454,6 +3510,7 @@ private fun SettingsModalDialog(
                                             onThemeUpdated()
                                             dialogUiRevision++
                                         },
+                                        colors = chipColors,
                                         label = { Text(label) }
                                     )
                                 }
@@ -3494,6 +3551,7 @@ private fun SettingsModalDialog(
                                             SettingsStore.save(context)
                                             dialogUiRevision++
                                         },
+                                        colors = chipColors,
                                         label = { Text(label) }
                                     )
                                 }
@@ -3544,6 +3602,7 @@ private fun SettingsModalDialog(
                                 ) {
                                     Text(
                                         text = AppStrings.tr("Экспорт в Telegram", "Export to Telegram"),
+                                        color = accentBlue,
                                         fontSize = 12.sp
                                     )
                                 }
@@ -3555,6 +3614,7 @@ private fun SettingsModalDialog(
                                 ) {
                                     Text(
                                         text = AppStrings.tr("Импорт из файла", "Import File"),
+                                        color = accentBlue,
                                         fontSize = 12.sp
                                     )
                                 }
@@ -3568,6 +3628,7 @@ private fun SettingsModalDialog(
                             ) {
                                 Text(
                                     text = AppStrings.tr("Запросить разрешения (GPS, микрофон, BT)", "Request Permissions"),
+                                    color = accentBlue,
                                     fontSize = 12.sp
                                 )
                             }
@@ -3589,6 +3650,7 @@ private fun SettingsModalDialog(
                                 ) {
                                     Text(
                                         text = AppStrings.tr("Разрешить изменение системных настроек", "Allow Modify System Settings"),
+                                        color = accentBlue,
                                         fontSize = 12.sp
                                     )
                                 }
@@ -3633,6 +3695,7 @@ private fun SettingsModalDialog(
                                                 onThemeUpdated()
                                                 dialogUiRevision++
                                             },
+                                            colors = chipColors,
                                             label = {
                                                 Text(
                                                     text = AppStrings.tr("FREE версия", "FREE Version"),
@@ -3652,6 +3715,7 @@ private fun SettingsModalDialog(
                                                 onThemeUpdated()
                                                 dialogUiRevision++
                                             },
+                                            colors = chipColors,
                                             label = {
                                                 Text(
                                                     text = AppStrings.tr("PRO версия", "PRO Version"),
@@ -3697,7 +3761,7 @@ private fun SettingsModalDialog(
                                             licenseFeedback = AppStrings.tr("ID устройства скопирован!", "Device ID copied!")
                                         }
                                     ) {
-                                        Text(AppStrings.tr("Копировать ID", "Copy ID"), fontSize = 12.sp)
+                                        Text(AppStrings.tr("Копировать ID", "Copy ID"), color = accentBlue, fontSize = 12.sp)
                                     }
                                 }
                             }
@@ -3752,6 +3816,7 @@ private fun SettingsModalDialog(
                                 value = licenseInput,
                                 onValueChange = { licenseInput = it },
                                 label = { Text(AppStrings.tr("Ключ активации PRO (SDS1-... или SDS2-...)", "PRO Activation Key")) },
+                                colors = textFieldColors,
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -3814,6 +3879,7 @@ private fun SettingsModalDialog(
                                             "Копировать (${logItems.size})",
                                             "Copy (${logItems.size})"
                                         ),
+                                        color = accentBlue,
                                         fontSize = 12.sp
                                     )
                                 }
@@ -3826,6 +3892,7 @@ private fun SettingsModalDialog(
                                 ) {
                                     Text(
                                         text = AppStrings.tr("Очистить", "Clear"),
+                                        color = accentBlue,
                                         fontSize = 12.sp
                                     )
                                 }
