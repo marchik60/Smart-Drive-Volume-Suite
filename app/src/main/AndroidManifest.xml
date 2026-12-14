@@ -39,6 +39,8 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+    <uses-feature android:name="android.hardware.usb.accessory" android:required="false" />
 
     <queries>
         <intent>
@@ -55,6 +57,19 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="yandexnavi" />
         </intent>
+        <package android:name="com.zjinnova.zlink" />
+        <package android:name="com.zjinnova.zlink5" />
+        <package android:name="com.syu.carlink" />
+        <package android:name="com.carlink.app" />
+        <package android:name="com.ts.carplay" />
+        <package android:name="com.autokit.app" />
+        <package android:name="cn.manstep.phonemirrorBox" />
+        <package android:name="com.suding.speedplay" />
+        <package android:name="com.carletter.car" />
+        <package android:name="net.easyconn" />
+        <package android:name="com.bitspice.headunit" />
+        <package android:name="gb.xxy.hr" />
+        <package android:name="com.google.android.projection.gearhead" />
     </queries>
 
     <application
@@ -73,6 +88,19 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".projection.AndroidAutoFallbackActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED"
+                android:resource="@xml/usb_accessory_filter" />
         </activity>
 
         <service
