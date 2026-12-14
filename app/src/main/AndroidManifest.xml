@@ -58,6 +58,7 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="yandexnavi" />
         </intent>
+        <!-- CarPlay / Android Auto Bridges -->
         <package android:name="com.zjinnova.zlink" />
         <package android:name="com.zjinnova.zlink5" />
         <package android:name="com.syu.carlink" />
@@ -71,6 +72,14 @@
         <package android:name="com.bitspice.headunit" />
         <package android:name="gb.xxy.hr" />
         <package android:name="com.google.android.projection.gearhead" />
+        <!-- AirPlay / iPhone Screen Mirroring Receivers -->
+        <package android:name="com.ionitech.airscreen" />
+        <package android:name="com.waxrain.airplaydmr" />
+        <package android:name="com.waxrain.airplaydmr2" />
+        <package android:name="com.waxrain.airplaydmr3" />
+        <package android:name="com.apowersoft.letsview" />
+        <package android:name="com.apowersoft.mirror" />
+        <package android:name="com.screenmirroring.airplay" />
     </queries>
 
     <application
@@ -103,6 +112,12 @@
                 android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED"
                 android:resource="@xml/usb_accessory_filter" />
         </activity>
+
+        <activity
+            android:name=".projection.IphoneMirrorFallbackActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="true"
+            android:launchMode="singleTask" />
 
         <service
             android:name=".service.SmartDriveService"
