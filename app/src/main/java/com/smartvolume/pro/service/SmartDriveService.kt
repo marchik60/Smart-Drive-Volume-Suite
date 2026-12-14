@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -22,11 +23,14 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.usb.UsbAccessory
+import android.hardware.usb.UsbManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.media.AudioManager
 import android.media.MediaRecorder
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -57,6 +61,8 @@ import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
+import com.smartvolume.pro.projection.AndroidAutoFallbackActivity
+import com.smartvolume.pro.projection.CarProjectionManager
 import com.smartvolume.pro.ui.OverlayLifecycleGuard
 import com.smartvolume.pro.voice.OfflineVoiceEngine
 import com.smartvolume.pro.voice.VoiceSessionBridge
@@ -80,6 +86,8 @@ class SmartDriveService : Service() {
         const val ACTION_TOGGLE_MUTE = "com.smartvolume.pro.ACTION_TOGGLE_MUTE"
         const val ACTION_START_INSPECTOR_RECORD = "com.smartvolume.pro.ACTION_START_INSPECTOR_RECORD"
         const val ACTION_STOP_INSPECTOR_RECORD = "com.smartvolume.pro.ACTION_STOP_INSPECTOR_RECORD"
+        const val ACTION_CONNECT_ANDROID_AUTO = "com.smartvolume.pro.ACTION_CONNECT_ANDROID_AUTO"
+        const val ACTION_CONNECT_CARPLAY = "com.smartvolume.pro.ACTION_CONNECT_CARPLAY"
 
         @Volatile
         private var activeInstance: SmartDriveService? = null
@@ -151,6 +159,40 @@ class SmartDriveService : Service() {
                     VolumeController.applySafeStartImmediate(this@SmartDriveService)
                     updateOverlayVolumeText()
                 }
+                CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
+                CarProjectionManager.evaluateAutoConnect(this@SmartDriveService, triggerSource = "SCREEN_ON")
+            }
+        }
+    }
+
+    private val projectionHardwareReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            when (action) {
+                UsbManager.ACTION_USB_DEVICE_ATTACHED,
+                UsbManager.ACTION_USB_ACCESSORY_ATTACHED,
+                BluetoothDevice.ACTION_ACL_CONNECTED,
+                WifiManager.WIFI_STATE_CHANGED_ACTION,
+                "android.net.wifi.WIFI_AP_STATE_CHANGED" -> {
+                    CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
+                    CarProjectionManager.evaluateAutoConnect(this@SmartDriveService, triggerSource = action)
+                }
+                CarProjectionManager.ACTION_USB_PERMISSION -> {
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    val accessory: UsbAccessory? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY)
+                    }
+                    if (granted && accessory != null) {
+                        val openIntent = Intent(this@SmartDriveService, AndroidAutoFallbackActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            putExtra(UsbManager.EXTRA_ACCESSORY, accessory)
+                        }
+                        runCatching { startActivity(openIntent) }
+                    }
+                }
             }
         }
     }
@@ -192,6 +234,8 @@ class SmartDriveService : Service() {
             syncOverlayState(forceStyleUpdate = false)
             updateOverlayVolumeText()
             syncVoiceAssistantState()
+            CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
+            CarProjectionManager.evaluateAutoConnect(this@SmartDriveService, triggerSource = "SERVICE_TICK")
             updateNotification()
             mainHandler.postDelayed(this, 1000L)
         }
@@ -213,6 +257,11 @@ class SmartDriveService : Service() {
 
         ProDriveFeaturesManager.initTts(this)
         syncVoiceAssistantState()
+
+        CarProjectionManager.refreshStatusSummary(this)
+        mainHandler.postDelayed({
+            CarProjectionManager.evaluateAutoConnect(this, triggerSource = "SERVICE_INIT")
+        }, 1200L)
 
         mainHandler.post(uiRefreshRunnable)
         AppLog.i("SERVICE", "SmartDriveService запущен")
@@ -236,6 +285,8 @@ class SmartDriveService : Service() {
                 syncOverlayState(forceStyleUpdate = true)
                 updateOverlayVolumeText()
                 syncVoiceAssistantState()
+                CarProjectionManager.refreshStatusSummary(this)
+                CarProjectionManager.evaluateAutoConnect(this, triggerSource = "ACTION_REFRESH_UI")
             }
             ACTION_RELOAD_VOICE -> {
                 stopVoiceEngineInternal()
@@ -247,6 +298,12 @@ class SmartDriveService : Service() {
             }
             ACTION_STOP_INSPECTOR_RECORD -> {
                 stopInspectorVideoRecording()
+            }
+            ACTION_CONNECT_ANDROID_AUTO -> {
+                CarProjectionManager.connectAndroidAuto(this, isAuto = false)
+            }
+            ACTION_CONNECT_CARPLAY -> {
+                CarProjectionManager.connectCarPlay(this, isAuto = false)
             }
         }
         return START_STICKY
@@ -269,6 +326,7 @@ class SmartDriveService : Service() {
         runCatching { locationManager?.removeUpdates(gpsListener) }
         runCatching { unregisterReceiver(systemVolumeReceiver) }
         runCatching { unregisterReceiver(screenUnlockReceiver) }
+        runCatching { unregisterReceiver(projectionHardwareReceiver) }
         volumeObserver?.let { runCatching { contentResolver.unregisterContentObserver(it) } }
         AppLog.i("SERVICE", "SmartDriveService остановлен")
     }
@@ -365,6 +423,20 @@ class SmartDriveService : Service() {
             registerReceiver(screenUnlockReceiver, screenFilter, Context.RECEIVER_EXPORTED)
         } else {
             registerReceiver(screenUnlockReceiver, screenFilter)
+        }
+
+        val projectionFilter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_ACCESSORY_ATTACHED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction("android.net.wifi.WIFI_AP_STATE_CHANGED")
+            addAction(CarProjectionManager.ACTION_USB_PERMISSION)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(projectionHardwareReceiver, projectionFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(projectionHardwareReceiver, projectionFilter)
         }
 
         volumeObserver = object : ContentObserver(mainHandler) {
@@ -961,7 +1033,7 @@ class SmartDriveService : Service() {
 
         val btnSize = dp(SettingsStore.overlayIconSizeDp * scale)
 
-        // Ручка перетаскивания (многоточие сверху в вертикальном режиме и слева в горизонтальном)
+        // Ручка перетаскивания
         val dragHandleView = TextView(this).apply {
             text = if (isHoriz) "⋮⋮" else "•••"
             setTextColor(if (SettingsStore.overlayLocked) Color.parseColor("#D97706") else fgMuted)
@@ -979,7 +1051,7 @@ class SmartDriveService : Service() {
         }
         dragHandleTextView = dragHandleView
 
-        // Параметры (первая в overlayIconButtons -> подсвечивается accentColor)
+        // Параметры
         val settingsBtn = createOverlayIconButton(R.drawable.ic_ov_settings, btnSize, accentColor, isNight) {
             openAppSettings()
         }
@@ -1091,7 +1163,6 @@ class SmartDriveService : Service() {
         overlayIconButtons.add(lockBtn)
 
         if (isHoriz) {
-            // Горизонтальный порядок: ручка, параметры, назад, мут, минус, цифра, плюс, вперёд, стоп, закреп
             addControlWithSpacing(controlsRow, dragHandleView, true, spacing)
             addControlWithSpacing(controlsRow, settingsBtn, true, spacing)
             prevTrackBtn?.let { addControlWithSpacing(controlsRow, it, true, spacing) }
@@ -1103,8 +1174,6 @@ class SmartDriveService : Service() {
             stopTextBtn?.let { controlsRow.addView(it) }
             controlsRow.addView(lockBtn)
         } else {
-            // Вертикальный порядок сверху вниз:
-            // многоточие, параметры, вперед, стоп, плюс, цифра громкости, минус, мут, назад, закреп
             addControlWithSpacing(controlsRow, dragHandleView, false, spacing)
             addControlWithSpacing(controlsRow, settingsBtn, false, spacing)
             nextTrackBtn?.let { addControlWithSpacing(controlsRow, it, false, spacing) }
@@ -1119,7 +1188,6 @@ class SmartDriveService : Service() {
 
         rootContainer.addView(controlsRow)
 
-        // Бегущая строка текущего трека — ТОЛЬКО в горизонтальной ориентации с фиксированной шириной
         if (isHoriz && SettingsStore.showTrackTicker && isPlaying && SettingsStore.currentTrackTitle.isNotBlank()) {
             val tickerW = computeHorizontalTickerWidthPx(scale)
             val initialTitle = SettingsStore.currentTrackTitle.trim()
