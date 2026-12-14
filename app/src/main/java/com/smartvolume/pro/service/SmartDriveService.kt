@@ -1558,4 +1558,3 @@ class SmartDriveService : Service() {
 
     private fun dp(value: Int): Int = dp(value.toFloat())
 }
-```[cite: 24]
