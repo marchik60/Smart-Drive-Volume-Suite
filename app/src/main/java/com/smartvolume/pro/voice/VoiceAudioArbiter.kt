@@ -15,6 +15,7 @@ import com.smartvolume.pro.data.CarFinderHelper
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.network.HotspotController
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
+import com.smartvolume.pro.projection.CarProjectionManager
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
@@ -502,6 +503,41 @@ class VoiceAudioArbiter(
                 AppLog.i("VOICE", "Выполнено: Точка доступа Wi-Fi")
                 return CommandExecResult(handled = true, shouldRestoreVolume = false)
             }
+
+            containsAny(
+                cmd,
+                "зеркало айфона", "экран айфона", "включи зеркало", "запусти зеркало",
+                "зеркало экрана", "трансляция айфона", "повтор экрана",
+                "airplay", "эйрплей", "аирплей", "айрплей",
+                "iphone mirror", "screen mirror", "mirroring"
+            ) -> {
+                releaseVoiceDucking(restoreVolume = true)
+                CarProjectionManager.connectIphoneMirror(appCtx, isAuto = false)
+                AppLog.i("VOICE", "Выполнено: Зеркало экрана iPhone (AirPlay)")
+                return CommandExecResult(handled = true, shouldRestoreVolume = false)
+            }
+
+            containsAny(
+                cmd,
+                "андроид авто", "включи андроид авто", "запусти андроид авто",
+                "android auto"
+            ) -> {
+                releaseVoiceDucking(restoreVolume = true)
+                CarProjectionManager.connectAndroidAuto(appCtx, isAuto = false)
+                AppLog.i("VOICE", "Выполнено: Android Auto")
+                return CommandExecResult(handled = true, shouldRestoreVolume = false)
+            }
+
+            containsAny(
+                cmd,
+                "карплей", "кар плей", "включи карплей", "запусти карплей",
+                "carplay", "car play"
+            ) -> {
+                releaseVoiceDucking(restoreVolume = true)
+                CarProjectionManager.connectCarPlay(appCtx, isAuto = false)
+                AppLog.i("VOICE", "Выполнено: Apple CarPlay")
+                return CommandExecResult(handled = true, shouldRestoreVolume = false)
+            }
         }
 
         // --- PRO-команды ---
@@ -716,9 +752,10 @@ class VoiceAudioArbiter(
             cmd,
             "музык", "игра", "пауз", "стоп", "останов", "следующ", "предыдущ",
             "громч", "тиш", "звук", "автомобил", "машин", "точк", "интернет",
+            "зеркал", "айфон", "airplay", "эйрплей", "аирплей", "карплей", "carplay", "андроид авто", "android auto",
             "лимит", "трасс", "поехал", "заправк", "заметк", "радио", "запис", "инцидент",
             "погод", "курс", "сколько", "какой", "какая", "где", "что", "кто",
-            "play", "pause", "stop", "next", "previous", "volume", "mute", "hotspot"
+            "play", "pause", "stop", "next", "previous", "volume", "mute", "hotspot", "mirror"
         ) || cmd == "сто" || cmd == "стол" || cmd == "стас"
     }
 
