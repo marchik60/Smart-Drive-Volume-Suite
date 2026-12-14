@@ -50,14 +50,32 @@ data class ProjectionEnvironmentStatus(
 object CarProjectionManager {
 
     const val ACTION_USB_PERMISSION = "com.smartvolume.pro.ACTION_USB_PROJECTION_PERMISSION"
+    private const val PREFS_NAME = "car_projection_prefs"
+    private const val KEY_AUTO_CONNECT = "auto_connect_car_projection"
+    private const val KEY_PREFERRED_MODE = "preferred_projection_mode"
+
+    @Volatile
+    var isCarProjectionConnected: Boolean = false
+
+    @Volatile
+    var carProjectionStatusText: String = ""
+
+    @Volatile
+    var autoConnectCarProjection: Boolean = false
+        private set
+
+    @Volatile
+    var preferredProjectionMode: CarProjectionMode = CarProjectionMode.AUTO
+        private set
+
+    @Volatile
+    private var prefsLoaded: Boolean = false
 
     private data class KnownBridgeApp(
         val packageName: String,
         val displayName: String,
         val supportsCarPlay: Boolean,
-        val supportsAndroidAuto: Boolean,
-        val carPlayActionOrExtra: String? = null,
-        val androidAutoActionOrExtra: String? = null
+        val supportsAndroidAuto: Boolean
     )
 
     // Известные системные и пользовательские сервисы CarPlay / Android Auto на магнитолах Teyes, FYT, Topway, Allwinner, MTK
@@ -83,7 +101,40 @@ object CarProjectionManager {
     @Volatile
     private var lastAutoConnectedKey: String = ""
 
+    fun ensurePrefsLoaded(context: Context) {
+        if (prefsLoaded) return
+        synchronized(this) {
+            if (prefsLoaded) return
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            autoConnectCarProjection = prefs.getBoolean(KEY_AUTO_CONNECT, false)
+            val modeName = prefs.getString(KEY_PREFERRED_MODE, CarProjectionMode.AUTO.name)
+            preferredProjectionMode = runCatching {
+                CarProjectionMode.valueOf(modeName ?: CarProjectionMode.AUTO.name)
+            }.getOrDefault(CarProjectionMode.AUTO)
+            prefsLoaded = true
+        }
+    }
+
+    fun setAutoConnect(context: Context, enabled: Boolean) {
+        ensurePrefsLoaded(context)
+        autoConnectCarProjection = enabled
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_AUTO_CONNECT, enabled)
+            .apply()
+    }
+
+    fun setPreferredMode(context: Context, mode: CarProjectionMode) {
+        ensurePrefsLoaded(context)
+        preferredProjectionMode = mode
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PREFERRED_MODE, mode.name)
+            .apply()
+    }
+
     fun inspectEnvironment(context: Context): ProjectionEnvironmentStatus {
+        ensurePrefsLoaded(context)
         val pm = context.packageManager
 
         var foundBridge: KnownBridgeApp? = null
@@ -100,7 +151,6 @@ object CarProjectionManager {
             }
         }
 
-        // Дополнительный эвристический поиск по имени пакета на нестандартных прошивках ГУ
         if (foundBridge == null) {
             val dynamicPkg = runCatching {
                 @Suppress("DEPRECATION")
@@ -122,7 +172,7 @@ object CarProjectionManager {
         val activeAccessory = accessories?.firstOrNull()
 
         val devices = runCatching { usbManager?.deviceList?.values?.toList() }.getOrNull().orEmpty()
-        // Исключаем внутренние USB-хабы магнитолы (class 9), оставляем подключённые телефоны / донглы
+        // Исключаем внутренние USB-хабы магнитолы (class 9) и Linux root hubs (0x1d6b)
         val externalUsbDevice = devices.firstOrNull { dev ->
             dev.deviceClass != 9 && dev.vendorId != 0x1d6b
         }
@@ -133,7 +183,6 @@ object CarProjectionManager {
         val wifiReady = isWifiOrHotspotReady(context)
 
         val supportsCarPlay = foundBridge?.supportsCarPlay == true
-        // Android Auto поддерживается всегда: либо через штатный мост ГУ, либо через встроенный программный AOA/Wireless ресивер
         val supportsAndroidAuto = true
 
         return ProjectionEnvironmentStatus(
@@ -190,17 +239,16 @@ object CarProjectionManager {
             }
         }
 
-        SettingsStore.carProjectionStatusText = status
-        SettingsStore.isCarProjectionConnected = transport != ProjectionTransport.NONE
+        carProjectionStatusText = status
+        if (transport == ProjectionTransport.NONE) {
+            isCarProjectionConnected = false
+        }
         return env
     }
 
-    /**
-     * Вызывается при старте службы/приложения и при изменении состояния USB/Bluetooth.
-     * Если включена галочка autoConnectCarProjection и выполнены условия — автоматически запускает проекцию.
-     */
     fun evaluateAutoConnect(context: Context, triggerSource: String = "AUTO") {
-        if (!SettingsStore.autoConnectCarProjection) return
+        ensurePrefsLoaded(context)
+        if (!autoConnectCarProjection) return
 
         val now = System.currentTimeMillis()
         if (now - lastAutoConnectAttemptMs < 8_000L) return
@@ -212,16 +260,14 @@ object CarProjectionManager {
             return
         }
 
-        // Для беспроводного автоподключения требуем активный BT-телефон и готовый Wi-Fi/Hotspot
         if (transport == ProjectionTransport.WIRELESS_BT_WIFI && !env.isWifiOrHotspotReady) {
             return
         }
 
-        val targetMode = when (SettingsStore.preferredProjectionMode) {
+        val targetMode = when (preferredProjectionMode) {
             CarProjectionMode.CARPLAY -> CarProjectionMode.CARPLAY
             CarProjectionMode.ANDROID_AUTO -> CarProjectionMode.ANDROID_AUTO
             CarProjectionMode.AUTO -> {
-                // Если подключён iPhone по BT или на ГУ активен CarPlay-мост — пробуем автоопределение по имени устройства
                 val lowerBt = env.connectedBtName.lowercase()
                 val looksLikeIphone = lowerBt.contains("iphone") || lowerBt.contains("apple") || lowerBt.contains("ios")
                 if (looksLikeIphone && env.supportsCarPlay) {
@@ -232,9 +278,8 @@ object CarProjectionManager {
             }
         }
 
-        // Если выбран CarPlay, а магнитола аппаратно/системно его не поддерживает — не спамим ошибкой в фоне
         if (targetMode == CarProjectionMode.CARPLAY && !env.supportsCarPlay) {
-            SettingsStore.carProjectionStatusText = AppStrings.tr(
+            carProjectionStatusText = AppStrings.tr(
                 "Автоподключение CarPlay пропущено: магнитола не имеет штатного CarPlay-модуля",
                 "CarPlay auto-connect skipped: head unit has no native CarPlay module"
             )
@@ -259,19 +304,17 @@ object CarProjectionManager {
         val env = inspectEnvironment(context)
         ensureWirelessTransportReady(context, env)
 
-        // 1. Если подключён USB-аксессуар Android Open Accessory — передаём управление напрямую
         if (env.usbAccessory != null) {
             requestUsbAccessoryPermissionIfNeeded(context, env.usbAccessory)
         }
 
-        // 2. Пробуем штатный сервис магнитолы (ZLink / TLink / CarLink / HeadUnit Reloaded)
         val bridgePkg = env.nativeBridgePackage
         if (bridgePkg != null) {
             val launched = launchBridgePackage(context, bridgePkg, preferCarPlay = false)
             if (launched) {
                 val via = if (env.usbPhoneConnected) "USB" else "Wireless"
-                SettingsStore.isCarProjectionConnected = true
-                SettingsStore.carProjectionStatusText = AppStrings.tr(
+                isCarProjectionConnected = true
+                carProjectionStatusText = AppStrings.tr(
                     "Android Auto запущен ($via • ${env.nativeBridgeLabel})",
                     "Android Auto started ($via • ${env.nativeBridgeLabel})"
                 )
@@ -280,7 +323,6 @@ object CarProjectionManager {
             }
         }
 
-        // 3. Fallback: собственный встроенный программный ресивер Android Auto (USB AOA + Wireless TCP)
         return launchBuiltInAndroidAutoReceiver(context, env, isAuto)
     }
 
@@ -288,14 +330,13 @@ object CarProjectionManager {
         val env = inspectEnvironment(context)
         ensureWirelessTransportReady(context, env)
 
-        // 1. Штатный сервис магнитолы (ZLink / TLink / CarLink / AutoKit / SpeedPlay)
         val bridgePkg = env.nativeBridgePackage
         if (bridgePkg != null && env.supportsCarPlay) {
             val launched = launchBridgePackage(context, bridgePkg, preferCarPlay = true)
             if (launched) {
                 val via = if (env.usbPhoneConnected) "USB" else "Wireless"
-                SettingsStore.isCarProjectionConnected = true
-                SettingsStore.carProjectionStatusText = AppStrings.tr(
+                isCarProjectionConnected = true
+                carProjectionStatusText = AppStrings.tr(
                     "Apple CarPlay запущен ($via • ${env.nativeBridgeLabel})",
                     "Apple CarPlay started ($via • ${env.nativeBridgeLabel})"
                 )
@@ -304,15 +345,32 @@ object CarProjectionManager {
             }
         }
 
-        // 2. Если магнитола изначально не поддерживает CarPlay (нет системного ZLink/TLink/CarLink и MFi-сопроцессора)
-        SettingsStore.isCarProjectionConnected = false
-        SettingsStore.carProjectionStatusText = AppStrings.tr(
+        isCarProjectionConnected = false
+        carProjectionStatusText = AppStrings.tr(
             "Магнитола не поддерживает штатный CarPlay (нет модуля ZLink/TLink/CarLink). Подключите USB-адаптер Carlinkit (AutoKit) — он подхватится автоматически.",
             "Head unit lacks native CarPlay module (ZLink/TLink/CarLink). Connect a Carlinkit USB dongle to enable CarPlay automatically."
         )
         if (!isAuto) {
             AppLog.w("PROJECTION", "Запрос CarPlay: на ГУ не найден штатный сервис CarPlay")
         }
+        return false
+    }
+
+    fun requestUsbAccessoryPermissionIfNeeded(context: Context, accessory: UsbAccessory): Boolean {
+        val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return false
+        if (usbManager.hasPermission(accessory)) return true
+
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        // На Android 14+ (API 34) PendingIntent с FLAG_MUTABLE обязан иметь явный package
+        val permIntent = Intent(ACTION_USB_PERMISSION).apply {
+            setPackage(context.packageName)
+        }
+        val pi = PendingIntent.getBroadcast(context, 4021, permIntent, flags)
+        runCatching { usbManager.requestPermission(accessory, pi) }
         return false
     }
 
@@ -332,7 +390,7 @@ object CarProjectionManager {
                 env.usbAccessory?.let { putExtra(UsbManager.EXTRA_ACCESSORY, it) }
             }
             context.startActivity(intent)
-            SettingsStore.carProjectionStatusText = AppStrings.tr(
+            carProjectionStatusText = AppStrings.tr(
                 "Запущен программный режим Android Auto (USB / Wi-Fi Direct)",
                 "Built-in Android Auto receiver launched (USB / Wi-Fi Direct)"
             )
@@ -351,7 +409,6 @@ object CarProjectionManager {
     ): Boolean {
         val pm = context.packageManager
 
-        // На FYT / Teyes / ZLink передаём подсказки режима через стандартные системные extras
         val launchIntent = pm.getLaunchIntentForPackage(packageName)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             putExtra("mode", if (preferCarPlay) "carplay" else "android_auto")
@@ -367,7 +424,6 @@ object CarProjectionManager {
             if (ok) return true
         }
 
-        // Резервный явный вызов для FYT CarLink / ZLink
         val explicitCandidates = listOf(
             ComponentName(packageName, "$packageName.MainActivity"),
             ComponentName(packageName, "$packageName.ui.MainActivity"),
@@ -393,7 +449,6 @@ object CarProjectionManager {
 
     private fun ensureWirelessTransportReady(context: Context, env: ProjectionEnvironmentStatus) {
         if (env.usbPhoneConnected) return
-        // Для беспроводного CarPlay / Android Auto требуется включённый Wi-Fi или точка доступа
         runCatching {
             val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             if (wm != null && !wm.isWifiEnabled && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -404,19 +459,6 @@ object CarProjectionManager {
         if (!env.isWifiOrHotspotReady && SettingsStore.autoHotspotOnBt && env.btPhoneConnected) {
             HotspotController.triggerHotspotToggle(context)
         }
-    }
-
-    private fun requestUsbAccessoryPermissionIfNeeded(context: Context, accessory: UsbAccessory) {
-        val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return
-        if (usbManager.hasPermission(accessory)) return
-
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }
-        val pi = PendingIntent.getBroadcast(context, 4021, Intent(ACTION_USB_PERMISSION), flags)
-        runCatching { usbManager.requestPermission(accessory, pi) }
     }
 
     private fun detectActiveTransport(env: ProjectionEnvironmentStatus): ProjectionTransport {
@@ -451,7 +493,6 @@ object CarProjectionManager {
         val adapter: BluetoothAdapter = btManager?.adapter ?: return false to ""
         if (!adapter.isEnabled) return false to ""
 
-        // Проверяем профили HEADSET (HFP) и A2DP
         val profiles = listOf(BluetoothProfile.HEADSET, BluetoothProfile.A2DP)
         for (profile in profiles) {
             val state = runCatching { adapter.getProfileConnectionState(profile) }.getOrDefault(BluetoothProfile.STATE_DISCONNECTED)
@@ -474,7 +515,6 @@ object CarProjectionManager {
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return false
         if (wm.isWifiEnabled) return true
 
-        // Проверка включённой точки доступа через reflection getWifiApState()
         val apEnabled = runCatching {
             val method = wm.javaClass.getDeclaredMethod("getWifiApState")
             method.isAccessible = true
