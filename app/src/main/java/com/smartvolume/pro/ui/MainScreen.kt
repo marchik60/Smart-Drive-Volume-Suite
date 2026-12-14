@@ -53,10 +53,12 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PhoneIphone
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -139,6 +141,8 @@ import com.smartvolume.pro.data.ThemeScheduleMode
 import com.smartvolume.pro.data.VoiceLanguage
 import com.smartvolume.pro.network.HotspotController
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
+import com.smartvolume.pro.projection.CarProjectionManager
+import com.smartvolume.pro.projection.CarProjectionMode
 import com.smartvolume.pro.service.HotspotAccessibilityService
 import com.smartvolume.pro.service.MediaNotificationListener
 import com.smartvolume.pro.service.SmartDriveService
@@ -205,6 +209,7 @@ fun MainScreen(
     LaunchedEffect(Unit) {
         SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(context)
         VolumeController.getDisplayVolume(context)
+        CarProjectionManager.refreshStatusSummary(context)
         mainUiRevision++
         if (showSplash) {
             delay(2350L)
@@ -235,6 +240,7 @@ fun MainScreen(
                 if (!HardwareInfo.isHeadUnit()) {
                     runCatching { CarFinderHelper.isCarBluetoothActive(context) }
                 }
+                CarProjectionManager.refreshStatusSummary(context)
                 SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(context)
                 VolumeController.getDisplayVolume(context)
                 mainUiRevision++
@@ -254,6 +260,7 @@ fun MainScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         hasMicPermission = micGranted
         restartDriveService(context, reloadVoice = micGranted && SettingsStore.voiceAssistantEnabled)
+        CarProjectionManager.refreshStatusSummary(context)
         mainUiRevision++
     }
 
@@ -368,6 +375,7 @@ fun MainScreen(
                                 modifier = Modifier.clickable {
                                     SettingsStore.appLanguage = if (SettingsStore.appLanguage == "ru") "en" else "ru"
                                     SettingsStore.save(context)
+                                    CarProjectionManager.refreshStatusSummary(context)
                                     mainUiRevision++
                                 }
                             ) {
@@ -726,6 +734,144 @@ fun MainScreen(
                             }
                         }
                     }
+                }
+
+                // =========================================================
+                // КАРТОЧКА ANDROID AUTO & APPLE CARPLAY (ПРОВОДНОЙ И WIRELESS)
+                // =========================================================
+                DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
+                    val env = remember(revisionTick) {
+                        CarProjectionManager.inspectEnvironment(context)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DirectionsCar,
+                                contentDescription = "Car Projection",
+                                tint = accentBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Android Auto & CarPlay",
+                                color = textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        val projBadgeText = when {
+                            SettingsStore.isCarProjectionConnected -> AppStrings.tr("Активно", "Active")
+                            env.usbPhoneConnected -> "USB"
+                            env.btPhoneConnected -> "BT / Wi-Fi"
+                            SettingsStore.autoConnectCarProjection -> AppStrings.tr("Авто-режим", "Auto On")
+                            else -> AppStrings.tr("Ручной", "Manual")
+                        }
+                        val projBadgeColor = when {
+                            SettingsStore.isCarProjectionConnected || env.usbPhoneConnected -> accentGreen
+                            env.btPhoneConnected || SettingsStore.autoConnectCarProjection -> accentBlue
+                            else -> textSecondary
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = projBadgeColor.copy(alpha = 0.15f),
+                            modifier = Modifier.clickable {
+                                selectedTab = 3
+                                showSettingsDialog = true
+                            }
+                        ) {
+                            Text(
+                                text = projBadgeText,
+                                color = projBadgeColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                CarProjectionManager.connectAndroidAuto(context, isAuto = false)
+                                mainUiRevision++
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = accentGreen)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DirectionsCar,
+                                contentDescription = "Android Auto",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Android Auto",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                CarProjectionManager.connectCarPlay(context, isAuto = false)
+                                mainUiRevision++
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (env.supportsCarPlay) accentBlue else cardBorder
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhoneIphone,
+                                contentDescription = "CarPlay",
+                                tint = if (env.supportsCarPlay) Color.White else textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "CarPlay",
+                                color = if (env.supportsCarPlay) Color.White else textSecondary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    val statusText = SettingsStore.carProjectionStatusText.ifBlank {
+                        AppStrings.tr(
+                            "Подключение по USB кабелю или беспроводному Bluetooth + Wi-Fi",
+                            "Connect via USB cable or wireless Bluetooth + Wi-Fi"
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = statusText,
+                        color = if (!env.supportsCarPlay && statusText.contains("CarPlay")) accentAmber else textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
                 }
 
                 DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
@@ -2364,7 +2510,7 @@ private fun SettingsModalDialog(
                                         }
                                     }
 
-                                                                        Row(
+                                    Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
@@ -2389,8 +2535,6 @@ private fun SettingsModalDialog(
                                         )
                                     }
 
-
-                                    // Живой индикатор уровня голоса с микрофона
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -3053,9 +3197,79 @@ private fun SettingsModalDialog(
                         }
 
                         // ==========================================
-                        // 3. АВТО И WI-FI
+                        // 3. АВТО И WI-FI (+ ANDROID AUTO / CARPLAY)
                         // ==========================================
                         3 -> {
+                            // Настройка автоподключения Android Auto и CarPlay
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = accentBlue.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SettingSwitchRow(
+                                        title = AppStrings.tr(
+                                            "Автоподключение Android Auto / CarPlay",
+                                            "Auto-Connect Android Auto / CarPlay"
+                                        ),
+                                        subtitle = AppStrings.tr(
+                                            "Автоматически запускать при старте приложения и выполнении условий (USB или Bluetooth + Wi-Fi). Если выключено — запуск кнопками на главной.",
+                                            "Launch automatically at startup when USB or Bluetooth + Wi-Fi conditions are met. When off, use home screen buttons."
+                                        ),
+                                        checked = SettingsStore.autoConnectCarProjection,
+                                        textPrimary = textPrimary,
+                                        textSecondary = textSecondary
+                                    ) { enabled ->
+                                        SettingsStore.autoConnectCarProjection = enabled
+                                        SettingsStore.save(context)
+                                        CarProjectionManager.refreshStatusSummary(context)
+                                        if (enabled) {
+                                            CarProjectionManager.evaluateAutoConnect(context, triggerSource = "SETTINGS_TOGGLE")
+                                        }
+                                        dialogUiRevision++
+                                    }
+
+                                    Text(
+                                        text = AppStrings.tr(
+                                            "Приоритет при автоподключении:",
+                                            "Auto-Connect Priority Mode:"
+                                        ),
+                                        color = textPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        listOf(
+                                            CarProjectionMode.AUTO to AppStrings.tr("Автоопределение", "Auto Detect"),
+                                            CarProjectionMode.ANDROID_AUTO to "Android Auto",
+                                            CarProjectionMode.CARPLAY to "Apple CarPlay"
+                                        ).forEach { (projMode, label) ->
+                                            FilterChip(
+                                                selected = SettingsStore.preferredProjectionMode == projMode,
+                                                onClick = {
+                                                    SettingsStore.preferredProjectionMode = projMode
+                                                    SettingsStore.save(context)
+                                                    CarProjectionManager.refreshStatusSummary(context)
+                                                    dialogUiRevision++
+                                                },
+                                                colors = chipColors,
+                                                label = { Text(label, fontSize = 11.sp) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             SettingSwitchRow(
                                 title = AppStrings.tr("Авто-фиксация парковки по Bluetooth", "Auto-Save Parking on BT Disconnect"),
                                 subtitle = AppStrings.tr(
