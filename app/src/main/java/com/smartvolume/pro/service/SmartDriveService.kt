@@ -145,9 +145,10 @@ class SmartDriveService : Service() {
             val action = intent?.action ?: return
             if (action == "android.media.VOLUME_CHANGED_ACTION" ||
                 action == "com.fyt.systemui.action.VOLUME_CHANGED" ||
-                action == "com.syu.ms.action.VOLUME_CHANGED"
+                action == "com.syu.ms.action.VOLUME_CHANGED" ||
+                action == "com.dudu.action.VOLUME_CHANGED"
             ) {
-                VolumeController.onExternalVolumeChanged(this@SmartDriveService)
+                VolumeController.onExternalVolumeChanged(this@SmartDriveService, intent)
                 updateOverlayVolumeText()
             }
         }
@@ -412,6 +413,7 @@ class SmartDriveService : Service() {
             addAction("android.media.VOLUME_CHANGED_ACTION")
             addAction("com.fyt.systemui.action.VOLUME_CHANGED")
             addAction("com.syu.ms.action.VOLUME_CHANGED")
+            addAction("com.dudu.action.VOLUME_CHANGED")
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(systemVolumeReceiver, volFilter, Context.RECEIVER_EXPORTED)
@@ -1556,3 +1558,4 @@ class SmartDriveService : Service() {
 
     private fun dp(value: Int): Int = dp(value.toFloat())
 }
+```[cite: 24]
