@@ -2,6 +2,7 @@ package com.smartvolume.pro.data
 
 import android.content.Context
 import android.os.Build
+import com.smartvolume.pro.projection.CarProjectionMode
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
@@ -225,7 +226,7 @@ object SettingsStore {
     @Volatile var isWeatherIceAlertActive: Boolean = false
     @Volatile var weatherWarningText: String = ""
 
-    // Авто и Wi-Fi
+    // Авто, Wi-Fi и Android Auto / CarPlay
     @Volatile var autoParkingSaveEnabled: Boolean = true
     @Volatile var carBluetoothName: String = ""
     @Volatile var targetCarBtAddress: String = ""
@@ -240,6 +241,12 @@ object SettingsStore {
     @Volatile var parkedTime: String = ""
     @Volatile var lastParkingStatusText: String = ""
     @Volatile var hotspotStatusText: String = ""
+
+    // Android Auto & Apple CarPlay
+    @Volatile var autoConnectCarProjection: Boolean = false
+    @Volatile var preferredProjectionMode: CarProjectionMode = CarProjectionMode.AUTO
+    @Volatile var isCarProjectionConnected: Boolean = false
+    @Volatile var carProjectionStatusText: String = ""
 
     // Якоря навигации и гео-заметки
     val navAnchors: CopyOnWriteArrayList<NavAnchorPoint> = CopyOnWriteArrayList()
@@ -425,6 +432,11 @@ object SettingsStore {
         splitAudioRoutingEnabled = prefs.getBoolean("splitAudioRoutingEnabled", false)
         headUnitWatchdogEnabled = prefs.getBoolean("headUnitWatchdogEnabled", false)
 
+        autoConnectCarProjection = prefs.getBoolean("autoConnectCarProjection", false)
+        preferredProjectionMode = runCatching {
+            CarProjectionMode.valueOf(prefs.getString("preferredProjectionMode", CarProjectionMode.AUTO.name)!!)
+        }.getOrDefault(CarProjectionMode.AUTO)
+
         if (prefs.contains("parkedLat") && prefs.contains("parkedLon")) {
             parkedLat = Double.fromBits(prefs.getLong("parkedLat", 0L))
             parkedLon = Double.fromBits(prefs.getLong("parkedLon", 0L))
@@ -530,6 +542,8 @@ object SettingsStore {
             .putBoolean("autoHotspotOnSpeed20", autoHotspotOnSpeed20)
             .putBoolean("splitAudioRoutingEnabled", splitAudioRoutingEnabled)
             .putBoolean("headUnitWatchdogEnabled", headUnitWatchdogEnabled)
+            .putBoolean("autoConnectCarProjection", autoConnectCarProjection)
+            .putString("preferredProjectionMode", preferredProjectionMode.name)
             .putString("navAnchorsRaw", anchorsSerialized)
             .putString("appLanguage", appLanguage)
             .putString("themeScheduleMode", themeScheduleMode.name)
