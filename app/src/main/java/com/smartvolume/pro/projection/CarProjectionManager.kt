@@ -24,7 +24,8 @@ import com.smartvolume.pro.network.HotspotController
 enum class CarProjectionMode {
     AUTO,
     ANDROID_AUTO,
-    CARPLAY
+    CARPLAY,
+    IPHONE_MIRROR
 }
 
 enum class ProjectionTransport {
@@ -36,6 +37,8 @@ enum class ProjectionTransport {
 data class ProjectionEnvironmentStatus(
     val nativeBridgePackage: String?,
     val nativeBridgeLabel: String?,
+    val airPlayReceiverPackage: String?,
+    val airPlayReceiverLabel: String?,
     val hasHeadUnitReloaded: Boolean,
     val usbPhoneConnected: Boolean,
     val usbAccessory: UsbAccessory?,
@@ -44,7 +47,8 @@ data class ProjectionEnvironmentStatus(
     val connectedBtName: String,
     val isWifiOrHotspotReady: Boolean,
     val supportsCarPlay: Boolean,
-    val supportsAndroidAuto: Boolean
+    val supportsAndroidAuto: Boolean,
+    val supportsIphoneMirror: Boolean
 )
 
 object CarProjectionManager {
@@ -78,7 +82,12 @@ object CarProjectionManager {
         val supportsAndroidAuto: Boolean
     )
 
-    // Известные системные и пользовательские сервисы CarPlay / Android Auto на магнитолах Teyes, FYT, Topway, Allwinner, MTK
+    private data class KnownAirPlayApp(
+        val packageName: String,
+        val displayName: String
+    )
+
+    // Системные и пользовательские сервисы CarPlay / Android Auto на магнитолах
     private val KNOWN_BRIDGES = listOf(
         KnownBridgeApp("com.zjinnova.zlink", "ZLink", true, true),
         KnownBridgeApp("com.zjinnova.zlink5", "ZLink 5", true, true),
@@ -93,6 +102,18 @@ object CarProjectionManager {
         KnownBridgeApp("com.bitspice.headunit", "HeadUnit Reloaded", false, true),
         KnownBridgeApp("gb.xxy.hr", "HeadUnit Reloaded (HUR)", false, true),
         KnownBridgeApp("com.google.android.projection.gearhead", "Android Auto", false, true)
+    )
+
+    // AirPlay / Screen Mirroring ресиверы для iPhone (работают без MFi-чипа по Wi-Fi)
+    private val KNOWN_AIRPLAY_RECEIVERS = listOf(
+        KnownAirPlayApp("com.ionitech.airscreen", "AirScreen (AirPlay)"),
+        KnownAirPlayApp("com.waxrain.airplaydmr", "AirPin PRO"),
+        KnownAirPlayApp("com.waxrain.airplaydmr2", "AirPin PRO"),
+        KnownAirPlayApp("com.waxrain.airplaydmr3", "AirPin LITE"),
+        KnownAirPlayApp("com.apowersoft.letsview", "LetsView"),
+        KnownAirPlayApp("com.apowersoft.mirror", "ApowerMirror"),
+        KnownAirPlayApp("com.screenmirroring.airplay", "AirPlay Mirroring"),
+        KnownAirPlayApp("net.easyconn", "EasyConnection Mirror")
     )
 
     @Volatile
@@ -167,27 +188,51 @@ object CarProjectionManager {
             }
         }
 
+        var foundAirPlay: KnownAirPlayApp? = null
+        for (receiver in KNOWN_AIRPLAY_RECEIVERS) {
+            if (isPackageInstalled(pm, receiver.packageName)) {
+                foundAirPlay = receiver
+                break
+            }
+        }
+
+        if (foundAirPlay == null) {
+            val dynamicAirPlay = runCatching {
+                @Suppress("DEPRECATION")
+                pm.getInstalledPackages(0).firstOrNull { info ->
+                    val p = info.packageName.lowercase()
+                    p.contains("airscreen") || p.contains("airplay") || p.contains("airpin") ||
+                        p.contains("letsview") || p.contains("apowermirror")
+                }?.packageName
+            }.getOrNull()
+
+            if (dynamicAirPlay != null) {
+                foundAirPlay = KnownAirPlayApp(dynamicAirPlay, "AirPlay Receiver")
+            }
+        }
+
         val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager
         val accessories = runCatching { usbManager?.accessoryList }.getOrNull()
         val activeAccessory = accessories?.firstOrNull()
 
         val devices = runCatching { usbManager?.deviceList?.values?.toList() }.getOrNull().orEmpty()
-        // Исключаем внутренние USB-хабы магнитолы (class 9) и Linux root hubs (0x1d6b)
         val externalUsbDevice = devices.firstOrNull { dev ->
             dev.deviceClass != 9 && dev.vendorId != 0x1d6b
         }
 
         val usbPhoneConnected = activeAccessory != null || externalUsbDevice != null
-
         val (btConnected, btName) = getConnectedBluetoothPhone(context)
         val wifiReady = isWifiOrHotspotReady(context)
 
         val supportsCarPlay = foundBridge?.supportsCarPlay == true
         val supportsAndroidAuto = true
+        val supportsIphoneMirror = true
 
         return ProjectionEnvironmentStatus(
             nativeBridgePackage = foundBridge?.packageName,
             nativeBridgeLabel = foundBridge?.displayName,
+            airPlayReceiverPackage = foundAirPlay?.packageName,
+            airPlayReceiverLabel = foundAirPlay?.displayName,
             hasHeadUnitReloaded = hasHur,
             usbPhoneConnected = usbPhoneConnected,
             usbAccessory = activeAccessory,
@@ -196,7 +241,8 @@ object CarProjectionManager {
             connectedBtName = btName,
             isWifiOrHotspotReady = wifiReady,
             supportsCarPlay = supportsCarPlay,
-            supportsAndroidAuto = supportsAndroidAuto
+            supportsAndroidAuto = supportsAndroidAuto,
+            supportsIphoneMirror = supportsIphoneMirror
         )
     }
 
@@ -204,31 +250,37 @@ object CarProjectionManager {
         val env = inspectEnvironment(context)
         val transport = detectActiveTransport(env)
 
+        val mirrorInfo = if (env.airPlayReceiverLabel != null) {
+            env.airPlayReceiverLabel
+        } else {
+            AppStrings.tr("встроенный AirPlay-помощник", "built-in AirPlay helper")
+        }
+
         val status = when {
             transport == ProjectionTransport.USB_CABLE -> {
                 AppStrings.tr(
-                    "USB кабель подключён • Готово к запуску",
-                    "USB cable connected • Ready to launch"
+                    "USB кабель подключён • Готово к запуску проекции",
+                    "USB cable connected • Ready to launch projection"
                 )
             }
             env.btPhoneConnected && env.isWifiOrHotspotReady -> {
                 val dev = env.connectedBtName.ifBlank { "Bluetooth" }
                 AppStrings.tr(
-                    "Беспроводной канал готов ($dev + Wi-Fi)",
-                    "Wireless ready ($dev + Wi-Fi)"
+                    "Беспроводной канал готов ($dev + Wi-Fi) • Зеркало iPhone: $mirrorInfo",
+                    "Wireless ready ($dev + Wi-Fi) • iPhone Mirror: $mirrorInfo"
                 )
             }
             env.btPhoneConnected -> {
                 val dev = env.connectedBtName.ifBlank { "Bluetooth" }
                 AppStrings.tr(
-                    "Телефон подключён по BT ($dev) • Включите Wi-Fi/точку доступа для беспроводного режима",
-                    "Phone connected via BT ($dev) • Enable Wi-Fi/Hotspot for wireless"
+                    "Подключено по BT ($dev) • Включите Wi-Fi/точку доступа для AirPlay зеркала",
+                    "Connected via BT ($dev) • Enable Wi-Fi/Hotspot for AirPlay mirror"
                 )
             }
             !env.supportsCarPlay -> {
                 AppStrings.tr(
-                    "Android Auto: программный режим готов • CarPlay: штатный модуль ГУ не обнаружен",
-                    "Android Auto: software receiver ready • CarPlay: no native HU module"
+                    "Без MFi-чипа: используйте Android Auto или Зеркало iPhone ($mirrorInfo)",
+                    "No MFi chip: use Android Auto or iPhone Mirror ($mirrorInfo)"
                 )
             }
             else -> {
@@ -267,22 +319,29 @@ object CarProjectionManager {
         val targetMode = when (preferredProjectionMode) {
             CarProjectionMode.CARPLAY -> CarProjectionMode.CARPLAY
             CarProjectionMode.ANDROID_AUTO -> CarProjectionMode.ANDROID_AUTO
+            CarProjectionMode.IPHONE_MIRROR -> CarProjectionMode.IPHONE_MIRROR
             CarProjectionMode.AUTO -> {
                 val lowerBt = env.connectedBtName.lowercase()
                 val looksLikeIphone = lowerBt.contains("iphone") || lowerBt.contains("apple") || lowerBt.contains("ios")
-                if (looksLikeIphone && env.supportsCarPlay) {
-                    CarProjectionMode.CARPLAY
-                } else {
-                    CarProjectionMode.ANDROID_AUTO
+                when {
+                    looksLikeIphone && env.supportsCarPlay -> CarProjectionMode.CARPLAY
+                    looksLikeIphone -> CarProjectionMode.IPHONE_MIRROR
+                    else -> CarProjectionMode.ANDROID_AUTO
                 }
             }
         }
 
         if (targetMode == CarProjectionMode.CARPLAY && !env.supportsCarPlay) {
             carProjectionStatusText = AppStrings.tr(
-                "Автоподключение CarPlay пропущено: магнитола не имеет штатного CarPlay-модуля",
-                "CarPlay auto-connect skipped: head unit has no native CarPlay module"
+                "Нет штатного CarPlay — переключаюсь на Зеркало iPhone (AirPlay)",
+                "No native CarPlay — switching to iPhone Mirror (AirPlay)"
             )
+            val sessionKey = "MIRROR_${transport.name}_${env.connectedBtName}"
+            if (sessionKey != lastAutoConnectedKey) {
+                lastAutoConnectAttemptMs = now
+                lastAutoConnectedKey = sessionKey
+                connectIphoneMirror(context, isAuto = true)
+            }
             return
         }
 
@@ -293,10 +352,10 @@ object CarProjectionManager {
         lastAutoConnectedKey = sessionKey
         AppLog.i("PROJECTION", "Автоподключение ($triggerSource): режим=${targetMode.name}, канал=${transport.name}")
 
-        if (targetMode == CarProjectionMode.CARPLAY) {
-            connectCarPlay(context, isAuto = true)
-        } else {
-            connectAndroidAuto(context, isAuto = true)
+        when (targetMode) {
+            CarProjectionMode.CARPLAY -> connectCarPlay(context, isAuto = true)
+            CarProjectionMode.IPHONE_MIRROR -> connectIphoneMirror(context, isAuto = true)
+            else -> connectAndroidAuto(context, isAuto = true)
         }
     }
 
@@ -347,13 +406,34 @@ object CarProjectionManager {
 
         isCarProjectionConnected = false
         carProjectionStatusText = AppStrings.tr(
-            "Магнитола не поддерживает штатный CarPlay (нет модуля ZLink/TLink/CarLink). Подключите USB-адаптер Carlinkit (AutoKit) — он подхватится автоматически.",
-            "Head unit lacks native CarPlay module (ZLink/TLink/CarLink). Connect a Carlinkit USB dongle to enable CarPlay automatically."
+            "На магнитоле нет штатного CarPlay (MFi). Нажмите «Зеркало iPhone» для трансляции навигатора по AirPlay.",
+            "No native CarPlay (MFi) on HU. Tap 'iPhone Mirror' to stream navigation via AirPlay."
         )
         if (!isAuto) {
             AppLog.w("PROJECTION", "Запрос CarPlay: на ГУ не найден штатный сервис CarPlay")
         }
         return false
+    }
+
+    fun connectIphoneMirror(context: Context, isAuto: Boolean = false): Boolean {
+        val env = inspectEnvironment(context)
+        ensureWirelessTransportReady(context, env, forceHotspotIfNeeded = true)
+
+        val airPlayPkg = env.airPlayReceiverPackage
+        if (airPlayPkg != null) {
+            val launched = launchAirPlayReceiverPackage(context, airPlayPkg)
+            if (launched) {
+                isCarProjectionConnected = true
+                carProjectionStatusText = AppStrings.tr(
+                    "Зеркало iPhone запущено (${env.airPlayReceiverLabel}) • Откройте «Повтор экрана» на iPhone",
+                    "iPhone Mirror started (${env.airPlayReceiverLabel}) • Open Screen Mirroring on iPhone"
+                )
+                AppLog.i("PROJECTION", "Зеркало iPhone (AirPlay) открыто через $airPlayPkg")
+                return true
+            }
+        }
+
+        return launchBuiltInIphoneMirrorHelper(context, env, isAuto)
     }
 
     fun requestUsbAccessoryPermissionIfNeeded(context: Context, accessory: UsbAccessory): Boolean {
@@ -365,7 +445,6 @@ object CarProjectionManager {
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-        // На Android 14+ (API 34) PendingIntent с FLAG_MUTABLE обязан иметь явный package
         val permIntent = Intent(ACTION_USB_PERMISSION).apply {
             setPackage(context.packageName)
         }
@@ -400,6 +479,46 @@ object CarProjectionManager {
             AppLog.e("PROJECTION", "Не удалось открыть встроенный Android Auto ресивер: ${e.message}")
             false
         }
+    }
+
+    private fun launchBuiltInIphoneMirrorHelper(
+        context: Context,
+        env: ProjectionEnvironmentStatus,
+        isAuto: Boolean
+    ): Boolean {
+        return try {
+            val intent = Intent(context, IphoneMirrorFallbackActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra("BT_CONNECTED", env.btPhoneConnected)
+                putExtra("BT_NAME", env.connectedBtName)
+                putExtra("WIFI_READY", env.isWifiOrHotspotReady)
+                putExtra("IS_AUTO", isAuto)
+            }
+            context.startActivity(intent)
+            carProjectionStatusText = AppStrings.tr(
+                "Открыт режим Зеркало iPhone (AirPlay) • Подключите iPhone по Wi-Fi",
+                "iPhone Mirror (AirPlay) screen opened • Connect iPhone via Wi-Fi"
+            )
+            AppLog.i("PROJECTION", "Открыт экран подготовки AirPlay зеркала iPhone")
+            true
+        } catch (e: Exception) {
+            AppLog.e("PROJECTION", "Не удалось открыть экран зеркала iPhone: ${e.message}")
+            false
+        }
+    }
+
+    private fun launchAirPlayReceiverPackage(context: Context, packageName: String): Boolean {
+        val pm = context.packageManager
+        val launchIntent = pm.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        }
+        if (launchIntent != null) {
+            return runCatching {
+                context.startActivity(launchIntent)
+                true
+            }.getOrDefault(false)
+        }
+        return false
     }
 
     private fun launchBridgePackage(
@@ -447,8 +566,12 @@ object CarProjectionManager {
         return false
     }
 
-    private fun ensureWirelessTransportReady(context: Context, env: ProjectionEnvironmentStatus) {
-        if (env.usbPhoneConnected) return
+    private fun ensureWirelessTransportReady(
+        context: Context,
+        env: ProjectionEnvironmentStatus,
+        forceHotspotIfNeeded: Boolean = false
+    ) {
+        if (env.usbPhoneConnected && !forceHotspotIfNeeded) return
         runCatching {
             val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             if (wm != null && !wm.isWifiEnabled && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -456,8 +579,8 @@ object CarProjectionManager {
                 wm.isWifiEnabled = true
             }
         }
-        if (!env.isWifiOrHotspotReady && SettingsStore.autoHotspotOnBt && env.btPhoneConnected) {
-            HotspotController.triggerHotspotToggle(context)
+        if (!env.isWifiOrHotspotReady && (SettingsStore.autoHotspotOnBt && env.btPhoneConnected)) {
+            HotspotController.triggerHotspotToggle(context, enable = true)
         }
     }
 
@@ -519,7 +642,6 @@ object CarProjectionManager {
             val method = wm.javaClass.getDeclaredMethod("getWifiApState")
             method.isAccessible = true
             val state = method.invoke(wm) as? Int ?: 0
-            // WIFI_AP_STATE_ENABLED == 13
             state == 13
         }.getOrDefault(false)
 
