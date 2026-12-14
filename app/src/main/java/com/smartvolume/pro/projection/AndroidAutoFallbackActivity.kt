@@ -47,6 +47,8 @@ import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
@@ -61,15 +63,19 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
     private var connectionStateText by mutableStateOf("")
     private var transportDetailsText by mutableStateOf("")
     private var isStreamActive by mutableStateOf(false)
+    private var isUsbConnectedUi by mutableStateOf(false)
 
     private val running = AtomicBoolean(false)
     private var tcpServerSocket: ServerSocket? = null
+
+    @Volatile
     private var usbPfd: ParcelFileDescriptor? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val env = CarProjectionManager.inspectEnvironment(this)
+        isUsbConnectedUi = env.usbPhoneConnected
         updateInitialStatus(env)
         startReceivers(env.usbAccessory)
 
@@ -128,7 +134,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (env.usbPhoneConnected) Icons.Default.Usb else Icons.Default.WifiTethering,
+                                    imageVector = if (isUsbConnectedUi) Icons.Default.Usb else Icons.Default.WifiTethering,
                                     contentDescription = null,
                                     tint = if (isStreamActive) accentGreen else accentBlue,
                                     modifier = Modifier.size(28.dp)
@@ -171,9 +177,17 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                                 Button(
                                     onClick = {
                                         val refreshed = CarProjectionManager.inspectEnvironment(this@AndroidAutoFallbackActivity)
+                                        isUsbConnectedUi = refreshed.usbPhoneConnected
                                         updateInitialStatus(refreshed)
-                                        if (refreshed.usbAccessory != null && usbPfd == null) {
-                                            openUsbAccessoryStream(refreshed.usbAccessory)
+                                        val acc = refreshed.usbAccessory
+                                        if (acc != null && usbPfd == null) {
+                                            val granted = CarProjectionManager.requestUsbAccessoryPermissionIfNeeded(
+                                                this@AndroidAutoFallbackActivity,
+                                                acc
+                                            )
+                                            if (granted) {
+                                                openUsbAccessoryStream(acc)
+                                            }
                                         }
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = accentBlue),
@@ -210,6 +224,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         val accessory: UsbAccessory? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
         } else {
@@ -217,6 +232,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY)
         }
         if (accessory != null) {
+            isUsbConnectedUi = true
             openUsbAccessoryStream(accessory)
         }
     }
@@ -225,8 +241,15 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         super.onDestroy()
         running.set(false)
         runCatching { tcpServerSocket?.close() }
-        runCatching { usbPfd?.close() }
-        SettingsStore.isCarProjectionConnected = false
+        tcpServerSocket = null
+        closeUsbPfdSafely()
+        CarProjectionManager.isCarProjectionConnected = false
+    }
+
+    private fun closeUsbPfdSafely() {
+        val current = usbPfd
+        usbPfd = null
+        runCatching { current?.close() }
     }
 
     private fun updateInitialStatus(env: ProjectionEnvironmentStatus) {
@@ -246,7 +269,10 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
     private fun startReceivers(accessory: UsbAccessory?) {
         running.set(true)
         if (accessory != null) {
-            openUsbAccessoryStream(accessory)
+            val granted = CarProjectionManager.requestUsbAccessoryPermissionIfNeeded(this, accessory)
+            if (granted) {
+                openUsbAccessoryStream(accessory)
+            }
         }
         startWirelessTcpListener()
     }
@@ -257,6 +283,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             AppLog.w("PROJECTION-AA", "Ожидание разрешения пользователя на USB Accessory")
             return
         }
+        closeUsbPfdSafely()
         Thread {
             try {
                 val pfd = usbManager.openAccessory(accessory) ?: return@Thread
@@ -265,7 +292,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                 val input = FileInputStream(fd)
                 val output = FileOutputStream(fd)
 
-                // Отправляем базовый AOA Version Request handshake (2 байта)
+                // Отправляем базовый AOA Version Request handshake
                 runCatching {
                     output.write(byteArrayOf(0x00, 0x03, 0x00, 0x06, 0x00, 0x01, 0x00, 0x01))
                     output.flush()
@@ -273,7 +300,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
 
                 runOnUiThread {
                     isStreamActive = true
-                    SettingsStore.isCarProjectionConnected = true
+                    CarProjectionManager.isCarProjectionConnected = true
                     connectionStateText = AppStrings.tr(
                         "USB-канал Android Auto активен",
                         "Android Auto USB channel active"
@@ -289,9 +316,10 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             } catch (e: Exception) {
                 AppLog.w("PROJECTION-AA", "USB AOA поток закрыт: ${e.message}")
             } finally {
+                closeUsbPfdSafely()
                 runOnUiThread {
                     isStreamActive = false
-                    SettingsStore.isCarProjectionConnected = false
+                    CarProjectionManager.isCarProjectionConnected = false
                 }
             }
         }.start()
@@ -321,7 +349,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                 val remoteAddr = socket.inetAddress?.hostAddress ?: "Wi-Fi"
                 runOnUiThread {
                     isStreamActive = true
-                    SettingsStore.isCarProjectionConnected = true
+                    CarProjectionManager.isCarProjectionConnected = true
                     connectionStateText = AppStrings.tr(
                         "Беспроводной Android Auto подключён ($remoteAddr)",
                         "Wireless Android Auto connected ($remoteAddr)"
@@ -339,7 +367,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                 runCatching { socket.close() }
                 runOnUiThread {
                     isStreamActive = false
-                    SettingsStore.isCarProjectionConnected = false
+                    CarProjectionManager.isCarProjectionConnected = false
                 }
             }
         }.start()
@@ -347,14 +375,35 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
 
     @Suppress("DEPRECATION")
     private fun getLocalWifiIpAddress(): String {
-        return runCatching {
+        // Сначала пробуем получить IP через WifiManager (если ГУ подключено к Wi-Fi клиента)
+        val wifiIp = runCatching {
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             val ip = wm?.connectionInfo?.ipAddress ?: 0
             if (ip != 0) {
                 "${ip and 0xff}.${ip shr 8 and 0xff}.${ip shr 16 and 0xff}.${ip shr 24 and 0xff}"
             } else {
-                "192.168.43.1"
+                null
             }
-        }.getOrDefault("192.168.43.1")
+        }.getOrNull()
+        if (!wifiIp.isNullOrBlank()) return wifiIp
+
+        // Если ГУ само раздаёт точку доступа — ищем IPv4 на интерфейсах wlan / ap / swlan / rndis
+        val ifaceIp = runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            interfaces
+                .filter { it.isUp && !it.isLoopback }
+                .sortedBy { iface ->
+                    val name = iface.name.lowercase()
+                    when {
+                        name.contains("wlan") || name.contains("ap") || name.contains("swlan") -> 0
+                        else -> 1
+                    }
+                }
+                .flatMap { it.inetAddresses.toList() }
+                .firstOrNull { addr -> addr is Inet4Address && !addr.isLoopbackAddress }
+                ?.hostAddress
+        }.getOrNull()
+
+        return ifaceIp ?: "192.168.43.1"
     }
 }
