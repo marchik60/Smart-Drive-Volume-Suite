@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.ScreenOrientationMode
 import com.smartvolume.pro.data.SettingsStore
+import com.smartvolume.pro.projection.CarProjectionManager
 import com.smartvolume.pro.service.SmartDriveService
 import com.smartvolume.pro.ui.MainScreen
 
@@ -42,6 +43,8 @@ class MainActivity : ComponentActivity() {
         }
 
         startDriveService()
+        CarProjectionManager.refreshStatusSummary(this)
+        CarProjectionManager.evaluateAutoConnect(this, triggerSource = "APP_LAUNCH")
 
         setContent {
             val oriMode = SettingsStore.screenOrientationMode
@@ -69,6 +72,8 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("OPEN_SETTINGS", false)) {
             openSettingsRequestId++
         }
+        CarProjectionManager.refreshStatusSummary(this)
+        CarProjectionManager.evaluateAutoConnect(this, triggerSource = "NEW_INTENT")
     }
 
     private fun startDriveService() {
