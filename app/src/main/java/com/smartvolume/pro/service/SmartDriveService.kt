@@ -16,13 +16,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
-import android.hardware.camera2.CaptureRequest
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.location.Location
@@ -79,23 +77,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -204,6 +197,7 @@ class SmartDriveService : Service(), LifecycleOwner, SavedStateRegistryOwner {
     private var cameraHandler: Handler? = null
     private var currentRecordingFile: File? = null
     private var isAudioOnlyRecording = false
+    private var autoHotspotTriggeredForSession = false
 
     private val stopInspectorRunnable = Runnable {
         if (isRecordingInspector) {
@@ -249,6 +243,7 @@ class SmartDriveService : Service(), LifecycleOwner, SavedStateRegistryOwner {
                     }, 1500L)
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                    autoHotspotTriggeredForSession = false
                     mainHandler.postDelayed({
                         CarProjectionManager.refreshStatusSummary(context)
                     }, 800L)
@@ -291,10 +286,21 @@ class SmartDriveService : Service(), LifecycleOwner, SavedStateRegistryOwner {
                 currentSpeedKmh = 0f
                 SettingsStore.currentSpeedKmh = 0f
             }
-            if (SettingsStore.autoHotspotOnBt) {
-                HotspotController.checkBluetoothAndAutoHotspot(this@SmartDriveService)
+
+            val env = CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
+            SettingsStore.isHotspotActive = HotspotController.isHotspotCurrentlyEnabled(this@SmartDriveService)
+            SettingsStore.isCarConnected = env.btPhoneConnected
+            if (env.connectedBtName.isNotBlank()) {
+                SettingsStore.carBluetoothName = env.connectedBtName
             }
-            CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
+
+            if (SettingsStore.autoHotspotOnBt && env.btPhoneConnected && !SettingsStore.isHotspotActive && !autoHotspotTriggeredForSession) {
+                autoHotspotTriggeredForSession = true
+                HotspotController.triggerHotspotToggle(this@SmartDriveService, enable = true)
+            } else if (!env.btPhoneConnected) {
+                autoHotspotTriggeredForSession = false
+            }
+
             CarProjectionManager.evaluateAutoConnect(this@SmartDriveService, "PERIODIC")
             mainHandler.postDelayed(this, 2000L)
         }
@@ -689,13 +695,6 @@ class SmartDriveService : Service(), LifecycleOwner, SavedStateRegistryOwner {
         audioManager.dispatchMediaKeyEvent(up)
     }
 
-    private fun isMusicCurrentlyPlaying(): Boolean {
-        if (audioManager.isMusicActive) return true
-        val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
-        val controllers = runCatching { msm?.getActiveSessions(null).orEmpty() }.getOrDefault(emptyList())
-        return controllers.any { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-    }
-
     private fun initTts() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
@@ -986,6 +985,13 @@ class SmartDriveService : Service(), LifecycleOwner, SavedStateRegistryOwner {
                 HotspotController.triggerHotspotToggle(this)
                 speak(AppStrings.tr("Переключаю точку доступа Wi-Fi", "Toggling Wi-Fi hotspot"))
             }
+            cmd.contains("зеркало") || cmd.contains("airplay") || cmd.contains("повтор экрана") || cmd.contains("mirror") -> {
+                val ok = CarProjectionManager.connectIphoneMirror(this, isAuto = false)
+                speak(
+                    if (ok) AppStrings.tr("Включаю зеркало iPhone. Нажмите повтор экрана на телефоне", "Opening iPhone Mirror. Tap Screen Mirroring on your iPhone")
+                    else AppStrings.tr("Не удалось запустить режим зеркала", "Unable to start iPhone Mirror")
+                )
+            }
             cmd.contains("android auto") || cmd.contains("андроид авто") -> {
                 val ok = CarProjectionManager.connectAndroidAuto(this, isAuto = false)
                 speak(
@@ -995,10 +1001,12 @@ class SmartDriveService : Service(), LifecycleOwner, SavedStateRegistryOwner {
             }
             cmd.contains("carplay") || cmd.contains("карплей") -> {
                 val ok = CarProjectionManager.connectCarPlay(this, isAuto = false)
-                speak(
-                    if (ok) AppStrings.tr("Запускаю Apple CarPlay", "Launching Apple CarPlay")
-                    else AppStrings.tr("На магнитоле нет штатного CarPlay. Подключите адаптер Carlinkit.", "No native CarPlay on this head unit. Connect Carlinkit dongle.")
-                )
+                if (ok) {
+                    speak(AppStrings.tr("Запускаю Apple CarPlay", "Launching Apple CarPlay"))
+                } else {
+                    CarProjectionManager.connectIphoneMirror(this, isAuto = false)
+                    speak(AppStrings.tr("Штатного CarPlay нет, открываю зеркало iPhone", "No native CarPlay, opening iPhone Mirror"))
+                }
             }
             cmd.contains("пробег") || cmd.contains("поездк") || cmd.contains("сколько проехал") -> {
                 val dist = String.format(Locale.US, "%.1f", TripRepository.todayDistanceKm)
