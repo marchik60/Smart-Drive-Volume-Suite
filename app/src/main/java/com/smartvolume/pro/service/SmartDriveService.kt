@@ -1,394 +1,313 @@
 package com.smartvolume.pro.service
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
+import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaRecorder
-import android.media.session.MediaController
-import android.media.session.MediaSessionManager
-import android.media.session.PlaybackState
-import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
-import android.os.PowerManager
 import android.provider.Settings
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.widget.FrameLayout
-import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.FiberManualRecord
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
-import androidx.lifecycle.setViewTreeLifecycleOwner
-import androidx.savedstate.SavedStateRegistry
-import androidx.savedstate.SavedStateRegistryController
-import androidx.savedstate.SavedStateRegistryOwner
-import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.smartvolume.pro.MainActivity
 import com.smartvolume.pro.R
-import com.smartvolume.pro.ai.OnlineAssistantClient
+import com.smartvolume.pro.audio.MediaControlManager
+import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
+import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.SettingsStore
-import com.smartvolume.pro.data.TripRepository
-import com.smartvolume.pro.network.HotspotController
+import com.smartvolume.pro.pro.ProDriveFeaturesManager
+import com.smartvolume.pro.projection.AndroidAutoFallbackActivity
 import com.smartvolume.pro.projection.CarProjectionManager
+import com.smartvolume.pro.ui.OverlayLifecycleGuard
+import com.smartvolume.pro.voice.OfflineVoiceEngine
+import com.smartvolume.pro.voice.VoiceSessionBridge
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import androidx.compose.ui.graphics.Color as ComposeColor
 
-class SmartDriveService : Service(), LifecycleOwner, SavedStateRegistryOwner {
+class SmartDriveService : Service() {
 
     companion object {
-        const val ACTION_START = "com.smartvolume.pro.action.START"
-        const val ACTION_STOP = "com.smartvolume.pro.action.STOP"
-        const val ACTION_REFRESH_UI = "com.smartvolume.pro.action.REFRESH_UI"
-        const val ACTION_START_VOICE = "com.smartvolume.pro.action.START_VOICE"
-        const val ACTION_START_INSPECTOR_REC = "com.smartvolume.pro.action.START_INSPECTOR_REC"
-        const val ACTION_STOP_INSPECTOR_REC = "com.smartvolume.pro.action.STOP_INSPECTOR_REC"
+        const val CHANNEL_ID = "smartvolume_pro_channel_v2"
+        const val NOTIF_ID = 1001
 
-        private const val CHANNEL_ID = "smart_drive_channel_v2"
-        private const val NOTIF_ID = 1001
-        private const val MIN_VOICE_DUCK_VOLUME = 2
+        const val ACTION_REFRESH_UI = "com.smartvolume.pro.ACTION_REFRESH_UI"
+        const val ACTION_RELOAD_VOICE = "com.smartvolume.pro.ACTION_RELOAD_VOICE"
+        const val ACTION_VOL_UP = "com.smartvolume.pro.ACTION_VOL_UP"
+        const val ACTION_VOL_DOWN = "com.smartvolume.pro.ACTION_VOL_DOWN"
+        const val ACTION_TOGGLE_MUTE = "com.smartvolume.pro.ACTION_TOGGLE_MUTE"
+        const val ACTION_START_INSPECTOR_RECORD = "com.smartvolume.pro.ACTION_START_INSPECTOR_RECORD"
+        const val ACTION_STOP_INSPECTOR_RECORD = "com.smartvolume.pro.ACTION_STOP_INSPECTOR_RECORD"
+        const val ACTION_CONNECT_ANDROID_AUTO = "com.smartvolume.pro.ACTION_CONNECT_ANDROID_AUTO"
+        const val ACTION_CONNECT_CARPLAY = "com.smartvolume.pro.ACTION_CONNECT_CARPLAY"
+        const val ACTION_CONNECT_IPHONE_MIRROR = "com.smartvolume.pro.ACTION_CONNECT_IPHONE_MIRROR"
+
+        @Volatile
+        private var activeInstance: SmartDriveService? = null
+
+        fun requestLiveOverlayUpdate() {
+            val service = activeInstance ?: return
+            service.mainHandler.post {
+                service.syncOverlayState(forceStyleUpdate = true)
+                service.updateOverlayVolumeText()
+            }
+        }
     }
 
-    private val lifecycleRegistry = LifecycleRegistry(this)
-    private val savedStateRegistryController = SavedStateRegistryController.create(this)
-    override val lifecycle: Lifecycle get() = lifecycleRegistry
-    override val savedStateRegistry: SavedStateRegistry get() = savedStateRegistryController.savedStateRegistry
-
-    private lateinit var windowManager: WindowManager
-    private lateinit var audioManager: AudioManager
-    private var locationManager: LocationManager? = null
-    private var wakeLock: PowerManager.WakeLock? = null
-
-    private var overlayView: ComposeView? = null
-    private var overlayContainer: FrameLayout? = null
-    private var overlayParams: WindowManager.LayoutParams? = null
-    private var inspectorView: ComposeView? = null
-
-    private var currentSpeedKmh by mutableFloatStateOf(0f)
-    private var currentVolume by mutableIntStateOf(0)
-    private var maxVolume by mutableIntStateOf(15)
-    private var isMuted by mutableStateOf(false)
-    private var isVoiceActive by mutableStateOf(false)
-    private var voiceStatusText by mutableStateOf("")
-    private var isRecordingInspector by mutableStateOf(false)
-    private var inspectorStatusText by mutableStateOf("")
-
-    private var preMuteVolume: Int = 5
-    private var baseSpeedVolume: Int = -1
-    private var lastAutoVolumeApplied: Int = -1
-    private var lastSpeedUpdateMs: Long = 0L
-
-    private var preDuckVolume: Int = -1
-    private var isAudioDucked: Boolean = false
-    private var voiceFocusRequest: AudioFocusRequest? = null
-
-    private var speechRecognizer: SpeechRecognizer? = null
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
+    private lateinit var overlayGuard: OverlayLifecycleGuard
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var isWakeWordLoopActive = false
-    private var isCommandListening = false
 
-    private var mediaRecorder: MediaRecorder? = null
+    // Голосовой движок
+    private var voiceEngine: OfflineVoiceEngine? = null
+    private var isVoiceEngineStarted: Boolean = false
+
+    // Отдельный верхний центральный оверлей бегущей строки для вертикальной ориентации панели
+    private var topTickerView: LinearLayout? = null
+    private var topTickerTextView: TextView? = null
+    private var lastTopTickerStyleKey: String = ""
+
+    // Ссылки на элементы активного окна управления для обновления в реальном времени без пересоздания окна
+    private var locationManager: LocationManager? = null
+    private var overlayRootView: DraggableOverlayContainer? = null
+    private var controlsRowView: LinearLayout? = null
+    private var dragHandleTextView: TextView? = null
+    private var volumeTextView: TextView? = null
+    private var muteButtonView: ImageButton? = null
+    private var lockButtonView: ImageButton? = null
+    private var stopButtonView: TextView? = null
+    private var trackTickerTextView: TextView? = null
+    private var trackTickerDividerView: View? = null
+    private val overlayIconButtons = mutableListOf<ImageButton>()
+    private val overlayTextButtons = mutableListOf<TextView>()
+    private val spacedControlViews = mutableListOf<View>()
+    private var lastOverlayStructureKey: String = ""
+    private var lastOverlayStyleKey: String = ""
+    private var lastShownTrackTitle: String = ""
+
+    private var volumeObserver: ContentObserver? = null
+
+    // Экстренная видеозапись (Инспектор)
     private var cameraDevice: CameraDevice? = null
-    private var cameraSession: CameraCaptureSession? = null
-    private var cameraThread: HandlerThread? = null
-    private var cameraHandler: Handler? = null
-    private var currentRecordingFile: File? = null
-    private var isAudioOnlyRecording = false
-    private var autoHotspotTriggeredForSession = false
+    private var captureSession: CameraCaptureSession? = null
+    private var mediaRecorder: MediaRecorder? = null
+    private var activeRecordSurface: Surface? = null
 
-    private val stopInspectorRunnable = Runnable {
-        if (isRecordingInspector) {
-            stopInspectorRecording()
+    private val systemVolumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == "android.media.VOLUME_CHANGED_ACTION" ||
+                action == "com.fyt.systemui.action.VOLUME_CHANGED" ||
+                action == "com.syu.ms.action.VOLUME_CHANGED"
+            ) {
+                VolumeController.onExternalVolumeChanged(this@SmartDriveService)
+                updateOverlayVolumeText()
+            }
+        }
+    }
+
+    private val screenUnlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_USER_PRESENT || intent?.action == Intent.ACTION_SCREEN_ON) {
+                if (SettingsStore.isSafeStartActive) {
+                    VolumeController.applySafeStartImmediate(this@SmartDriveService)
+                    updateOverlayVolumeText()
+                }
+                CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
+                CarProjectionManager.evaluateAutoConnect(this@SmartDriveService, triggerSource = "SCREEN_ON")
+            }
         }
     }
 
     private val projectionHardwareReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            when (intent.action) {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            when (action) {
                 UsbManager.ACTION_USB_DEVICE_ATTACHED,
-                UsbManager.ACTION_USB_ACCESSORY_ATTACHED -> {
-                    AppLog.i("PROJECTION", "Обнаружено подключение по USB кабелю")
-                    CarProjectionManager.refreshStatusSummary(context)
-                    CarProjectionManager.evaluateAutoConnect(context, "USB_ATTACHED")
-                }
-                UsbManager.ACTION_USB_DEVICE_DETACHED,
-                UsbManager.ACTION_USB_ACCESSORY_DETACHED -> {
-                    AppLog.i("PROJECTION", "USB-кабель отключён")
-                    CarProjectionManager.isCarProjectionConnected = false
-                    CarProjectionManager.refreshStatusSummary(context)
+                UsbManager.ACTION_USB_ACCESSORY_ATTACHED,
+                BluetoothDevice.ACTION_ACL_CONNECTED,
+                WifiManager.WIFI_STATE_CHANGED_ACTION,
+                "android.net.wifi.WIFI_AP_STATE_CHANGED" -> {
+                    CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
+                    CarProjectionManager.evaluateAutoConnect(this@SmartDriveService, triggerSource = action)
                 }
                 CarProjectionManager.ACTION_USB_PERMISSION -> {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    val acc: UsbAccessory? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val accessory: UsbAccessory? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
                     } else {
                         @Suppress("DEPRECATION")
                         intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY)
                     }
-                    if (granted && acc != null) {
-                        AppLog.i("PROJECTION", "Разрешение на USB Accessory получено")
-                        CarProjectionManager.connectAndroidAuto(context, isAuto = true)
+                    if (granted && accessory != null) {
+                        val openIntent = Intent(this@SmartDriveService, AndroidAutoFallbackActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            putExtra(UsbManager.EXTRA_ACCESSORY, accessory)
+                        }
+                        runCatching { startActivity(openIntent) }
                     }
-                }
-                BluetoothDevice.ACTION_ACL_CONNECTED,
-                BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED,
-                WifiManager.WIFI_STATE_CHANGED_ACTION,
-                "android.net.wifi.WIFI_AP_STATE_CHANGED" -> {
-                    mainHandler.postDelayed({
-                        CarProjectionManager.refreshStatusSummary(context)
-                        CarProjectionManager.evaluateAutoConnect(context, intent.action ?: "HW_EVENT")
-                    }, 1500L)
-                }
-                BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
-                    autoHotspotTriggeredForSession = false
-                    mainHandler.postDelayed({
-                        CarProjectionManager.refreshStatusSummary(context)
-                    }, 800L)
                 }
             }
         }
     }
 
-    private val locationListener = object : LocationListener {
+    private val gpsListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             val speedKmh = if (location.hasSpeed()) {
-                (location.speed * 3.6f).coerceIn(0f, 300f)
+                (location.speed * 3.6f).roundToInt().coerceAtLeast(0)
             } else {
-                0f
+                0
             }
-            val cleanSpeed = if (speedKmh < 2.5f) 0f else speedKmh
-            currentSpeedKmh = cleanSpeed
-            SettingsStore.currentSpeedKmh = cleanSpeed
-            lastSpeedUpdateMs = System.currentTimeMillis()
+            SettingsStore.hasGpsFix = true
+            SettingsStore.currentSpeedKmh = speedKmh
+            SettingsStore.lastLatitude = location.latitude
+            SettingsStore.lastLongitude = location.longitude
 
-            TripRepository.onLocationUpdate(
-                context = this@SmartDriveService,
-                lat = location.latitude,
-                lon = location.longitude,
-                speedKmh = cleanSpeed
-            )
-            applySpeedVolumeControl(cleanSpeed)
+            val boost = SettingsStore.calculateTargetBoost(speedKmh.toFloat())
+            VolumeController.applyAutoVolumeTick(this@SmartDriveService, boost)
+            ProDriveFeaturesManager.onSpeedUpdated(this@SmartDriveService, speedKmh)
+            updateOverlayVolumeText()
+        }
+
+        override fun onProviderEnabled(provider: String) {
+            AppLog.i("GPS", "Провайдер GPS включён")
+        }
+
+        override fun onProviderDisabled(provider: String) {
+            SettingsStore.hasGpsFix = false
+            SettingsStore.currentSpeedKmh = 0
+            AppLog.w("GPS", "Провайдер GPS отключён")
         }
 
         @Deprecated("Deprecated in Java")
-        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
-        override fun onProviderEnabled(provider: String) {}
-        override fun onProviderDisabled(provider: String) {}
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) { }
     }
 
-    private val periodicMonitor = object : Runnable {
+    private val uiRefreshRunnable = object : Runnable {
         override fun run() {
-            syncSystemVolume()
-            if (System.currentTimeMillis() - lastSpeedUpdateMs > 5000L && currentSpeedKmh > 0f) {
-                currentSpeedKmh = 0f
-                SettingsStore.currentSpeedKmh = 0f
-            }
-
-            val env = CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
-            SettingsStore.isHotspotActive = HotspotController.isHotspotCurrentlyEnabled(this@SmartDriveService)
-            SettingsStore.isCarConnected = env.btPhoneConnected
-            if (env.connectedBtName.isNotBlank()) {
-                SettingsStore.carBluetoothName = env.connectedBtName
-            }
-
-            if (SettingsStore.autoHotspotOnBt && env.btPhoneConnected && !SettingsStore.isHotspotActive && !autoHotspotTriggeredForSession) {
-                autoHotspotTriggeredForSession = true
-                HotspotController.triggerHotspotToggle(this@SmartDriveService, enable = true)
-            } else if (!env.btPhoneConnected) {
-                autoHotspotTriggeredForSession = false
-            }
-
-            CarProjectionManager.evaluateAutoConnect(this@SmartDriveService, "PERIODIC")
-            mainHandler.postDelayed(this, 2000L)
+            syncOverlayState(forceStyleUpdate = false)
+            updateOverlayVolumeText()
+            syncVoiceAssistantState()
+            CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
+            CarProjectionManager.evaluateAutoConnect(this@SmartDriveService, triggerSource = "SERVICE_TICK")
+            updateNotification()
+            mainHandler.postDelayed(this, 1000L)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        savedStateRegistryController.performRestore(null)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
-
+        activeInstance = this
         SettingsStore.load(this)
-        TripRepository.init(this)
-        CarProjectionManager.ensurePrefsLoaded(this)
+        overlayGuard = OverlayLifecycleGuard(this)
+        voiceEngine = OfflineVoiceEngine(applicationContext)
 
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-
-        maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        baseSpeedVolume = currentVolume
-
-        acquireWakeLock()
         createNotificationChannel()
-        startForegroundSafely()
-        registerProjectionHardwareReceiver()
+        startForegroundCompat()
 
-        initTts()
+        VolumeController.applySafeStartImmediate(this)
+        registerSystemReceivers()
         startGpsTracking()
-        setupOrUpdateOverlay()
 
-        if (SettingsStore.voiceAssistantEnabled) {
-            startWakeWordLoop()
-        }
+        ProDriveFeaturesManager.initTts(this)
+        syncVoiceAssistantState()
 
         CarProjectionManager.refreshStatusSummary(this)
-        CarProjectionManager.evaluateAutoConnect(this, "SERVICE_BOOT")
+        mainHandler.postDelayed({
+            CarProjectionManager.evaluateAutoConnect(this, triggerSource = "SERVICE_INIT")
+        }, 1200L)
 
-        mainHandler.post(periodicMonitor)
+        mainHandler.post(uiRefreshRunnable)
         AppLog.i("SERVICE", "SmartDriveService запущен")
     }
 
-    private fun registerProjectionHardwareReceiver() {
-        val filter = IntentFilter().apply {
-            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
-            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
-            addAction(UsbManager.ACTION_USB_ACCESSORY_ATTACHED)
-            addAction(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
-            addAction(CarProjectionManager.ACTION_USB_PERMISSION)
-            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
-            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
-            addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
-            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
-            addAction("android.net.wifi.WIFI_AP_STATE_CHANGED")
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(projectionHardwareReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(projectionHardwareReceiver, filter)
-        }
-    }
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
-
         when (intent?.action) {
-            ACTION_STOP -> {
-                stopSelf()
-                return START_NOT_STICKY
+            ACTION_VOL_UP -> {
+                VolumeController.stepVolume(this, +1, showUi = true)
+                updateOverlayVolumeText()
+            }
+            ACTION_VOL_DOWN -> {
+                VolumeController.stepVolume(this, -1, showUi = true)
+                updateOverlayVolumeText()
+            }
+            ACTION_TOGGLE_MUTE -> {
+                VolumeController.toggleMute(this)
+                updateOverlayVolumeText()
             }
             ACTION_REFRESH_UI -> {
-                SettingsStore.load(this)
-                setupOrUpdateOverlay()
-                if (SettingsStore.voiceAssistantEnabled) {
-                    if (!isWakeWordLoopActive && !isCommandListening) startWakeWordLoop()
-                } else {
-                    stopVoiceRecognition()
-                }
+                syncOverlayState(forceStyleUpdate = true)
+                updateOverlayVolumeText()
+                syncVoiceAssistantState()
+                CarProjectionManager.refreshStatusSummary(this)
+                CarProjectionManager.evaluateAutoConnect(this, triggerSource = "ACTION_REFRESH_UI")
             }
-            ACTION_START_VOICE -> {
-                startDirectVoiceCommand()
+            ACTION_RELOAD_VOICE -> {
+                stopVoiceEngineInternal()
+                syncVoiceAssistantState()
             }
-            ACTION_START_INSPECTOR_REC -> {
-                startInspectorRecording(preferVideo = true)
+            ACTION_START_INSPECTOR_RECORD -> {
+                val reason = intent.getStringExtra("reason") ?: "Голосовой триггер"
+                startInspectorVideoRecording(reason)
             }
-            ACTION_STOP_INSPECTOR_REC -> {
-                stopInspectorRecording()
+            ACTION_STOP_INSPECTOR_RECORD -> {
+                stopInspectorVideoRecording()
+            }
+            ACTION_CONNECT_ANDROID_AUTO -> {
+                CarProjectionManager.connectAndroidAuto(this, isAuto = false)
+            }
+            ACTION_CONNECT_CARPLAY -> {
+                CarProjectionManager.connectCarPlay(this, isAuto = false)
+            }
+            ACTION_CONNECT_IPHONE_MIRROR -> {
+                CarProjectionManager.connectIphoneMirror(this, isAuto = false)
             }
         }
         return START_STICKY
@@ -397,849 +316,548 @@ class SmartDriveService : Service(), LifecycleOwner, SavedStateRegistryOwner {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        mainHandler.removeCallbacks(periodicMonitor)
-        mainHandler.removeCallbacks(stopInspectorRunnable)
-        restoreAudioAfterVoice()
-        stopVoiceRecognition()
-        stopInspectorRecording()
-        runCatching { unregisterReceiver(projectionHardwareReceiver) }
-        runCatching { tts?.stop(); tts?.shutdown() }
-        runCatching { locationManager?.removeUpdates(locationListener) }
-        removeOverlay()
-        removeInspectorOverlay()
-        TripRepository.finishCurrentTrip(this)
-        releaseWakeLock()
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
-        AppLog.i("SERVICE", "SmartDriveService остановлен")
         super.onDestroy()
-    }
-
-    private fun acquireWakeLock() {
-        runCatching {
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmartDrive::ServiceLock").apply {
-                setReferenceCounted(false)
-                acquire(12 * 60 * 60 * 1000L)
-            }
+        if (activeInstance === this) {
+            activeInstance = null
         }
+        mainHandler.removeCallbacks(uiRefreshRunnable)
+        stopInspectorVideoRecording()
+        stopVoiceEngineInternal()
+        ProDriveFeaturesManager.shutdown()
+        clearOverlayReferences()
+        overlayGuard.removeSafely()
+        removeTopTickerOverlaySafely()
+        runCatching { locationManager?.removeUpdates(gpsListener) }
+        runCatching { unregisterReceiver(systemVolumeReceiver) }
+        runCatching { unregisterReceiver(screenUnlockReceiver) }
+        runCatching { unregisterReceiver(projectionHardwareReceiver) }
+        volumeObserver?.let { runCatching { contentResolver.unregisterContentObserver(it) } }
+        AppLog.i("SERVICE", "SmartDriveService остановлен")
     }
 
-    private fun releaseWakeLock() {
-        runCatching {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
-        }
+    private fun clearOverlayReferences() {
+        overlayRootView = null
+        controlsRowView = null
+        dragHandleTextView = null
+        volumeTextView = null
+        muteButtonView = null
+        lockButtonView = null
+        stopButtonView = null
+        trackTickerTextView = null
+        trackTickerDividerView = null
+        overlayIconButtons.clear()
+        overlayTextButtons.clear()
+        spacedControlViews.clear()
+        lastShownTrackTitle = ""
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Smart Drive Suite Background",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Управление громкостью, ассистентом и телеметрией"
-                setShowBadge(false)
-            }
-            nm.createNotificationChannel(channel)
-        }
+    private fun startVoiceEngineInternal() {
+        val engine = voiceEngine ?: OfflineVoiceEngine(applicationContext).also { voiceEngine = it }
+        engine.start()
+        isVoiceEngineStarted = true
     }
 
-    private fun startForegroundSafely() {
-        val openIntent = Intent(this, MainActivity::class.java)
-        val pi = PendingIntent.getActivity(
-            this, 0, openIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Smart Drive Suite")
-            .setContentText(AppStrings.tr("Фоновый контроль звука, GPS и ассистента активен", "Background audio, GPS & assistant active"))
-            .setSmallIcon(R.drawable.ic_app_launcher)
-            .setContentIntent(pi)
-            .setOngoing(true)
-            .build()
+    private fun stopVoiceEngineInternal() {
+        voiceEngine?.stop()
+        isVoiceEngineStarted = false
+    }
 
+    private fun isExternalVoiceBusy(): Boolean {
+        if (VoiceSessionBridge.isBusy) return true
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val mode = am.mode
+        return mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION ||
+            mode == AudioManager.MODE_RINGTONE
+    }
+
+    private fun startForegroundCompat() {
+        val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+
+            val hasLocation = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (hasLocation) {
+                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            }
+
+            if (SettingsStore.voiceAssistantEnabled &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            ) {
+                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+
+            if (SettingsStore.isInspectorRecordingNow &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            ) {
+                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            }
+
             try {
-                var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                    ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                ) {
-                    types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                startForeground(NOTIF_ID, notification, fgsType)
+            } catch (e: Exception) {
+                AppLog.w("SERVICE", "Откат FGS-типа на mediaPlayback: ${e.message}")
+                runCatching {
+                    startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
                 }
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                }
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                    types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-                }
-                startForeground(NOTIF_ID, notif, types)
-            } catch (_: Exception) {
-                startForeground(NOTIF_ID, notif)
             }
         } else {
-            startForeground(NOTIF_ID, notif)
+            startForeground(NOTIF_ID, notification)
         }
     }
 
-    @SuppressLint("MissingPermission")
+    private fun registerSystemReceivers() {
+        val volFilter = IntentFilter().apply {
+            addAction("android.media.VOLUME_CHANGED_ACTION")
+            addAction("com.fyt.systemui.action.VOLUME_CHANGED")
+            addAction("com.syu.ms.action.VOLUME_CHANGED")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(systemVolumeReceiver, volFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(systemVolumeReceiver, volFilter)
+        }
+
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(screenUnlockReceiver, screenFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(screenUnlockReceiver, screenFilter)
+        }
+
+        val projectionFilter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_ACCESSORY_ATTACHED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction("android.net.wifi.WIFI_AP_STATE_CHANGED")
+            addAction(CarProjectionManager.ACTION_USB_PERMISSION)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(projectionHardwareReceiver, projectionFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(projectionHardwareReceiver, projectionFilter)
+        }
+
+        volumeObserver = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                VolumeController.onExternalVolumeChanged(this@SmartDriveService)
+                updateOverlayVolumeText()
+            }
+        }
+        runCatching {
+            contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, volumeObserver!!)
+        }
+    }
+
     private fun startGpsTracking() {
-        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!hasFine && !hasCoarse) {
+        val fineGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarseGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fineGranted && !coarseGranted) {
             AppLog.w("GPS", "Нет разрешения на геолокацию")
             return
         }
-        val lm = locationManager ?: return
-        runCatching {
-            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1f, locationListener, Looper.getMainLooper())
-            }
-            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 5f, locationListener, Looper.getMainLooper())
-            }
-            val last = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-            if (last != null) {
-                locationListener.onLocationChanged(last)
-            }
-            AppLog.i("GPS", "GPS мониторинг скорости и пробега активирован")
-        }.onFailure {
-            AppLog.e("GPS", "Ошибка запуска GPS: ${it.message}")
-        }
-    }
-
-    private fun syncSystemVolume() {
-        if (isAudioDucked) return
-
-        val sysVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        if (sysVol != currentVolume) {
-            currentVolume = sysVol
-            isMuted = sysVol == 0
-            if (sysVol != lastAutoVolumeApplied && sysVol > 0) {
-                baseSpeedVolume = sysVol
-            }
-        }
-    }
-
-    private fun changeVolumeBy(delta: Int) {
-        if (isAudioDucked) {
-            restoreAudioAfterVoice()
-        }
-        maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val target = (cur + delta).coerceIn(0, maxVolume)
-        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-        currentVolume = target
-        isMuted = target == 0
-        if (target > 0) {
-            baseSpeedVolume = target
-            preMuteVolume = target
-        }
-        lastAutoVolumeApplied = target
-    }
-
-    private fun toggleMute() {
-        if (isAudioDucked) {
-            restoreAudioAfterVoice()
-        }
-        val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        if (cur > 0) {
-            preMuteVolume = cur
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
-            currentVolume = 0
-            isMuted = true
-        } else {
-            val restore = preMuteVolume.coerceIn(1, maxVolume)
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, restore, 0)
-            currentVolume = restore
-            baseSpeedVolume = restore
-            isMuted = false
-        }
-    }
-
-    private fun applySpeedVolumeControl(speedKmh: Float) {
-        if (!SettingsStore.speedVolumeEnabled || isMuted || isAudioDucked) return
-        val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        if (cur == 0) return
-
-        if (baseSpeedVolume <= 0) baseSpeedVolume = cur
-
-        val sensitivity = SettingsStore.speedSensitivity.coerceIn(1, 10)
-        val boost = when {
-            speedKmh < 30f -> 0
-            speedKmh < 55f -> ((sensitivity * 0.25f).roundToInt()).coerceAtLeast(1)
-            speedKmh < 80f -> ((sensitivity * 0.50f).roundToInt()).coerceAtLeast(1)
-            speedKmh < 105f -> ((sensitivity * 0.75f).roundToInt()).coerceAtLeast(2)
-            else -> sensitivity
-        }
-
-        val target = (baseSpeedVolume + boost).coerceIn(1, maxVolume)
-        if (target != cur) {
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-            currentVolume = target
-            lastAutoVolumeApplied = target
-        }
-    }
-
-    private fun duckAudioForVoice() {
-        if (!SettingsStore.voiceDuckingEnabled) return
-
-        maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val currentMusicVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-
-        if (!isAudioDucked) {
-            preDuckVolume = currentMusicVol
-            isAudioDucked = true
-        }
-
-        val targetDuckVol = if (currentMusicVol > MIN_VOICE_DUCK_VOLUME) {
-            val ratio = (SettingsStore.voiceDuckingPercent.coerceIn(5, 70)) / 100f
-            (currentMusicVol * ratio).roundToInt().coerceIn(MIN_VOICE_DUCK_VOLUME, currentMusicVol)
-        } else {
-            currentMusicVol
-        }
-
-        if (targetDuckVol < currentMusicVol) {
-            runCatching {
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetDuckVol, 0)
-                currentVolume = targetDuckVol
-            }
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(attrs)
-                .setWillPauseWhenDucked(false)
-                .build()
-            voiceFocusRequest = req
-            runCatching { audioManager.requestAudioFocus(req) }
-        } else {
-            @Suppress("DEPRECATION")
-            runCatching {
-                audioManager.requestAudioFocus(
-                    null,
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-                )
-            }
-        }
-    }
-
-    private fun restoreAudioAfterVoice() {
-        if (!isAudioDucked) return
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            voiceFocusRequest?.let { req ->
-                runCatching { audioManager.abandonAudioFocusRequest(req) }
-            }
-            voiceFocusRequest = null
-        } else {
-            @Suppress("DEPRECATION")
-            runCatching { audioManager.abandonAudioFocus(null) }
-        }
-
-        val restoreVol = preDuckVolume
-        isAudioDucked = false
-        preDuckVolume = -1
-
-        if (restoreVol > 0 && !isMuted) {
-            val safeTarget = restoreVol.coerceIn(1, maxVolume)
-            runCatching {
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, safeTarget, 0)
-                currentVolume = safeTarget
-                lastAutoVolumeApplied = safeTarget
-            }
-        }
-    }
-
-    private fun sendMediaKey(keyCode: Int) {
-        val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
-        val controllers: List<MediaController> = runCatching {
-            msm?.getActiveSessions(null).orEmpty()
-        }.getOrDefault(emptyList())
-
-        val activeCtrl = controllers.firstOrNull {
-            it.playbackState?.state == PlaybackState.STATE_PLAYING
-        } ?: controllers.firstOrNull()
-
-        if (activeCtrl != null) {
-            when (keyCode) {
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                    if (activeCtrl.playbackState?.state == PlaybackState.STATE_PLAYING) {
-                        activeCtrl.transportControls.pause()
-                    } else {
-                        activeCtrl.transportControls.play()
-                    }
-                    return
-                }
-                KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                    activeCtrl.transportControls.skipToNext()
-                    return
-                }
-                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                    activeCtrl.transportControls.skipToPrevious()
-                    return
-                }
-            }
-        }
-
-        val down = KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
-        val up = KeyEvent(KeyEvent.ACTION_UP, keyCode)
-        audioManager.dispatchMediaKeyEvent(down)
-        audioManager.dispatchMediaKeyEvent(up)
-    }
-
-    private fun initTts() {
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val locale = if (SettingsStore.appLanguage == "en") Locale.US else Locale("ru", "RU")
-                tts?.language = locale
-                tts?.setSpeechRate(SettingsStore.ttsSpeed)
-                tts?.setPitch(SettingsStore.ttsPitch)
-                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        mainHandler.post { duckAudioForVoice() }
-                    }
-
-                    override fun onDone(utteranceId: String?) {
-                        mainHandler.post {
-                            restoreAudioAfterVoice()
-                            isVoiceActive = false
-                            voiceStatusText = ""
-                            if (SettingsStore.voiceAssistantEnabled) {
-                                startWakeWordLoop()
-                            }
-                        }
-                    }
-
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {
-                        mainHandler.post {
-                            restoreAudioAfterVoice()
-                            isVoiceActive = false
-                            voiceStatusText = ""
-                            if (SettingsStore.voiceAssistantEnabled) {
-                                startWakeWordLoop()
-                            }
-                        }
-                    }
-                })
-                ttsReady = true
-            }
-        }
-    }
-
-    private fun speak(text: String) {
-        if (text.isBlank()) {
-            restoreAudioAfterVoice()
-            return
-        }
-        AppLog.i("TTS", "Ответ: $text")
-        isVoiceActive = true
-        voiceStatusText = text
-        duckAudioForVoice()
-
-        if (ttsReady && tts != null) {
-            tts?.setSpeechRate(SettingsStore.ttsSpeed)
-            tts?.setPitch(SettingsStore.ttsPitch)
-            val params = Bundle().apply {
-                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
-            }
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "utt_${System.currentTimeMillis()}")
-        } else {
-            Toast.makeText(this, text, Toast.LENGTH_LONG).show()
-            mainHandler.postDelayed({
-                restoreAudioAfterVoice()
-                isVoiceActive = false
-                voiceStatusText = ""
-                if (SettingsStore.voiceAssistantEnabled) startWakeWordLoop()
-            }, 3500L)
-        }
-    }
-
-    private fun startWakeWordLoop() {
-        if (!SettingsStore.voiceAssistantEnabled) return
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            return
-        }
-        if (isCommandListening) return
-
-        mainHandler.post {
-            runCatching {
-                destroySpeechRecognizer()
-                if (!SpeechRecognizer.isRecognitionAvailable(this)) return@runCatching
-
-                isWakeWordLoopActive = true
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                    setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) {}
-                        override fun onBeginningOfSpeech() {}
-                        override fun onRmsChanged(rmsdB: Float) {}
-                        override fun onBufferReceived(buffer: ByteArray?) {}
-                        override fun onEndOfSpeech() {}
-
-                        override fun onError(error: Int) {
-                            isWakeWordLoopActive = false
-                            if (SettingsStore.voiceAssistantEnabled && !isCommandListening) {
-                                mainHandler.postDelayed({ startWakeWordLoop() }, 1200L)
-                            }
-                        }
-
-                        override fun onResults(results: Bundle?) {
-                            isWakeWordLoopActive = false
-                            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                            val wake = SettingsStore.wakeWord.trim().lowercase()
-                            val matchedText = matches.firstOrNull { wake.isNotEmpty() && it.lowercase().contains(wake) }
-
-                            if (matchedText != null) {
-                                val afterWake = matchedText.lowercase().substringAfter(wake).trim()
-                                if (afterWake.length > 2) {
-                                    duckAudioForVoice()
-                                    processVoiceCommand(afterWake)
-                                } else {
-                                    startDirectVoiceCommand()
-                                }
-                            } else if (SettingsStore.voiceAssistantEnabled) {
-                                mainHandler.postDelayed({ startWakeWordLoop() }, 500L)
-                            }
-                        }
-
-                        override fun onPartialResults(partialResults: Bundle?) {
-                            val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                            val wake = SettingsStore.wakeWord.trim().lowercase()
-                            if (wake.isNotEmpty() && partial.any { it.lowercase().contains(wake) }) {
-                                duckAudioForVoice()
-                                isVoiceActive = true
-                                voiceStatusText = AppStrings.tr("Слушаю...", "Listening...")
-                            }
-                        }
-
-                        override fun onEvent(eventType: Int, params: Bundle?) {}
-                    })
-                }
-
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (SettingsStore.appLanguage == "en") "en-US" else "ru-RU")
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                }
-                speechRecognizer?.startListening(intent)
-            }
-        }
-    }
-
-    private fun startDirectVoiceCommand() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            Toast.makeText(this, AppStrings.tr("Нет разрешения на микрофон", "Microphone permission missing"), Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        mainHandler.post {
-            isWakeWordLoopActive = false
-            isCommandListening = true
-            isVoiceActive = true
-            voiceStatusText = AppStrings.tr("Слушаю команду...", "Listening for command...")
-
-            duckAudioForVoice()
-
-            destroySpeechRecognizer()
-            if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-                isCommandListening = false
-                isVoiceActive = false
-                restoreAudioAfterVoice()
-                return@post
-            }
-
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {
-                        voiceStatusText = AppStrings.tr("Говорите...", "Speak now...")
-                    }
-
-                    override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {
-                        voiceStatusText = AppStrings.tr("Обработка...", "Processing...")
-                    }
-
-                    override fun onError(error: Int) {
-                        isCommandListening = false
-                        isVoiceActive = false
-                        voiceStatusText = ""
-                        restoreAudioAfterVoice()
-                        if (SettingsStore.voiceAssistantEnabled) {
-                            mainHandler.postDelayed({ startWakeWordLoop() }, 1000L)
-                        }
-                    }
-
-                    override fun onResults(results: Bundle?) {
-                        isCommandListening = false
-                        val cmd = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                        if (cmd.isNotBlank()) {
-                            processVoiceCommand(cmd)
-                        } else {
-                            isVoiceActive = false
-                            restoreAudioAfterVoice()
-                            if (SettingsStore.voiceAssistantEnabled) startWakeWordLoop()
-                        }
-                    }
-
-                    override fun onPartialResults(partialResults: Bundle?) {
-                        val txt = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                        if (!txt.isNullOrBlank()) voiceStatusText = txt
-                    }
-
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-                })
-            }
-
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (SettingsStore.appLanguage == "en") "en-US" else "ru-RU")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            }
-            speechRecognizer?.startListening(intent)
-        }
-    }
-
-    private fun destroySpeechRecognizer() {
-        runCatching {
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-        }
-        speechRecognizer = null
-    }
-
-    private fun stopVoiceRecognition() {
-        isWakeWordLoopActive = false
-        isCommandListening = false
-        isVoiceActive = false
-        voiceStatusText = ""
-        restoreAudioAfterVoice()
-        destroySpeechRecognizer()
-    }
-
-    private fun processVoiceCommand(rawCommand: String) {
-        val cmd = rawCommand.trim().lowercase()
-        AppLog.i("VOICE", "Распознана команда: $cmd")
-        voiceStatusText = rawCommand
-
-        when {
-            cmd.contains("громче") || cmd.contains("прибавь") || cmd.contains("volume up") -> {
-                restoreAudioAfterVoice()
-                changeVolumeBy(2)
-                speak(AppStrings.tr("Прибавил громкость", "Volume increased"))
-            }
-            cmd.contains("тише") || cmd.contains("убавь") || cmd.contains("volume down") -> {
-                restoreAudioAfterVoice()
-                changeVolumeBy(-2)
-                speak(AppStrings.tr("Убавил громкость", "Volume decreased"))
-            }
-            cmd.contains("выключи звук") || cmd.contains("без звука") || cmd.contains("mute") -> {
-                restoreAudioAfterVoice()
-                if (!isMuted) toggleMute()
-                isVoiceActive = false
-                voiceStatusText = ""
-                if (SettingsStore.voiceAssistantEnabled) startWakeWordLoop()
-            }
-            cmd.contains("включи звук") || cmd.contains("верни звук") || cmd.contains("unmute") -> {
-                restoreAudioAfterVoice()
-                if (isMuted) toggleMute()
-                speak(AppStrings.tr("Звук включён", "Sound unmuted"))
-            }
-            cmd.contains("следующий") || cmd.contains("дальше") || cmd.contains("next") -> {
-                sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-                speak(AppStrings.tr("Следующий трек", "Next track"))
-            }
-            cmd.contains("предыдущий") || cmd.contains("назад") || cmd.contains("previous") -> {
-                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-                speak(AppStrings.tr("Предыдущий трек", "Previous track"))
-            }
-            cmd.contains("пауза") || cmd.contains("стоп") || cmd.contains("pause") -> {
-                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-                restoreAudioAfterVoice()
-                isVoiceActive = false
-                voiceStatusText = ""
-                if (SettingsStore.voiceAssistantEnabled) startWakeWordLoop()
-            }
-            cmd.contains("играй") || cmd.contains("продолжи") || cmd.contains("музык") || cmd.contains("play") -> {
-                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-                restoreAudioAfterVoice()
-                isVoiceActive = false
-                voiceStatusText = ""
-                if (SettingsStore.voiceAssistantEnabled) startWakeWordLoop()
-            }
-            cmd.contains("инспектор") || cmd.contains("запись") || cmd.contains("inspector") -> {
-                startInspectorRecording(preferVideo = true)
-                speak(AppStrings.tr("Режим инспектора активирован, запись начата", "Inspector mode activated, recording started"))
-            }
-            cmd.contains("раздач") || cmd.contains("точку доступа") || cmd.contains("wi-fi") || cmd.contains("hotspot") -> {
-                HotspotController.triggerHotspotToggle(this)
-                speak(AppStrings.tr("Переключаю точку доступа Wi-Fi", "Toggling Wi-Fi hotspot"))
-            }
-            cmd.contains("зеркало") || cmd.contains("airplay") || cmd.contains("повтор экрана") || cmd.contains("mirror") -> {
-                val ok = CarProjectionManager.connectIphoneMirror(this, isAuto = false)
-                speak(
-                    if (ok) AppStrings.tr("Включаю зеркало iPhone. Нажмите повтор экрана на телефоне", "Opening iPhone Mirror. Tap Screen Mirroring on your iPhone")
-                    else AppStrings.tr("Не удалось запустить режим зеркала", "Unable to start iPhone Mirror")
-                )
-            }
-            cmd.contains("android auto") || cmd.contains("андроид авто") -> {
-                val ok = CarProjectionManager.connectAndroidAuto(this, isAuto = false)
-                speak(
-                    if (ok) AppStrings.tr("Запускаю Android Auto", "Launching Android Auto")
-                    else AppStrings.tr("Не удалось запустить Android Auto", "Unable to start Android Auto")
-                )
-            }
-            cmd.contains("carplay") || cmd.contains("карплей") -> {
-                val ok = CarProjectionManager.connectCarPlay(this, isAuto = false)
-                if (ok) {
-                    speak(AppStrings.tr("Запускаю Apple CarPlay", "Launching Apple CarPlay"))
-                } else {
-                    CarProjectionManager.connectIphoneMirror(this, isAuto = false)
-                    speak(AppStrings.tr("Штатного CarPlay нет, открываю зеркало iPhone", "No native CarPlay, opening iPhone Mirror"))
-                }
-            }
-            cmd.contains("пробег") || cmd.contains("поездк") || cmd.contains("сколько проехал") -> {
-                val dist = String.format(Locale.US, "%.1f", TripRepository.todayDistanceKm)
-                speak(AppStrings.tr("Сегодня вы проехали $dist километров", "Today you drove $dist kilometers"))
-            }
-            cmd.contains("маршрут") || cmd.contains("поехали") || cmd.contains("навигатор") -> {
-                val dest = cmd
-                    .replace("построй маршрут", "")
-                    .replace("маршрут до", "")
-                    .replace("маршрут", "")
-                    .replace("поехали в", "")
-                    .replace("поехали", "")
-                    .replace("навигатор", "")
-                    .trim()
-                openNavigation(dest)
-                speak(
-                    if (dest.isNotEmpty()) AppStrings.tr("Строю маршрут: $dest", "Navigating to $dest")
-                    else AppStrings.tr("Открываю навигатор", "Opening navigation")
-                )
-            }
-            else -> {
-                if (SettingsStore.aiOnlineFallbackEnabled) {
-                    voiceStatusText = AppStrings.tr("Спрашиваю ИИ...", "Asking AI...")
-                    Thread {
-                        val reply = OnlineAssistantClient.askAssistant(
-                            query = rawCommand,
-                            speedKmh = currentSpeedKmh,
-                            todayKm = TripRepository.todayDistanceKm
-                        )
-                        mainHandler.post { speak(reply) }
-                    }.start()
-                } else {
-                    speak(AppStrings.tr("Команда не распознана. Включите онлайн ИИ в настройках.", "Command not recognized. Enable online AI in settings."))
-                }
-            }
-        }
-    }
-
-    private fun openNavigation(destination: String) {
-        val uri = if (destination.isNotEmpty()) {
-            Uri.parse("geo:0,0?q=${Uri.encode(destination)}")
-        } else {
-            Uri.parse("geo:0,0")
-        }
-        val mapIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { startActivity(mapIntent) }.onFailure {
-            AppLog.e("NAV", "Не найдено приложение навигации")
-        }
-    }
-
-    private fun startInspectorRecording(preferVideo: Boolean) {
-        if (isRecordingInspector) return
-
-        val hasAudio = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val hasCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-
-        if (!hasAudio) {
-            Toast.makeText(this, AppStrings.tr("Нет разрешения на микрофон для записи!", "Microphone permission required!"), Toast.LENGTH_LONG).show()
-            return
-        }
-
-        val dir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "InspectorRecords").apply { mkdirs() }
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-
-        isRecordingInspector = true
-        showInspectorOverlay()
-
-        if (preferVideo && hasCamera) {
-            val outFile = File(dir, "INSPECTOR_VID_$stamp.mp4")
-            currentRecordingFile = outFile
-            isAudioOnlyRecording = false
-            inspectorStatusText = AppStrings.tr("ЗАПИСЬ ВИДЕО + АУДИО (Камера ГУ)", "RECORDING VIDEO + AUDIO (HU Camera)")
-            startCamera2VideoRecording(outFile)
-        } else {
-            val outFile = File(dir, "INSPECTOR_AUD_$stamp.m4a")
-            currentRecordingFile = outFile
-            isAudioOnlyRecording = true
-            inspectorStatusText = AppStrings.tr("ЗАПИСЬ АУДИО-ДОКАЗАТЕЛЬСТВА", "RECORDING AUDIO EVIDENCE")
-            startAudioOnlyRecording(outFile)
-        }
-
-        mainHandler.removeCallbacks(stopInspectorRunnable)
-        mainHandler.postDelayed(stopInspectorRunnable, 180_000L)
-    }
-
-    private fun startAudioOnlyRecording(outFile: File) {
-        runCatching {
-            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                MediaRecorder(this)
-            } else {
-                @Suppress("DEPRECATION")
-                MediaRecorder()
-            }
-            recorder.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioEncodingBitRate(128_000)
-                setAudioSamplingRate(44_100)
-                setOutputFile(outFile.absolutePath)
-                prepare()
-                start()
-            }
-            mediaRecorder = recorder
-            AppLog.i("INSPECTOR", "Аудиозапись запущена: ${outFile.name}")
-        }.onFailure {
-            AppLog.e("INSPECTOR", "Ошибка старта аудиозаписи: ${it.message}")
-            isRecordingInspector = false
-            removeInspectorOverlay()
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun startCamera2VideoRecording(outFile: File) {
         try {
-            val camManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            val camId = camManager.cameraIdList.firstOrNull { id ->
-                val facing = camManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
-                facing == CameraCharacteristics.LENS_FACING_FRONT
-            } ?: camManager.cameraIdList.firstOrNull()
-
-            if (camId == null) {
-                AppLog.w("INSPECTOR", "Камеры не обнаружены, переключение на аудиозапись")
-                isAudioOnlyRecording = true
-                inspectorStatusText = AppStrings.tr("Камера не найдена — пишем АУДИО", "No camera found — recording AUDIO")
-                startAudioOnlyRecording(outFile)
-                return
+            locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            if (locationManager?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true) {
+                locationManager?.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1.0f, gpsListener)
             }
-
-            cameraThread = HandlerThread("InspectorCameraThread").apply { start() }
-            cameraHandler = Handler(cameraThread!!.looper)
-
-            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                MediaRecorder(this)
-            } else {
-                @Suppress("DEPRECATION")
-                MediaRecorder()
+            if (locationManager?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) == true) {
+                locationManager?.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2500L, 5.0f, gpsListener)
             }
-            recorder.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
-                setVideoSource(MediaRecorder.VideoSource.SURFACE)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setOutputFile(outFile.absolutePath)
-                setVideoEncodingBitRate(3_500_000)
-                setVideoFrameRate(24)
-                setVideoSize(1280, 720)
-                setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                prepare()
+            if (SettingsStore.lastLatitude == null || SettingsStore.lastLongitude == null) {
+                val lastLoc = listOf(
+                    LocationManager.GPS_PROVIDER,
+                    LocationManager.NETWORK_PROVIDER,
+                    LocationManager.PASSIVE_PROVIDER
+                ).firstNotNullOfOrNull { provider ->
+                    runCatching { locationManager?.getLastKnownLocation(provider) }.getOrNull()
+                }
+                if (lastLoc != null) {
+                    SettingsStore.lastLatitude = lastLoc.latitude
+                    SettingsStore.lastLongitude = lastLoc.longitude
+                }
             }
-            mediaRecorder = recorder
-
-            camManager.openCamera(camId, object : CameraDevice.StateCallback() {
-                override fun onOpened(camera: CameraDevice) {
-                    cameraDevice = camera
-                    val surface: Surface = recorder.surface
-                    val reqBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                        addTarget(surface)
-                    }
-                    @Suppress("DEPRECATION")
-                    camera.createCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
-                        override fun onConfigured(session: CameraCaptureSession) {
-                            cameraSession = session
-                            session.setRepeatingRequest(reqBuilder.build(), null, cameraHandler)
-                            recorder.start()
-                            AppLog.i("INSPECTOR", "Видеозапись инспектора запущена: ${outFile.name}")
-                        }
-
-                        override fun onConfigureFailed(session: CameraCaptureSession) {
-                            AppLog.e("INSPECTOR", "Ошибка конфигурации камеры, откат на аудио")
-                            isAudioOnlyRecording = true
-                            startAudioOnlyRecording(outFile)
-                        }
-                    }, cameraHandler)
-                }
-
-                override fun onDisconnected(camera: CameraDevice) {
-                    camera.close()
-                }
-
-                override fun onError(camera: CameraDevice, error: Int) {
-                    camera.close()
-                    AppLog.e("INSPECTOR", "Ошибка камеры ($error), откат на аудио")
-                    mainHandler.post {
-                        isAudioOnlyRecording = true
-                        startAudioOnlyRecording(outFile)
-                    }
-                }
-            }, cameraHandler)
         } catch (e: Exception) {
-            AppLog.e("INSPECTOR", "Исключение Camera2: ${e.message}, пишем аудио")
-            isAudioOnlyRecording = true
-            startAudioOnlyRecording(outFile)
+            AppLog.e("GPS", "Ошибка запуска GPS: ${e.message}")
         }
     }
 
-    private fun stopInspectorRecording() {
-        mainHandler.removeCallbacks(stopInspectorRunnable)
-        if (!isRecordingInspector) return
-        isRecordingInspector = false
+    private fun syncVoiceAssistantState() {
+        val shouldListen = SettingsStore.voiceAssistantEnabled &&
+            !SettingsStore.isInspectorRecordingNow &&
+            !isExternalVoiceBusy() &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-        runCatching { cameraSession?.stopRepeating(); cameraSession?.close() }
-        cameraSession = null
-        runCatching { cameraDevice?.close() }
-        cameraDevice = null
-        runCatching { cameraThread?.quitSafely() }
-        cameraThread = null
-
-        runCatching {
-            mediaRecorder?.stop()
-            mediaRecorder?.release()
-        }
-        mediaRecorder = null
-
-        val savedName = currentRecordingFile?.name ?: ""
-        removeInspectorOverlay()
-        if (savedName.isNotEmpty()) {
-            AppLog.i("INSPECTOR", "Файл сохранён: $savedName")
-            Toast.makeText(
-                this,
-                AppStrings.tr("Запись сохранена: $savedName", "Saved: $savedName"),
-                Toast.LENGTH_LONG
-            ).show()
+        if (shouldListen) {
+            if (!isVoiceEngineStarted) {
+                startForegroundCompat()
+                startVoiceEngineInternal()
+            }
+        } else {
+            if (isVoiceEngineStarted) {
+                stopVoiceEngineInternal()
+            }
         }
     }
 
-    private fun showInspectorOverlay() {
-        if (!Settings.canDrawOverlays(this)) return
-        if (inspectorView != null) return
+    private fun buildOverlayStyleKey(isNight: Boolean): String {
+        return "${isNight}_${SettingsStore.overlayScale}_${SettingsStore.overlayIconSizeDp}_" +
+            "${SettingsStore.overlayButtonSpacingDp}_${SettingsStore.overlayAlpha}_" +
+            "${SettingsStore.overlayLocked}_${SettingsStore.overlaySnapAnchor?.name}_" +
+            "${SettingsStore.overlayX}_${SettingsStore.overlayY}"
+    }
 
-        val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    private fun syncOverlayState(forceStyleUpdate: Boolean = false) {
+        val isNight = SettingsStore.resolveIsNight(this)
+        val isPlaying = MediaControlManager.isAnyMusicPlaying(this) || SettingsStore.isTrackPlaying
+        if (!SettingsStore.isOverlayVisible || !Settings.canDrawOverlays(this)) {
+            clearOverlayReferences()
+            overlayGuard.removeSafely()
+            removeTopTickerOverlaySafely()
+            lastOverlayStructureKey = ""
+            lastOverlayStyleKey = ""
+            lastTopTickerStyleKey = ""
+            return
+        }
+
+        val hasTicker = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL &&
+            SettingsStore.showTrackTicker &&
+            isPlaying &&
+            SettingsStore.currentTrackTitle.isNotBlank()
+
+        val structureKey = "${SettingsStore.overlayOrientation.name}_${isPlaying}_${hasTicker}_${SettingsStore.appLanguage}"
+        val styleKey = buildOverlayStyleKey(isNight)
+
+        if (structureKey != lastOverlayStructureKey || !overlayGuard.isShowing) {
+            lastOverlayStructureKey = structureKey
+            lastOverlayStyleKey = styleKey
+            overlayGuard.showOrUpdate(
+                viewFactory = { buildFloatingOverlayView(isNight, isPlaying) },
+                x = SettingsStore.overlayX,
+                y = SettingsStore.overlayY,
+                snapAnchor = SettingsStore.overlaySnapAnchor,
+                forceRecreate = true
+            )
+            updateOverlayVolumeText()
+        } else if (forceStyleUpdate || styleKey != lastOverlayStyleKey) {
+            lastOverlayStyleKey = styleKey
+            applyLiveOverlayStyling(isNight)
+            val updated = overlayGuard.requestRelayout(
+                x = SettingsStore.overlayX,
+                y = SettingsStore.overlayY,
+                snapAnchor = SettingsStore.overlaySnapAnchor
+            )
+            SettingsStore.overlayX = updated.first
+            SettingsStore.overlayY = updated.second
+        }
+
+        syncTopTickerOverlayState(isNight, isPlaying, forceStyleUpdate)
+    }
+
+    private fun computeHorizontalTickerWidthPx(scale: Float): Int {
+        val btnSize = dp(SettingsStore.overlayIconSizeDp * scale)
+        val spacing = dp(SettingsStore.overlayButtonSpacingDp * scale)
+        val approxRowWidth = (btnSize * 7) + (spacing * 6)
+        val screenMax = (resources.displayMetrics.widthPixels * 0.72f).roundToInt()
+        return approxRowWidth.coerceIn(dp(200 * scale), screenMax.coerceAtLeast(dp(220)))
+    }
+
+    private fun applyLiveOverlayStyling(isNight: Boolean) {
+        val root = overlayRootView ?: return
+        val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
+        val scale = SettingsStore.overlayScale.coerceIn(0.6f, 2.5f)
+        val spacing = dp(SettingsStore.overlayButtonSpacingDp * scale)
+        val alphaInt = (SettingsStore.overlayAlpha * 255).roundToInt().coerceIn(64, 255)
+        val btnSize = dp(SettingsStore.overlayIconSizeDp * scale)
+
+        val fgNormal = if (isNight) Color.WHITE else Color.parseColor("#0F172A")
+        val fgMuted = if (isNight) Color.parseColor("#94A3B8") else Color.parseColor("#475569")
+        val accentColor = Color.parseColor(if (isNight) "#38BDF8" else "#2563EB")
+        val btnBgColor = if (isNight) Color.argb(45, 255, 255, 255) else Color.argb(30, 15, 23, 42)
+
+        val padH = dp(12 * scale)
+        val padV = dp(10 * scale)
+        root.setPadding(padH, padV, padH, padV)
+        root.background = GradientDrawable().apply {
+            if (isNight) {
+                setColor(Color.argb(alphaInt, 15, 23, 42))
+                setStroke(
+                    dp(1.2f),
+                    if (SettingsStore.overlayLocked) Color.argb(180, 245, 158, 11)
+                    else Color.argb(150, 56, 189, 248)
+                )
+            } else {
+                setColor(Color.argb(alphaInt, 248, 250, 252))
+                setStroke(
+                    dp(1.2f),
+                    if (SettingsStore.overlayLocked) Color.argb(190, 217, 119, 6)
+                    else Color.argb(170, 37, 99, 235)
+                )
+            }
+            cornerRadius = dp(20 * scale).toFloat()
+        }
+
+        dragHandleTextView?.apply {
+            setTextColor(if (SettingsStore.overlayLocked) Color.parseColor("#D97706") else fgMuted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * scale)
+            background = GradientDrawable().apply {
+                setColor(if (isNight) Color.argb(28, 255, 255, 255) else Color.argb(18, 15, 23, 42))
+                cornerRadius = dp(10 * scale).toFloat()
+            }
+            val w = if (isHoriz) dp(24 * scale) else btnSize
+            val h = if (isHoriz) btnSize else dp(22 * scale)
+            (layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.width = w
+                lp.height = h
+                layoutParams = lp
+            }
+        }
+
+        overlayIconButtons.forEachIndexed { index, btn ->
+            val pad = (btnSize * 0.24f).roundToInt()
+            btn.setPadding(pad, pad, pad, pad)
+            btn.background = GradientDrawable().apply {
+                setColor(btnBgColor)
+                cornerRadius = (btnSize / 2f)
+            }
+            when (btn) {
+                muteButtonView -> btn.setColorFilter(
+                    if (SettingsStore.isMuted) Color.parseColor("#EF4444") else fgNormal
+                )
+                lockButtonView -> {
+                    btn.setImageResource(
+                        if (SettingsStore.overlayLocked) R.drawable.ic_ov_pin_locked else R.drawable.ic_ov_pin_unlocked
+                    )
+                    btn.setColorFilter(
+                        if (SettingsStore.overlayLocked) Color.parseColor("#D97706") else fgMuted
+                    )
+                }
+                else -> btn.setColorFilter(if (index == 0) accentColor else fgNormal)
+            }
+            (btn.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.width = btnSize
+                lp.height = btnSize
+                btn.layoutParams = lp
+            }
+        }
+
+        overlayTextButtons.forEach { btn ->
+            btn.setTextColor(fgNormal)
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, (SettingsStore.overlayIconSizeDp * 0.56f) * scale)
+            btn.background = GradientDrawable().apply {
+                setColor(btnBgColor)
+                cornerRadius = (btnSize / 2f)
+            }
+            (btn.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.width = btnSize
+                lp.height = btnSize
+                btn.layoutParams = lp
+            }
+        }
+
+        stopButtonView?.apply {
+            setTextColor(fgNormal)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, (SettingsStore.overlayIconSizeDp * 0.42f) * scale)
+            background = GradientDrawable().apply {
+                setColor(btnBgColor)
+                cornerRadius = (btnSize / 2f)
+            }
+            (layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.width = btnSize
+                lp.height = btnSize
+                if (isHoriz) lp.marginEnd = spacing else lp.bottomMargin = spacing
+                layoutParams = lp
+            }
+        }
+
+        spacedControlViews.forEach { v ->
+            (v.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                if (isHoriz) {
+                    lp.marginEnd = spacing
+                    lp.bottomMargin = 0
+                } else {
+                    lp.bottomMargin = spacing
+                    lp.marginEnd = 0
+                }
+                v.layoutParams = lp
+            }
+        }
+
+        volumeTextView?.apply {
+            setTextColor(if (SettingsStore.isMuted) Color.parseColor("#EF4444") else fgNormal)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f * scale)
+            minWidth = dp(34 * scale)
+            (layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                if (isHoriz) {
+                    lp.marginStart = spacing / 2
+                    lp.marginEnd = spacing / 2
+                    lp.topMargin = 0
+                    lp.bottomMargin = 0
+                } else {
+                    lp.topMargin = spacing / 2
+                    lp.bottomMargin = spacing / 2
+                    lp.marginStart = 0
+                    lp.marginEnd = 0
+                }
+                layoutParams = lp
+            }
+        }
+
+        val tickerW = computeHorizontalTickerWidthPx(scale)
+
+        trackTickerDividerView?.apply {
+            setBackgroundColor(if (isNight) Color.argb(65, 56, 189, 248) else Color.argb(60, 37, 99, 235))
+            (layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.width = tickerW
+                lp.topMargin = dp(6 * scale)
+                lp.bottomMargin = dp(5 * scale)
+                layoutParams = lp
+            }
+        }
+
+        trackTickerTextView?.apply {
+            setTextColor(if (isNight) Color.parseColor("#BAE6FD") else Color.parseColor("#1E3A8A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f * scale)
+            (layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.width = tickerW
+                layoutParams = lp
+            }
+            isSelected = true
+        }
+    }
+
+    private fun syncTopTickerOverlayState(
+        isNight: Boolean = SettingsStore.resolveIsNight(this),
+        isPlaying: Boolean = MediaControlManager.isAnyMusicPlaying(this) || SettingsStore.isTrackPlaying,
+        forceStyleUpdate: Boolean = false
+    ) {
+        val trackTitle = SettingsStore.currentTrackTitle.trim()
+        val showSeparateTopTicker = SettingsStore.isOverlayVisible &&
+            Settings.canDrawOverlays(this) &&
+            SettingsStore.overlayOrientation == OverlayOrientation.VERTICAL &&
+            SettingsStore.showTrackTicker &&
+            isPlaying &&
+            trackTitle.isNotBlank()
+
+        if (!showSeparateTopTicker) {
+            removeTopTickerOverlaySafely()
+            lastTopTickerStyleKey = ""
+            return
+        }
+
+        val topStyleKey = "${isNight}_${SettingsStore.overlayScale}_${SettingsStore.overlayAlpha}"
+        val existingContainer = topTickerView
+
+        if (existingContainer == null || existingContainer.windowToken == null) {
+            lastTopTickerStyleKey = topStyleKey
+            removeTopTickerOverlaySafely()
+            attachTopTickerOverlay(isNight)
+        } else if (forceStyleUpdate || topStyleKey != lastTopTickerStyleKey) {
+            lastTopTickerStyleKey = topStyleKey
+            applyLiveTopTickerStyling(isNight)
+        }
+
+        val formatted = "♪  $trackTitle"
+        val tv = topTickerTextView ?: return
+        if (tv.text?.toString() != formatted) {
+            tv.text = formatted
+            tv.isSelected = false
+            tv.post { tv.isSelected = true }
+        } else if (!tv.isSelected) {
+            tv.isSelected = true
+        }
+    }
+
+    private fun applyLiveTopTickerStyling(isNight: Boolean) {
+        val container = topTickerView ?: return
+        val tickerTv = topTickerTextView ?: return
+        val scale = SettingsStore.overlayScale.coerceIn(0.6f, 2.5f)
+        val alphaInt = (SettingsStore.overlayAlpha * 255).roundToInt().coerceIn(64, 255)
+        val fixedW = (resources.displayMetrics.widthPixels * 0.56f).roundToInt().coerceAtLeast(dp(200))
+
+        val padH = dp(14 * scale)
+        val padV = dp(7 * scale)
+        container.setPadding(padH, padV, padH, padV)
+        container.background = GradientDrawable().apply {
+            if (isNight) {
+                setColor(Color.argb(alphaInt, 15, 23, 42))
+                setStroke(dp(1.2f), Color.argb(175, 56, 189, 248))
+            } else {
+                setColor(Color.argb(alphaInt, 248, 250, 252))
+                setStroke(dp(1.2f), Color.argb(190, 37, 99, 235))
+            }
+            cornerRadius = dp(14 * scale).toFloat()
+        }
+
+        tickerTv.setTextColor(if (isNight) Color.parseColor("#E0F2FE") else Color.parseColor("#0F172A"))
+        tickerTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * scale)
+        (tickerTv.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            lp.width = fixedW
+            tickerTv.layoutParams = lp
+        }
+        tickerTv.isSelected = true
+
+        if (container.windowToken != null) {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            runCatching { wm.updateViewLayout(container, container.layoutParams) }
+        }
+    }
+
+    private fun attachTopTickerOverlay(isNight: Boolean) {
+        removeTopTickerOverlaySafely()
+
+        val scale = SettingsStore.overlayScale.coerceIn(0.6f, 2.5f)
+        val alphaInt = (SettingsStore.overlayAlpha * 255).roundToInt().coerceIn(64, 255)
+        val fixedW = (resources.displayMetrics.widthPixels * 0.56f).roundToInt().coerceAtLeast(dp(200))
+        val windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val padH = dp(14 * scale)
+            val padV = dp(7 * scale)
+            setPadding(padH, padV, padH, padV)
+            background = GradientDrawable().apply {
+                if (isNight) {
+                    setColor(Color.argb(alphaInt, 15, 23, 42))
+                    setStroke(dp(1.2f), Color.argb(175, 56, 189, 248))
+                } else {
+                    setColor(Color.argb(alphaInt, 248, 250, 252))
+                    setStroke(dp(1.2f), Color.argb(190, 37, 99, 235))
+                }
+                cornerRadius = dp(14 * scale).toFloat()
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                elevation = dp(8).toFloat()
+            }
+        }
+
+        val tickerTv = TextView(this).apply {
+            setTextColor(if (isNight) Color.parseColor("#E0F2FE") else Color.parseColor("#0F172A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * scale)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 1
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.MARQUEE
+            marqueeRepeatLimit = -1
+            isHorizontalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(14))
+            isSelected = true
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                fixedW,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        container.addView(tickerTv)
+
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
             @Suppress("DEPRECATION")
@@ -1249,441 +867,692 @@ class SmartDriveService : Service(), LifecycleOwner, SavedStateRegistryOwner {
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            layoutType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = 32
+            x = 0
+            y = dp(10)
         }
 
-        val view = ComposeView(this).apply {
-            setViewTreeLifecycleOwner(this@SmartDriveService)
-            setViewTreeSavedStateRegistryOwner(this@SmartDriveService)
-            setContent {
-                InspectorRecordingBanner(
-                    status = inspectorStatusText,
-                    onStop = { stopInspectorRecording() }
-                )
-            }
+        try {
+            windowManager.addView(container, params)
+            topTickerView = container
+            topTickerTextView = tickerTv
+        } catch (e: Exception) {
+            AppLog.w("OVERLAY", "Не удалось создать верхнюю бегущую строку: ${e.message}")
+            topTickerView = null
+            topTickerTextView = null
         }
-        inspectorView = view
-        runCatching { windowManager.addView(view, params) }
     }
 
-    private fun removeInspectorOverlay() {
-        inspectorView?.let { v ->
-            runCatching { windowManager.removeView(v) }
-        }
-        inspectorView = null
-    }
-
-    private fun setupOrUpdateOverlay() {
-        if (!SettingsStore.overlayEnabled || !Settings.canDrawOverlays(this)) {
-            removeOverlay()
-            return
-        }
-
-        if (overlayContainer == null) {
-            val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
-            }
-
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                layoutType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = SettingsStore.overlayX
-                y = SettingsStore.overlayY
-            }
-            overlayParams = params
-
-            val container = DraggableOverlayContainer(this)
-            val composeView = ComposeView(this).apply {
-                setViewTreeLifecycleOwner(this@SmartDriveService)
-                setViewTreeSavedStateRegistryOwner(this@SmartDriveService)
-                setContent {
-                    FloatingVolumeOverlayUi(
-                        currentVolume = currentVolume,
-                        maxVolume = maxVolume,
-                        isMuted = isMuted,
-                        speedKmh = currentSpeedKmh,
-                        isVoiceActive = isVoiceActive,
-                        voiceStatus = voiceStatusText,
-                        onVolumeUp = { changeVolumeBy(1) },
-                        onVolumeDown = { changeVolumeBy(-1) },
-                        onToggleMute = { toggleMute() },
-                        onPrevTrack = { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
-                        onPlayPause = { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) },
-                        onNextTrack = { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) },
-                        onVoiceClick = { startDirectVoiceCommand() },
-                        onOpenApp = {
-                            val open = Intent(this@SmartDriveService, MainActivity::class.java).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            startActivity(open)
-                        }
-                    )
+    private fun removeTopTickerOverlaySafely() {
+        val view = topTickerView
+        topTickerView = null
+        topTickerTextView = null
+        if (view != null) {
+            try {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                wm.removeViewImmediate(view)
+            } catch (_: Exception) {
+                runCatching {
+                    val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                    wm.removeView(view)
                 }
             }
-
-            container.addView(composeView)
-            overlayView = composeView
-            overlayContainer = container
-            runCatching { windowManager.addView(container, params) }
-        } else {
-            overlayParams?.let { p ->
-                p.x = SettingsStore.overlayX
-                p.y = SettingsStore.overlayY
-                runCatching { windowManager.updateViewLayout(overlayContainer, p) }
-            }
         }
     }
 
-    private fun removeOverlay() {
-        overlayContainer?.let { c ->
-            runCatching { windowManager.removeView(c) }
-        }
-        overlayContainer = null
-        overlayView = null
-        overlayParams = null
-    }
-
-    private inner class DraggableOverlayContainer(context: Context) : FrameLayout(context) {
+    private inner class DraggableOverlayContainer(context: Context) : LinearLayout(context) {
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
         private var initialX = 0
         private var initialY = 0
         private var initialTouchX = 0f
         private var initialTouchY = 0f
         private var isDragging = false
-        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-            when (ev.action) {
+            if (SettingsStore.overlayLocked) return false
+            when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    initialX = overlayParams?.x ?: 0
-                    initialY = overlayParams?.y ?: 0
+                    initialX = SettingsStore.overlayX
+                    initialY = SettingsStore.overlayY
                     initialTouchX = ev.rawX
                     initialTouchY = ev.rawY
                     isDragging = false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = ev.rawX - initialTouchX
-                    val dy = ev.rawY - initialTouchY
-                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
-                        if (!SettingsStore.overlayLocked || SettingsStore.overlaySwipesEnabled) {
-                            isDragging = true
-                            return true
-                        }
+                    val dx = (ev.rawX - initialTouchX).roundToInt()
+                    val dy = (ev.rawY - initialTouchY).roundToInt()
+                    if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        isDragging = true
+                        return true
                     }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isDragging = false
                 }
             }
             return false
         }
 
-        @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            val params = overlayParams ?: return false
-            when (event.action) {
-                MotionEvent.ACTION_MOVE -> {
-                    if (!SettingsStore.overlayLocked) {
-                        val dx = (event.rawX - initialTouchX).toInt()
-                        val dy = (event.rawY - initialTouchY).toInt()
-                        params.x = initialX + dx
-                        params.y = initialY + dy
-                        runCatching { windowManager.updateViewLayout(this, params) }
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    val totalDx = event.rawX - initialTouchX
-                    val totalDy = event.rawY - initialTouchY
-                    if (SettingsStore.overlaySwipesEnabled && SettingsStore.overlayLocked) {
-                        if (abs(totalDx) > 70f && abs(totalDx) > abs(totalDy)) {
-                            if (totalDx > 0) {
-                                sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-                            } else {
-                                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-                            }
-                        }
-                    } else if (!SettingsStore.overlayLocked && isDragging) {
-                        SettingsStore.overlayX = params.x
-                        SettingsStore.overlayY = params.y
-                        SettingsStore.save(this@SmartDriveService)
-                    }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = SettingsStore.overlayX
+                    initialY = SettingsStore.overlayY
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
                     isDragging = false
                     return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (SettingsStore.overlayLocked) return false
+                    val dx = (event.rawX - initialTouchX).roundToInt()
+                    val dy = (event.rawY - initialTouchY).roundToInt()
+                    if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        isDragging = true
+                    }
+                    if (isDragging) {
+                        val updated = overlayGuard.updatePosition(
+                            initialX + dx,
+                            initialY + dy,
+                            SettingsStore.overlaySnapAnchor
+                        )
+                        SettingsStore.overlayX = updated.first
+                        SettingsStore.overlayY = updated.second
+                        return true
+                    }
+                    return false
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (isDragging) {
+                        SettingsStore.save(this@SmartDriveService)
+                        isDragging = false
+                        return true
+                    }
+                    isDragging = false
+                    return false
                 }
             }
             return super.onTouchEvent(event)
         }
     }
-}
 
-@Composable
-private fun InspectorRecordingBanner(
-    status: String,
-    onStop: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = ComposeColor(0xFF991B1B),
-        border = BorderStroke(2.dp, ComposeColor(0xFFFCA5A5)),
-        shadowElevation = 10.dp
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.FiberManualRecord,
-                contentDescription = null,
-                tint = ComposeColor(0xFFFEF08A),
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = status,
-                color = ComposeColor.White,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 13.sp
-            )
-            Button(
-                onClick = onStop,
-                colors = ButtonDefaults.buttonColors(containerColor = ComposeColor(0xFF111827)),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Icon(Icons.Default.Stop, contentDescription = null, tint = ComposeColor.White, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("СТОП", color = ComposeColor.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+    private fun buildFloatingOverlayView(isNight: Boolean, isPlaying: Boolean): View {
+        clearOverlayReferences()
+
+        val isHoriz = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL
+        val scale = SettingsStore.overlayScale.coerceIn(0.6f, 2.5f)
+        val spacing = dp(SettingsStore.overlayButtonSpacingDp * scale)
+        val alphaInt = (SettingsStore.overlayAlpha * 255).roundToInt().coerceIn(64, 255)
+
+        val fgNormal = if (isNight) Color.WHITE else Color.parseColor("#0F172A")
+        val fgMuted = if (isNight) Color.parseColor("#94A3B8") else Color.parseColor("#475569")
+        val accentHex = if (isNight) "#38BDF8" else "#2563EB"
+        val accentColor = Color.parseColor(accentHex)
+
+        val rootContainer = DraggableOverlayContainer(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            val padH = dp(12 * scale)
+            val padV = dp(10 * scale)
+            setPadding(padH, padV, padH, padV)
+            background = GradientDrawable().apply {
+                if (isNight) {
+                    setColor(Color.argb(alphaInt, 15, 23, 42))
+                    setStroke(
+                        dp(1.2f),
+                        if (SettingsStore.overlayLocked) Color.argb(180, 245, 158, 11)
+                        else Color.argb(150, 56, 189, 248)
+                    )
+                } else {
+                    setColor(Color.argb(alphaInt, 248, 250, 252))
+                    setStroke(
+                        dp(1.2f),
+                        if (SettingsStore.overlayLocked) Color.argb(190, 217, 119, 6)
+                        else Color.argb(170, 37, 99, 235)
+                    )
+                }
+                cornerRadius = dp(20 * scale).toFloat()
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                elevation = dp(10).toFloat()
             }
         }
-    }
-}
+        overlayRootView = rootContainer
 
-@Composable
-private fun FloatingVolumeOverlayUi(
-    currentVolume: Int,
-    maxVolume: Int,
-    isMuted: Boolean,
-    speedKmh: Float,
-    isVoiceActive: Boolean,
-    voiceStatus: String,
-    onVolumeUp: () -> Unit,
-    onVolumeDown: () -> Unit,
-    onToggleMute: () -> Unit,
-    onPrevTrack: () -> Unit,
-    onPlayPause: () -> Unit,
-    onNextTrack: () -> Unit,
-    onVoiceClick: () -> Unit,
-    onOpenApp: () -> Unit
-) {
-    val alpha = SettingsStore.overlayOpacity.coerceIn(0.35f, 1.0f)
-    val scale = SettingsStore.overlayScale.coerceIn(0.75f, 1.45f)
-    val isNight = SettingsStore.resolveIsNight(androidx.compose.ui.platform.LocalContext.current)
+        val controlsRow = LinearLayout(this).apply {
+            orientation = if (isHoriz) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        controlsRowView = controlsRow
 
-    val bgColor = if (isNight) {
-        ComposeColor(0xFF0B1120).copy(alpha = alpha)
-    } else {
-        ComposeColor(0xFFFFFFFF).copy(alpha = alpha)
-    }
-    val borderColor = if (isNight) ComposeColor(0xFF334155) else ComposeColor(0xFFCBD5E1)
-    val textColor = if (isNight) ComposeColor(0xFFF8FAFC) else ComposeColor(0xFF0F172A)
-    val accentBlue = if (isNight) ComposeColor(0xFF38BDF8) else ComposeColor(0xFF2563EB)
+        val btnSize = dp(SettingsStore.overlayIconSizeDp * scale)
 
-    val cardWidth = (74f * scale).dp
-    val btnHeight = (46f * scale).dp
-    val iconSize = (24f * scale).dp
-    val volFraction = (currentVolume.toFloat() / maxVolume.coerceAtLeast(1)).coerceIn(0f, 1f)
+        // Ручка перетаскивания
+        val dragHandleView = TextView(this).apply {
+            text = if (isHoriz) "⋮⋮" else "•••"
+            setTextColor(if (SettingsStore.overlayLocked) Color.parseColor("#D97706") else fgMuted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * scale)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            background = GradientDrawable().apply {
+                setColor(if (isNight) Color.argb(28, 255, 255, 255) else Color.argb(18, 15, 23, 42))
+                cornerRadius = dp(10 * scale).toFloat()
+            }
+            val w = if (isHoriz) dp(24 * scale) else btnSize
+            val h = if (isHoriz) btnSize else dp(22 * scale)
+            layoutParams = LinearLayout.LayoutParams(w, h)
+        }
+        dragHandleTextView = dragHandleView
 
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = bgColor,
-        border = BorderStroke(1.2.dp, borderColor),
-        shadowElevation = 12.dp,
-        modifier = Modifier.width(cardWidth)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        // Параметры
+        val settingsBtn = createOverlayIconButton(R.drawable.ic_ov_settings, btnSize, accentColor, isNight) {
+            openAppSettings()
+        }
+        overlayIconButtons.add(settingsBtn)
+
+        // Назад трек
+        val prevTrackBtn = if (isPlaying) {
+            createOverlayIconButton(R.drawable.ic_ov_prev, btnSize, fgNormal, isNight) {
+                MediaControlManager.previousTrack(this)
+            }.also { overlayIconButtons.add(it) }
+        } else null
+
+        // Кнопка Mute
+        val muteBtn = createOverlayIconButton(
+            R.drawable.ic_ov_mute,
+            btnSize,
+            if (SettingsStore.isMuted) Color.parseColor("#EF4444") else fgNormal,
+            isNight
         ) {
-            if (SettingsStore.overlayShowSpeed) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(accentBlue.copy(alpha = 0.14f))
-                        .clickable { onOpenApp() }
-                        .padding(vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "${speedKmh.roundToInt()}",
-                        color = accentBlue,
-                        fontWeight = FontWeight.Black,
-                        fontSize = (18f * scale).sp,
-                        lineHeight = (19f * scale).sp
-                    )
-                    Text(
-                        text = AppStrings.tr("км/ч", "km/h"),
-                        color = textColor.copy(alpha = 0.75f),
-                        fontSize = (9f * scale).sp,
-                        fontWeight = FontWeight.Bold
-                    )
+            VolumeController.toggleMute(this)
+            updateOverlayVolumeText()
+        }
+        muteButtonView = muteBtn
+        overlayIconButtons.add(muteBtn)
+
+        // Громкость минус
+        val minusBtn = createOverlayTextButton("−", btnSize, fgNormal, isNight, scale) {
+            VolumeController.stepVolume(this, -1, showUi = true)
+            updateOverlayVolumeText()
+        }
+        overlayTextButtons.add(minusBtn)
+
+        // Цифровой индикатор громкости
+        val volText = TextView(this).apply {
+            text = if (SettingsStore.isMuted) "MUTE" else "${VolumeController.getDisplayVolume(this@SmartDriveService)}"
+            setTextColor(if (SettingsStore.isMuted) Color.parseColor("#EF4444") else fgNormal)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f * scale)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            minWidth = dp(34 * scale)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                if (isHoriz) {
+                    marginStart = spacing / 2
+                    marginEnd = spacing / 2
+                } else {
+                    topMargin = spacing / 2
+                    bottomMargin = spacing / 2
                 }
             }
-
-            OverlayActionButton(
-                icon = Icons.Default.Add,
-                tint = textColor,
-                bg = textColor.copy(alpha = 0.08f),
-                height = btnHeight,
-                iconSize = iconSize,
-                onClick = onVolumeUp
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height((58f * scale).dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(textColor.copy(alpha = 0.07f))
-                    .clickable { onToggleMute() },
-                contentAlignment = Alignment.BottomCenter
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight(if (isMuted) 0f else volFraction)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(accentBlue.copy(alpha = 0.75f), accentBlue.copy(alpha = 0.35f))
-                            )
-                        )
-                )
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                        contentDescription = null,
-                        tint = if (isMuted) ComposeColor(0xFFEF4444) else textColor,
-                        modifier = Modifier.size((18f * scale).dp)
-                    )
-                    Text(
-                        text = if (isMuted) "MUTE" else "$currentVolume",
-                        color = textColor,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = (13f * scale).sp
-                    )
-                }
-            }
-
-            OverlayActionButton(
-                icon = Icons.Default.Remove,
-                tint = textColor,
-                bg = textColor.copy(alpha = 0.08f),
-                height = btnHeight,
-                iconSize = iconSize,
-                onClick = onVolumeDown
-            )
-
-            if (SettingsStore.overlayShowMedia) {
-                Spacer(Modifier.height(2.dp))
-                OverlayActionButton(
-                    icon = Icons.Default.SkipNext,
-                    tint = textColor,
-                    bg = textColor.copy(alpha = 0.06f),
-                    height = (38f * scale).dp,
-                    iconSize = (20f * scale).dp,
-                    onClick = onNextTrack
-                )
-                OverlayActionButton(
-                    icon = Icons.Default.PlayArrow,
-                    tint = accentBlue,
-                    bg = accentBlue.copy(alpha = 0.14f),
-                    height = (40f * scale).dp,
-                    iconSize = (22f * scale).dp,
-                    onClick = onPlayPause
-                )
-                OverlayActionButton(
-                    icon = Icons.Default.SkipPrevious,
-                    tint = textColor,
-                    bg = textColor.copy(alpha = 0.06f),
-                    height = (38f * scale).dp,
-                    iconSize = (20f * scale).dp,
-                    onClick = onPrevTrack
-                )
-            }
-
-            if (SettingsStore.overlayShowMic) {
-                Box(
-                    modifier = Modifier
-                        .size((46f * scale).dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isVoiceActive) ComposeColor(0xFFEF4444) else accentBlue
-                        )
-                        .clickable { onVoiceClick() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Mic,
-                        contentDescription = "Voice",
-                        tint = ComposeColor.White,
-                        modifier = Modifier.size((22f * scale).dp)
-                    )
-                }
-                if (isVoiceActive && voiceStatus.isNotBlank()) {
-                    Text(
-                        text = voiceStatus,
-                        color = textColor,
-                        fontSize = 9.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
-                }
+            setOnClickListener {
+                VolumeController.showStandardVolumeSlider(this@SmartDriveService)
             }
         }
-    }
-}
+        volumeTextView = volText
 
-@Composable
-private fun OverlayActionButton(
-    icon: ImageVector,
-    tint: ComposeColor,
-    bg: ComposeColor,
-    height: androidx.compose.ui.unit.Dp,
-    iconSize: androidx.compose.ui.unit.Dp,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(height)
-            .clip(RoundedCornerShape(14.dp))
-            .background(bg)
-            .clickable { onClick() },
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(iconSize)
+        // Громкость плюс
+        val plusBtn = createOverlayTextButton("+", btnSize, fgNormal, isNight, scale) {
+            VolumeController.stepVolume(this, +1, showUi = true)
+            updateOverlayVolumeText()
+        }
+        overlayTextButtons.add(plusBtn)
+
+        // Вперёд трек
+        val nextTrackBtn = if (isPlaying) {
+            createOverlayIconButton(R.drawable.ic_ov_next, btnSize, fgNormal, isNight) {
+                MediaControlManager.nextTrack(this)
+            }.also { overlayIconButtons.add(it) }
+        } else null
+
+        // Кнопка Стоп
+        val stopTextBtn = if (isPlaying) {
+            TextView(this).apply {
+                text = "■"
+                setTextColor(fgNormal)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, (SettingsStore.overlayIconSizeDp * 0.42f) * scale)
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                background = GradientDrawable().apply {
+                    setColor(if (isNight) Color.argb(45, 255, 255, 255) else Color.argb(30, 15, 23, 42))
+                    cornerRadius = (btnSize / 2f)
+                }
+                layoutParams = LinearLayout.LayoutParams(btnSize, btnSize).apply {
+                    if (isHoriz) marginEnd = spacing else bottomMargin = spacing
+                }
+                setOnClickListener {
+                    MediaControlManager.stop(this@SmartDriveService)
+                    SettingsStore.isTrackPlaying = false
+                    syncOverlayState(forceStyleUpdate = true)
+                }
+            }.also { stopButtonView = it }
+        } else null
+
+        // Закреп
+        val lockBtn = createOverlayIconButton(
+            if (SettingsStore.overlayLocked) R.drawable.ic_ov_pin_locked else R.drawable.ic_ov_pin_unlocked,
+            btnSize,
+            if (SettingsStore.overlayLocked) Color.parseColor("#D97706") else fgMuted,
+            isNight
+        ) {
+            SettingsStore.overlayLocked = !SettingsStore.overlayLocked
+            SettingsStore.save(this)
+            syncOverlayState(forceStyleUpdate = true)
+        }
+        lockButtonView = lockBtn
+        overlayIconButtons.add(lockBtn)
+
+        if (isHoriz) {
+            addControlWithSpacing(controlsRow, dragHandleView, true, spacing)
+            addControlWithSpacing(controlsRow, settingsBtn, true, spacing)
+            prevTrackBtn?.let { addControlWithSpacing(controlsRow, it, true, spacing) }
+            addControlWithSpacing(controlsRow, muteBtn, true, spacing)
+            addControlWithSpacing(controlsRow, minusBtn, true, spacing)
+            controlsRow.addView(volText)
+            addControlWithSpacing(controlsRow, plusBtn, true, spacing)
+            nextTrackBtn?.let { addControlWithSpacing(controlsRow, it, true, spacing) }
+            stopTextBtn?.let { controlsRow.addView(it) }
+            controlsRow.addView(lockBtn)
+        } else {
+            addControlWithSpacing(controlsRow, dragHandleView, false, spacing)
+            addControlWithSpacing(controlsRow, settingsBtn, false, spacing)
+            nextTrackBtn?.let { addControlWithSpacing(controlsRow, it, false, spacing) }
+            stopTextBtn?.let { controlsRow.addView(it) }
+            addControlWithSpacing(controlsRow, plusBtn, false, spacing)
+            controlsRow.addView(volText)
+            addControlWithSpacing(controlsRow, minusBtn, false, spacing)
+            addControlWithSpacing(controlsRow, muteBtn, false, spacing)
+            prevTrackBtn?.let { addControlWithSpacing(controlsRow, it, false, spacing) }
+            controlsRow.addView(lockBtn)
+        }
+
+        rootContainer.addView(controlsRow)
+
+        if (isHoriz && SettingsStore.showTrackTicker && isPlaying && SettingsStore.currentTrackTitle.isNotBlank()) {
+            val tickerW = computeHorizontalTickerWidthPx(scale)
+            val initialTitle = SettingsStore.currentTrackTitle.trim()
+            lastShownTrackTitle = initialTitle
+
+            val divider = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    tickerW,
+                    dp(1f)
+                ).apply {
+                    topMargin = dp(6 * scale)
+                    bottomMargin = dp(5 * scale)
+                }
+                setBackgroundColor(if (isNight) Color.argb(65, 56, 189, 248) else Color.argb(60, 37, 99, 235))
+            }
+            trackTickerDividerView = divider
+
+            val tickerTv = TextView(this).apply {
+                text = "♪  $initialTitle"
+                setTextColor(if (isNight) Color.parseColor("#BAE6FD") else Color.parseColor("#1E3A8A"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f * scale)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                maxLines = 1
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.MARQUEE
+                marqueeRepeatLimit = -1
+                isHorizontalFadingEdgeEnabled = true
+                setFadingEdgeLength(dp(12))
+                isSelected = true
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    tickerW,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+            trackTickerTextView = tickerTv
+            rootContainer.addView(divider)
+            rootContainer.addView(tickerTv)
+        } else {
+            trackTickerDividerView = null
+            trackTickerTextView = null
+        }
+
+        return rootContainer
+    }
+
+    private fun createOverlayIconButton(
+        iconResId: Int,
+        sizePx: Int,
+        tintColor: Int,
+        isNight: Boolean,
+        onClick: () -> Unit
+    ): ImageButton {
+        return ImageButton(this).apply {
+            setImageResource(iconResId)
+            setColorFilter(tintColor)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            val pad = (sizePx * 0.24f).roundToInt()
+            setPadding(pad, pad, pad, pad)
+            background = GradientDrawable().apply {
+                setColor(if (isNight) Color.argb(45, 255, 255, 255) else Color.argb(30, 15, 23, 42))
+                cornerRadius = (sizePx / 2f)
+            }
+            layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun createOverlayTextButton(
+        symbol: String,
+        sizePx: Int,
+        textColor: Int,
+        isNight: Boolean,
+        scale: Float,
+        onClick: () -> Unit
+    ): TextView {
+        return TextView(this).apply {
+            text = symbol
+            setTextColor(textColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, (SettingsStore.overlayIconSizeDp * 0.56f) * scale)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            background = GradientDrawable().apply {
+                setColor(if (isNight) Color.argb(45, 255, 255, 255) else Color.argb(30, 15, 23, 42))
+                cornerRadius = (sizePx / 2f)
+            }
+            layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun addControlWithSpacing(container: LinearLayout, view: View, isHoriz: Boolean, spacing: Int) {
+        val lp = (view.layoutParams as? LinearLayout.LayoutParams)
+            ?: LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        if (isHoriz) {
+            lp.marginEnd = spacing
+        } else {
+            lp.bottomMargin = spacing
+        }
+        view.layoutParams = lp
+        spacedControlViews.add(view)
+        container.addView(view)
+    }
+
+    private fun updateOverlayVolumeText() {
+        val isNight = SettingsStore.resolveIsNight(this)
+        val vol = VolumeController.getDisplayVolume(this)
+        val volLabel = if (SettingsStore.isMuted) "MUTE" else "$vol"
+        if (volumeTextView?.text?.toString() != volLabel) {
+            volumeTextView?.text = volLabel
+        }
+        volumeTextView?.setTextColor(
+            if (SettingsStore.isMuted) Color.parseColor("#EF4444")
+            else if (isNight) Color.WHITE
+            else Color.parseColor("#0F172A")
         )
+        muteButtonView?.setColorFilter(
+            if (SettingsStore.isMuted) Color.parseColor("#EF4444")
+            else if (isNight) Color.parseColor("#E2E8F0")
+            else Color.parseColor("#0F172A")
+        )
+
+        val isPlaying = MediaControlManager.isAnyMusicPlaying(this) || SettingsStore.isTrackPlaying
+        val track = SettingsStore.currentTrackTitle.trim()
+        if (isPlaying && track.isNotBlank()) {
+            val tv = trackTickerTextView
+            if (tv != null) {
+                if (track != lastShownTrackTitle) {
+                    lastShownTrackTitle = track
+                    tv.text = "♪  $track"
+                    tv.isSelected = false
+                    tv.post { tv.isSelected = true }
+                } else if (!tv.isSelected) {
+                    tv.isSelected = true
+                }
+            }
+        }
+
+        syncTopTickerOverlayState(isNight, isPlaying, forceStyleUpdate = false)
     }
+
+    private fun openAppSettings() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra("OPEN_SETTINGS", true)
+        }
+        startActivity(intent)
+    }
+
+    private fun startInspectorVideoRecording(reason: String) {
+        if (!SettingsStore.isProActive) {
+            AppLog.w("PRO-CAM", "Доступ к Инспектору запрещён: PRO-режим не активирован")
+            return
+        }
+        if (SettingsStore.isInspectorRecordingNow) {
+            AppLog.i("PRO-CAM", "Видеозапись инспектора уже запущена")
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            AppLog.e("PRO-CAM", "Нет разрешения CAMERA для записи инспектора")
+            return
+        }
+
+        try {
+            val baseMovies = getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: File(filesDir, "movies")
+            val dir = File(baseMovies, "SmartVolume_Inspector").apply { mkdirs() }
+
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val videoFile = File(dir, "INSPECTOR_$stamp.mp4")
+
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(this)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+
+            val hasAudioPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (hasAudioPerm) {
+                recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            }
+            recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            recorder.setOutputFile(videoFile.absolutePath)
+            recorder.setVideoEncodingBitRate(6_000_000)
+            recorder.setVideoFrameRate(30)
+            recorder.setVideoSize(1280, 720)
+            recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+            if (hasAudioPerm) {
+                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            }
+            recorder.prepare()
+
+            val recordSurface = recorder.surface
+            activeRecordSurface = recordSurface
+            mediaRecorder = recorder
+
+            val camManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = camManager.cameraIdList.firstOrNull { id ->
+                val facing = camManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
+                facing == CameraCharacteristics.LENS_FACING_BACK
+            } ?: camManager.cameraIdList.firstOrNull() ?: return
+
+            stopVoiceEngineInternal()
+            SettingsStore.isInspectorRecordingNow = true
+            SettingsStore.lastInspectorVideoName = videoFile.name
+            startForegroundCompat()
+
+            camManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    cameraDevice = camera
+                    val requestBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                        addTarget(recordSurface)
+                        set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                    }
+                    @Suppress("DEPRECATION")
+                    camera.createCaptureSession(
+                        listOf(recordSurface),
+                        object : CameraCaptureSession.StateCallback() {
+                            override fun onConfigured(session: CameraCaptureSession) {
+                                captureSession = session
+                                session.setRepeatingRequest(requestBuilder.build(), null, mainHandler)
+                                recorder.start()
+                                AppLog.i("PRO-CAM", "Запись инспектора началась ($reason): ${videoFile.name}")
+                                mainHandler.postDelayed({
+                                    stopInspectorVideoRecording()
+                                }, 180_000L)
+                            }
+
+                            override fun onConfigureFailed(session: CameraCaptureSession) {
+                                AppLog.e("PRO-CAM", "Ошибка конфигурации сессии камеры")
+                                stopInspectorVideoRecording()
+                            }
+                        },
+                        mainHandler
+                    )
+                }
+
+                override fun onDisconnected(camera: CameraDevice) {
+                    stopInspectorVideoRecording()
+                }
+
+                override fun onError(camera: CameraDevice, error: Int) {
+                    AppLog.e("PRO-CAM", "Ошибка камеры: $error")
+                    stopInspectorVideoRecording()
+                }
+            }, mainHandler)
+        } catch (e: Exception) {
+            AppLog.e("PRO-CAM", "Сбой запуска видеозаписи: ${e.message}")
+            stopInspectorVideoRecording()
+        }
+    }
+
+    private fun stopInspectorVideoRecording() {
+        if (!SettingsStore.isInspectorRecordingNow && mediaRecorder == null && cameraDevice == null) return
+        SettingsStore.isInspectorRecordingNow = false
+        runCatching { captureSession?.close() }
+        captureSession = null
+        runCatching { cameraDevice?.close() }
+        cameraDevice = null
+        runCatching {
+            mediaRecorder?.stop()
+            mediaRecorder?.reset()
+            mediaRecorder?.release()
+        }
+        mediaRecorder = null
+        runCatching { activeRecordSurface?.release() }
+        activeRecordSurface = null
+        AppLog.i("PRO-CAM", "Видеозапись инспектора завершена и сохранена")
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
+            val existing = nm.getNotificationChannel(CHANNEL_ID)
+            if (existing == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "SmartVolume Pro Service",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Автоматическая регулировка громкости по скорости GPS"
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val volDownIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, SmartDriveService::class.java).apply { action = ACTION_VOL_DOWN },
+            PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val volUpIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, SmartDriveService::class.java).apply { action = ACTION_VOL_UP },
+            PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val muteIntent = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, SmartDriveService::class.java).apply { action = ACTION_TOGGLE_MUTE },
+            PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val vol = VolumeController.getDisplayVolume(this)
+        val boost = SettingsStore.currentVolumeBoost
+        val proStatus = if (SettingsStore.voiceAssistantEnabled) {
+            AppStrings.tr(" • ${SettingsStore.voiceWakeWord} активен", " • ${SettingsStore.voiceWakeWord} active")
+        } else {
+            ""
+        }
+
+        val title = AppStrings.tr(
+            "Громкость: $vol/${SettingsStore.maxVolumeSteps}",
+            "Volume: $vol/${SettingsStore.maxVolumeSteps}"
+        )
+        val text = AppStrings.tr(
+            "База: ${SettingsStore.baseVolume} (+$boost)$proStatus",
+            "Base: ${SettingsStore.baseVolume} (+$boost)$proStatus"
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notif_drive)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(0, "−", volDownIntent)
+            .addAction(0, "+", volUpIntent)
+            .addAction(0, if (SettingsStore.isMuted) "Unmute" else "Mute", muteIntent)
+            .build()
+    }
+
+    private fun updateNotification() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, buildNotification())
+    }
+
+    private fun dp(value: Float): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value,
+            resources.displayMetrics
+        ).roundToInt()
+    }
+
+    private fun dp(value: Int): Int = dp(value.toFloat())
 }
