@@ -713,4 +713,136 @@ private fun BuiltInCarProjectionScreen(
                             "• Wireless: enable Wi-Fi Hotspot on the head unit (or phone) and start wireless projection (port ${AndroidAutoFallbackActivity.AA_WIRELESS_TCP_PORT})."
                         )
                     )
-                    CarProjectionManager
+                                        CarProjectionManager.TAB_CARPLAY -> listOf(
+                        AppStrings.tr(
+                            "• По проводу iPhone: подключите оригинальный USB-кабель и включите «Режим модема» (USB) на iPhone — магнитола автоматически создаст сетевой мост и примет поток CarPlay / AirPlay.",
+                            "• Wired iPhone: plug in the USB cable and enable Personal Hotspot (USB) on iPhone — the head unit will bridge the network and accept CarPlay / AirPlay."
+                        ),
+                        AppStrings.tr(
+                            "• По Wi-Fi: подключите iPhone к точке доступа магнитолы (или наоборот), откройте «Пункт управления» → «Повтор экрана» и выберите Smart Drive CarPlay.",
+                            "• Wireless: connect iPhone to the head unit hotspot (or vice versa), open Control Center → Screen Mirroring and select Smart Drive CarPlay."
+                        )
+                    )
+                    else -> listOf(
+                        AppStrings.tr(
+                            "• Подключите смартфон по USB-кабелю или по Wi-Fi к магнитоле — встроенный ресивер автоматически определит Android Auto или Apple CarPlay.",
+                            "• Connect your phone via USB cable or Wi-Fi — the built-in receiver will automatically detect Android Auto or Apple CarPlay."
+                        ),
+                        AppStrings.tr(
+                            "• Для беспроводного запуска нажмите «Точка доступа Wi-Fi» выше или убедитесь, что телефон и ГУ находятся в одной сети.",
+                            "• For wireless connection, tap 'Wi-Fi Hotspot' above or ensure the phone and head unit are on the same network."
+                        )
+                    )
+                }
+
+                steps.forEach { step ->
+                    Text(
+                        text = step,
+                        color = textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectionModeChip(
+    title: String,
+    icon: ImageVector,
+    selected: Boolean,
+    accent: Color,
+    bgCard: Color,
+    borderCol: Color,
+    textPrimary: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) accent.copy(alpha = 0.16f) else bgCard,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) accent else borderCol
+        ),
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) accent else textPrimary,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = title,
+                color = if (selected) accent else textPrimary,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontSize = 12.sp,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChannelStatusBadge(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    isActive: Boolean,
+    accent: Color,
+    bgAlt: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isActive) accent.copy(alpha = 0.14f) else bgAlt)
+            .border(
+                width = 1.dp,
+                color = if (isActive) accent.copy(alpha = 0.45f) else Color.Transparent,
+                shape = RoundedCornerShape(12.dp)
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (isActive) accent else textSecondary,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                color = textSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+        Text(
+            text = value,
+            color = if (isActive) accent else textPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}
+
