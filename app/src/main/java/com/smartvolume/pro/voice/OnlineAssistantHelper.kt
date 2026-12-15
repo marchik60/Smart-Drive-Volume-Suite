@@ -556,14 +556,15 @@ class OnlineAssistantHelper(private val context: Context) {
                     requestMethod = "GET"
                     setRequestProperty("User-Agent", "SmartDriveAssistant/2.0 (Android)")
                 }
-                val code = c.responseCode
+                                val code = c.responseCode
                 if (code in 300..399) {
                     val location = c.getHeaderField("Location")
                     c.disconnect()
                     if (location.isNullOrBlank()) return null
-                    currentUrl = loc
+                    currentUrl = location
                     redirects++
                 } else {
+
                     conn = c
                     break
                 }
