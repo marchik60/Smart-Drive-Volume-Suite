@@ -563,6 +563,7 @@ fun MainScreen(
                     val currentSpeed = if (liveTick >= 0) SettingsStore.currentSpeedKmh else 0
                     val activeSrc = if (liveTick >= 0) SettingsStore.activeSpeedSource else "GPS"
                     val sats = if (liveTick >= 0) SettingsStore.connectedSatellites else 0
+                    val hasFix = if (liveTick >= 0) SettingsStore.hasGpsFix else false
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -573,13 +574,18 @@ fun MainScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            val satBadgeColor = when {
+                                sats <= 0 -> textSecondary
+                                hasFix -> accentGreen
+                                else -> accentAmber
+                            }
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = accentGreen.copy(alpha = 0.14f)
+                                color = satBadgeColor.copy(alpha = 0.14f)
                             ) {
                                 Text(
                                     text = "$activeSrc • $sats SAT",
-                                    color = accentGreen,
+                                    color = satBadgeColor,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
