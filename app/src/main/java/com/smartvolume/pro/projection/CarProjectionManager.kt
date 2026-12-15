@@ -163,22 +163,31 @@ object CarProjectionManager {
             return
         }
 
-        val env = inspectEnvironment(context)
-        SettingsStore.isCarProjectionConnected = true
-        SettingsStore.carProjectionStatusText = when {
-            env.connectedAccessory != null -> AppStrings.tr(
-                "Ресивер активен • USB (${env.connectedAccessory.model ?: "AOA"})",
-                "Receiver Active • USB (${env.connectedAccessory.model ?: "AOA"})"
-            )
-            env.isWifiOrHotspotReady -> AppStrings.tr(
-                "Ресивер активен • Wi-Fi (${env.localIpAddress})",
-                "Receiver Active • Wi-Fi (${env.localIpAddress})"
-            )
-            else -> AppStrings.tr(
-                "Ресивер в режиме ожидания USB / Wi-Fi",
-                "Receiver waiting for USB / Wi-Fi"
-            )
-        }
+fun inspectEnvironment(context: Context): ProjectionEnvironment {
+    val usbManager = runCatching {
+        context.getSystemService(Context.USB_SERVICE) as? UsbManager
+    }.getOrNull()
+
+    val deviceList = runCatching { usbManager?.deviceList?.values?.toList().orEmpty() }.getOrDefault(emptyList())
+    val devicesCount = deviceList.size
+    val appleDevice = deviceList.firstOrNull { it.vendorId == 0x05AC } // Apple Inc. VID = 1452 (0x05AC)
+    val usbNetIp = resolveUsbTetheringIp()
+
+    val accessory = runCatching { usbManager?.accessoryList?.firstOrNull() }.getOrNull()
+    val ip = usbNetIp ?: resolveLocalIp(context)
+    val wifiReady = usbNetIp != null || isWifiOrHotspotEnabled(context, ip)
+
+    return ProjectionEnvironment(
+        usbDevicesCount = devicesCount,
+        connectedAccessory = accessory,
+        isAppleUsbCableConnected = appleDevice != null || usbNetIp != null,
+        appleUsbDeviceName = appleDevice?.productName ?: if (usbNetIp != null) "iPhone USB Tether" else null,
+        usbTetheringIp = usbNetIp,
+        isWifiOrHotspotReady = wifiReady,
+        localIpAddress = ip,
+        builtInReceiverReady = true
+    )
+}
 
         val intent = Intent(context, AndroidAutoFallbackActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
