@@ -237,7 +237,7 @@ class SmartDriveService : Service() {
         override fun onProviderDisabled(provider: String) {
             SettingsStore.hasGpsFix = false
             SettingsStore.currentSpeedKmh = 0
-            SettingsStore.satelliteCount = 0
+            SettingsStore.connectedSatellites = 0
             AppLog.w("GPS", "Провайдер GPS отключён")
         }
 
@@ -517,27 +517,27 @@ class SmartDriveService : Service() {
                             if (status.usedInFix(i)) usedInFix++
                         }
                         val displayCount = if (usedInFix > 0) usedInFix else totalVisible
-                        SettingsStore.satelliteCount = displayCount
+                        SettingsStore.connectedSatellites = displayCount
                         if (usedInFix > 0) {
                             SettingsStore.hasGpsFix = true
                         }
                     }
 
                     override fun onStopped() {
-                        SettingsStore.satelliteCount = 0
+                        SettingsStore.connectedSatellites = 0
                     }
                 }
                 gnssStatusCallback = callback
                 lm.registerGnssStatusCallback(callback, mainHandler)
 
                 val nmea = OnNmeaMessageListener { message, _ ->
-                    if (SettingsStore.satelliteCount == 0 &&
+                    if (SettingsStore.connectedSatellites == 0 &&
                         (message.startsWith("\$GPGSV") || message.startsWith("\$GNGSV"))
                     ) {
                         val parts = message.split(",")
                         val inView = parts.getOrNull(3)?.toIntOrNull()
                         if (inView != null && inView > 0) {
-                            SettingsStore.satelliteCount = inView
+                            SettingsStore.connectedSatellites = inView
                         }
                     }
                 }
