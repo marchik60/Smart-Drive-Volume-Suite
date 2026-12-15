@@ -140,11 +140,11 @@ class VoiceAudioArbiter(
         }
     }
 
-    /**
+  /**
      * Возвращает громкость обратно на уровень приглушения 1 после окончания речи ассистента,
      * если ожидается ответ пользователя (окно уточнения).
      */
-       fun restoreDuckAfterSpeech() {
+    fun restoreDuckAfterSpeech() {
         synchronized(duckLock) {
             if (!isDucked || SettingsStore.isMuted) return
             val curDisplay = VolumeController.readCurrentSystemVolume(appCtx)
@@ -161,7 +161,6 @@ class VoiceAudioArbiter(
         }
     }
 
-    }
 
     fun openClarificationWindow(contextPrefix: String, delayAfterSpeechMs: Long = 0L) {
         if (!isActive || !SettingsStore.voiceAssistantEnabled) return
