@@ -4031,19 +4031,12 @@ private fun SettingsModalDialog(
                                 }
                             }
 
-                            if (isPro) {
+                                                       if (isPro) {
                                 InspectorDictaphoneRecordsBlock(
-                                    context = context,
-                                    uiRevision = dialogUiRevision,
-                                    onStateChanged = { dialogUiRevision++ },
-                                    cardBorder = cardBorder,
-                                    textPrimary = textPrimary,
-                                    textSecondary = textSecondary,
-                                    accentBlue = accentBlue,
-                                    accentGreen = accentGreen,
-                                    accentAmber = accentAmber
+                                    isFeatureEnabled = SettingsStore.inspectorRecorderEnabled
                                 )
                             }
+
 
                             ProSwitchRow(
                                 title = AppStrings.tr("Контроль усталости («Антисон»)", "Night Fatigue Monitor (Anti-Sleep)"),
