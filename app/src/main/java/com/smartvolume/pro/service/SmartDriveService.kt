@@ -108,6 +108,7 @@ class SmartDriveService : Service() {
     // Голосовой движок
     private var voiceEngine: OfflineVoiceEngine? = null
     private var isVoiceEngineStarted: Boolean = false
+    private var weatherTickCounter: Int = 0
 
     // Отдельный верхний центральный оверлей бегущей строки для вертикальной ориентации панели
     private var topTickerView: LinearLayout? = null
@@ -214,6 +215,11 @@ class SmartDriveService : Service() {
             val boost = SettingsStore.calculateTargetBoost(speedKmh.toFloat())
             VolumeController.applyAutoVolumeTick(this@SmartDriveService, boost)
             ProDriveFeaturesManager.onSpeedUpdated(this@SmartDriveService, speedKmh)
+            ProDriveFeaturesManager.checkWeatherAndIceRisk(
+                this@SmartDriveService,
+                location.latitude,
+                location.longitude
+            )
             updateOverlayVolumeText()
         }
 
@@ -238,6 +244,13 @@ class SmartDriveService : Service() {
             syncVoiceAssistantState()
             CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
             CarProjectionManager.evaluateAutoConnect(this@SmartDriveService, triggerSource = "SERVICE_TICK")
+            if (weatherTickCounter++ % 5 == 0) {
+                ProDriveFeaturesManager.checkWeatherAndIceRisk(
+                    this@SmartDriveService,
+                    SettingsStore.lastLatitude,
+                    SettingsStore.lastLongitude
+                )
+            }
             updateNotification()
             mainHandler.postDelayed(this, 1000L)
         }
@@ -258,6 +271,11 @@ class SmartDriveService : Service() {
         startGpsTracking()
 
         ProDriveFeaturesManager.initTts(this)
+        ProDriveFeaturesManager.checkWeatherAndIceRisk(
+            this,
+            SettingsStore.lastLatitude,
+            SettingsStore.lastLongitude
+        )
         syncVoiceAssistantState()
 
         CarProjectionManager.refreshStatusSummary(this)
