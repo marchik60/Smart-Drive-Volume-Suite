@@ -277,12 +277,13 @@ class OfflineVoiceEngine(private val context: Context) {
                 rec.startRecording()
             }
 
-            val gainPct = (SettingsStore.micGain * 100f).roundToInt()
+                        val gainPct = (SettingsStore.micGain * 100f).roundToInt()
             SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Микрофон активен ($gainPct\%) — жду «${SettingsStore.voiceWakeWord}»",
+                "Микрофон активен ($gainPct%) — жду «${SettingsStore.voiceWakeWord}»",
                 "Mic active ($gainPct%) — waiting for \"${SettingsStore.voiceWakeWord}\""
             )
-            AppLog.i("VOICE", "Микрофон запущен (16 kHz, gain=$gainPct\%, wakeWord='${SettingsStore.voiceWakeWord}')")
+            AppLog.i("VOICE", "Микрофон запущен (16 kHz, gain=$gainPct%, wakeWord='${SettingsStore.voiceWakeWord}')")
+
 
             val buffer = ShortArray(2048)
             while (isRunning.get() && !Thread.currentThread().isInterrupted) {
