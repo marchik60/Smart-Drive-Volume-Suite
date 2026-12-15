@@ -219,11 +219,11 @@ class SmartDriveService : Service() {
             } else {
                 0
             }
-            lastGnssUpdateMs = System.currentTimeMillis()
             SettingsStore.hasGpsFix = true
             SettingsStore.currentSpeedKmh = speedKmh
             SettingsStore.lastLatitude = location.latitude
             SettingsStore.lastLongitude = location.longitude
+            lastGnssUpdateMs = System.currentTimeMillis()
 
             val boost = SettingsStore.calculateTargetBoost(speedKmh.toFloat())
             VolumeController.applyAutoVolumeTick(this@SmartDriveService, boost)
@@ -238,13 +238,12 @@ class SmartDriveService : Service() {
 
         override fun onProviderEnabled(provider: String) {
             AppLog.i("GPS", "Провайдер GPS включён")
-            if (!isGpsTrackingActive) {
-                startGpsTracking()
-            }
         }
 
         override fun onProviderDisabled(provider: String) {
-            resetGpsTelemetry()
+            if (!isSystemLocationEnabled()) {
+                resetGpsTelemetry()
+            }
             AppLog.w("GPS", "Провайдер GPS отключён")
         }
 
@@ -355,13 +354,11 @@ class SmartDriveService : Service() {
             }
             ACTION_REFRESH_UI -> {
                 startForegroundCompat()
-                if (isSystemLocationEnabled()) {
-                    if (!isGpsTrackingActive) {
-                        startGpsTracking()
-                    }
-                } else {
+                if (!isSystemLocationEnabled()) {
                     stopGpsTracking()
                     resetGpsTelemetry()
+                } else if (!isGpsTrackingActive) {
+                    startGpsTracking()
                 }
                 syncOverlayState(forceStyleUpdate = true)
                 updateOverlayVolumeText()
@@ -590,14 +587,14 @@ class SmartDriveService : Service() {
                         resetGpsTelemetry()
                         return@OnNmeaMessageListener
                     }
-                    if (SettingsStore.connectedSatellites == 0 &&
-                        (message.startsWith("\$GPGSV") || message.startsWith("\$GNGSV"))
-                    ) {
-                        val parts = message.split(",")
-                        val inView = parts.getOrNull(3)?.toIntOrNull()
-                        if (inView != null && inView > 0) {
-                            lastGnssUpdateMs = System.currentTimeMillis()
-                            SettingsStore.connectedSatellites = inView
+                    if (message.startsWith("\$GPGSV") || message.startsWith("\$GNGSV")) {
+                        lastGnssUpdateMs = System.currentTimeMillis()
+                        if (SettingsStore.connectedSatellites == 0) {
+                            val parts = message.split(",")
+                            val inView = parts.getOrNull(3)?.toIntOrNull()
+                            if (inView != null && inView > 0) {
+                                SettingsStore.connectedSatellites = inView
+                            }
                         }
                     }
                 }
@@ -619,6 +616,7 @@ class SmartDriveService : Service() {
                 }
             }
             isGpsTrackingActive = true
+            lastGnssUpdateMs = System.currentTimeMillis()
             AppLog.i("GPS", "Мониторинг GPS и GNSS-спутников запущен")
         } catch (e: Exception) {
             AppLog.e("GPS", "Ошибка запуска GPS: ${e.message}")
