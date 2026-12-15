@@ -4,12 +4,15 @@ import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.FileProvider
@@ -21,7 +24,10 @@ import com.smartvolume.pro.data.GeoNoteItem
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.service.SmartDriveService
 import com.smartvolume.pro.voice.VoiceSessionBridge
+import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -52,6 +58,12 @@ object ProDriveFeaturesManager {
 
     @Volatile
     private var duckRestoreToken: Int = 0
+
+    @Volatile
+    private var isWeatherFetching: Boolean = false
+
+    @Volatile
+    private var lastWeatherFetchMs: Long = 0L
 
     fun initTts(context: Context) {
         if (tts != null) return
@@ -178,7 +190,7 @@ object ProDriveFeaturesManager {
             if (cleanSender.isNotBlank()) {
                 AppStrings.tr(
                     "Новое сообщение в $messengerName от $cleanSender",
-                    "New message in $messengerName from $cleanSender"
+                    "New message in $messengerName from$cleanSender"
                 )
             } else {
                 AppStrings.tr(
@@ -515,7 +527,7 @@ object ProDriveFeaturesManager {
     fun shareNotesToTelegram(context: Context) {
         if (SettingsStore.geoNotes.isEmpty()) return
         val body = SettingsStore.geoNotes.joinToString("\n") { note ->
-            val coords = if (note.lat != null && note.lon != null) " (${note.lat}, ${note.lon})" else ""
+            val coords = if (note.lat != null && note.lon != null) " (${note.lat},${note.lon})" else ""
             "• ${note.text}$coords"
         }
         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -563,11 +575,148 @@ object ProDriveFeaturesManager {
         )
     }
 
-    fun checkWeatherAndIceRisk(lat: Double?, lon: Double?) {
-        if (lat == null || lon == null) {
-            AppLog.i("PRO-WEATHER", "Ожидание GPS-координат для проверки погоды")
-        } else {
-            AppLog.i("PRO-WEATHER", "Проверка риска гололёда для координат $lat, $lon")
+    // =========================================================================
+    // ПОГОДА (ИНТЕРНЕТ) + ТЕМПЕРАТУРА CAN-ШИНЫ + РИСК ГОЛОЛЁДА
+    // =========================================================================
+
+    fun isNetworkAvailable(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    fun onCanTemperatureReceived(tempC: Float) {
+        if (tempC in -60f..65f) {
+            SettingsStore.canOutsideTempC = tempC
+            SettingsStore.canTempUpdatedAtMs = System.currentTimeMillis()
+            recomputeIceBannerState()
         }
+    }
+
+    private fun pollSystemCanTemperature(context: Context) {
+        val candidateKeys = listOf(
+            "persist.sys.can.temp",
+            "sys.fyt.out_temp",
+            "com.syu.canbus.temp",
+            "dudu.canbus.outside_temp"
+        )
+        for (key in candidateKeys) {
+            val raw = runCatching {
+                Settings.System.getString(context.contentResolver, key)
+            }.getOrNull() ?: continue
+            val parsed = raw.replace(",", ".").replace("°C", "").trim().toFloatOrNull()
+            if (parsed != null && parsed in -60f..65f) {
+                onCanTemperatureReceived(parsed)
+                return
+            }
+        }
+    }
+
+    private fun recomputeIceBannerState() {
+        val internetTemp = if (SettingsStore.hasInternetConnection && SettingsStore.hasInternetWeather) {
+            SettingsStore.weatherTempC
+        } else {
+            null
+        }
+        val canTemp = SettingsStore.canOutsideTempC
+
+        // При наличии интернета берём температуру из интернета; без интернета — из CAN
+        val effectiveTemp = internetTemp ?: canTemp
+
+        if (effectiveTemp != null && effectiveTemp <= 2.0f) {
+            SettingsStore.isWeatherIceAlertActive = true
+            val formatted = String.format(Locale.US, "%+.1f°C", effectiveTemp)
+            SettingsStore.weatherWarningText = AppStrings.tr(
+                "Риск гололёда ($formatted) • Будьте осторожны на поворотах и мостах",
+                "Black ice risk ($formatted) • Drive carefully on bridges and turns"
+            )
+        } else {
+            SettingsStore.isWeatherIceAlertActive = false
+            SettingsStore.weatherWarningText = ""
+        }
+    }
+
+    fun checkWeatherAndIceRisk(context: Context, lat: Double?, lon: Double?) {
+        val online = isNetworkAvailable(context)
+        SettingsStore.hasInternetConnection = online
+        pollSystemCanTemperature(context)
+
+        if (!online) {
+            recomputeIceBannerState()
+            return
+        }
+
+        if (lat == null || lon == null) {
+            recomputeIceBannerState()
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        if (SettingsStore.hasInternetWeather && (now - lastWeatherFetchMs) < 10 * 60_000L) {
+            recomputeIceBannerState()
+            return
+        }
+        if (isWeatherFetching) return
+
+        isWeatherFetching = true
+        Thread {
+            try {
+                val urlStr = String.format(
+                    Locale.US,
+                    "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,apparent_temperature,is_day,weather_code,wind_speed_10m&wind_speed_unit=kmh",
+                    lat,
+                    lon
+                )
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    requestMethod = "GET"
+                }
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val json = JSONObject(body)
+                    val current = json.getJSONObject("current")
+                    val temp = current.getDouble("temperature_2m").toFloat()
+                    val feels = current.optDouble("apparent_temperature", temp.toDouble()).toFloat()
+                    val wind = current.optDouble("wind_speed_10m", 0.0).toInt()
+                    val code = current.optInt("weather_code", 0)
+                    val isDay = current.optInt("is_day", 1) == 1
+
+                    mainHandler.post {
+                        SettingsStore.weatherTempC = temp
+                        SettingsStore.weatherFeelsLikeC = feels
+                        SettingsStore.weatherWindKmh = wind
+                        SettingsStore.weatherCode = code
+                        SettingsStore.weatherIsDay = isDay
+                        SettingsStore.weatherConditionText = mapWeatherCodeToText(code)
+                        SettingsStore.hasInternetWeather = true
+                        SettingsStore.weatherUpdatedAtMs = System.currentTimeMillis()
+                        lastWeatherFetchMs = SettingsStore.weatherUpdatedAtMs
+                        recomputeIceBannerState()
+                    }
+                }
+                conn.disconnect()
+            } catch (e: Exception) {
+                AppLog.w("PRO-WEATHER", "Ошибка загрузки погоды: ${e.message}")
+            } finally {
+                isWeatherFetching = false
+            }
+        }.start()
+    }
+
+    private fun mapWeatherCodeToText(code: Int): String = when (code) {
+        0 -> AppStrings.tr("Ясно", "Clear sky")
+        1, 2 -> AppStrings.tr("Переменная облачность", "Partly cloudy")
+        3 -> AppStrings.tr("Пасмурно", "Overcast")
+        45, 48 -> AppStrings.tr("Туман", "Fog")
+        51, 53, 55, 56, 57 -> AppStrings.tr("Морось", "Drizzle")
+        61, 63, 65, 80, 81, 82 -> AppStrings.tr("Дождь", "Rain")
+        66, 67 -> AppStrings.tr("Ледяной дождь", "Freezing rain")
+        71, 73, 75, 77, 85, 86 -> AppStrings.tr("Снег", "Snow")
+        95, 96, 99 -> AppStrings.tr("Гроза", "Thunderstorm")
+        else -> AppStrings.tr("Погода", "Weather")
     }
 }
