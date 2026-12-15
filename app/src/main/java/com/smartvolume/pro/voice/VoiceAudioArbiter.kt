@@ -19,7 +19,6 @@ import com.smartvolume.pro.projection.CarProjectionManager
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 class VoiceAudioArbiter(
     private val context: Context,
@@ -103,14 +102,14 @@ class VoiceAudioArbiter(
 
     fun setPaused(paused: Boolean) {
         onPauseVosk(paused)
-        // Не сбрасываем приглушение музыки, пока ассистент готовит или озвучивает ответ
+        // Не сбрасываем приглушение музыки, пока ассистент готовит/озвучивает ответ или ждёт уточнение
         if (!paused && !VoiceSessionBridge.isSpeaking && !VoiceSessionBridge.isBusy && activeCommandWindowUntil <= System.currentTimeMillis()) {
             releaseVoiceDucking(restoreVolume = true)
         }
     }
 
     fun onAssistantCycleFinished() {
-        if (!VoiceSessionBridge.isSpeaking && !VoiceSessionBridge.isBusy) {
+        if (!VoiceSessionBridge.isSpeaking && !VoiceSessionBridge.isBusy && activeCommandWindowUntil <= System.currentTimeMillis()) {
             releaseVoiceDucking(restoreVolume = true)
             if (isActive && SettingsStore.voiceAssistantEnabled) {
                 SettingsStore.voiceEngineStatus = AppStrings.tr(
@@ -122,42 +121,66 @@ class VoiceAudioArbiter(
     }
 
     /**
-     * Возвращает целевую громкость для потока ответа ассистента (STREAM_ALARM),
-     * рассчитанную от исходной громкости пользователя до приглушения музыки.
+     * Поднимает громкость усилителя ГУ на время озвучивания ответа/уточнения ассистентом,
+     * чтобы голос TTS не тонул на уровне приглушения 1 (на FYT/Teyes мастер-громкость единая).
      */
-    fun getPreferredAssistantSpeechVolume(speechStream: Int): Int {
-        val speechMax = audioManager.getStreamMaxVolume(speechStream).coerceAtLeast(1)
-        val userRatio = synchronized(duckLock) {
-            when {
-                savedDisplayVol > 0 && SettingsStore.maxVolumeSteps > 0 ->
-                    savedDisplayVol.toFloat() / SettingsStore.maxVolumeSteps.toFloat()
-                savedMusicStreamVol > 0 -> {
-                    val mMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                    savedMusicStreamVol.toFloat() / mMax.toFloat()
+    fun prepareSpeechVolume() {
+        synchronized(duckLock) {
+            if (!isDucked || SettingsStore.isMuted) return
+            val targetDisplay = savedDisplayVol
+            if (targetDisplay > 1) {
+                runCatching {
+                    VolumeController.setExactVolume(appCtx, targetDisplay, showUi = false)
                 }
-                else -> {
-                    val curDisplay = VolumeController.readCurrentSystemVolume(appCtx)
-                    val maxSteps = VolumeController.getMaxVolumeSteps(appCtx).coerceAtLeast(1)
-                    if (curDisplay > 1) curDisplay.toFloat() / maxSteps.toFloat() else 0.7f
+            } else if (savedMusicStreamVol > 1) {
+                runCatching {
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicStreamVol, 0)
                 }
             }
         }
-        return (userRatio * speechMax).roundToInt().coerceIn(2, speechMax)
     }
 
-    fun openClarificationWindow(contextPrefix: String, delayAfterSpeechMs: Long) {
+    /**
+     * Возвращает громкость обратно на уровень приглушения 1 после окончания речи ассистента,
+     * если ожидается ответ пользователя (окно уточнения).
+     */
+    fun restoreDuckAfterSpeech() {
+        synchronized(duckLock) {
+            if (!isDucked || SettingsStore.isMuted) return
+            val curDisplay = VolumeController.readCurrentSystemVolume(appCtx)
+            val curStream = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (curDisplay > 1 || curStream > 1) {
+                runCatching {
+                    VolumeController.setExactVolume(appCtx, 1, showUi = false)
+                    if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 && curStream > 0) {
+                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 1, 0)
+                    }
+                }
+            }
+        }
+    }
+
+    fun openClarificationWindow(contextPrefix: String, delayAfterSpeechMs: Long = 0L) {
         if (!isActive || !SettingsStore.voiceAssistantEnabled) return
         pendingClarificationPrefix = normalizePhrase(contextPrefix)
         clarificationAttemptCount++
         engageVoiceDucking(timeoutMs = delayAfterSpeechMs + 9_000L)
-        mainHandler.postDelayed({
-            if (!isActive || !SettingsStore.voiceAssistantEnabled) return@postDelayed
+        if (delayAfterSpeechMs <= 0L) {
             activeCommandWindowUntil = System.currentTimeMillis() + 8_000L
             SettingsStore.voiceEngineStatus = AppStrings.tr(
                 "Жду уточнение (8 сек)...",
                 "Waiting for clarification (8s)..."
             )
-        }, delayAfterSpeechMs.coerceIn(400L, 6_000L))
+        } else {
+            mainHandler.postDelayed({
+                if (!isActive || !SettingsStore.voiceAssistantEnabled) return@postDelayed
+                activeCommandWindowUntil = System.currentTimeMillis() + 8_000L
+                SettingsStore.voiceEngineStatus = AppStrings.tr(
+                    "Жду уточнение (8 сек)...",
+                    "Waiting for clarification (8s)..."
+                )
+            }, delayAfterSpeechMs.coerceIn(100L, 6_000L))
+        }
     }
 
     fun onVoskHypothesis(
@@ -283,7 +306,7 @@ class VoiceAudioArbiter(
         )
 
         // 1. Локальные автокоманды: сначала восстанавливаем громкость музыки, затем выполняем действие
-        val localResult = executeCommand(extractedCommand)
+        val localResult = executeCommand(extractedCommand, allowShortAliases = isFollowUpReply)
         lastExecutedFingerprint = extractedCommand
         lastExecutedAtMs = now
 
@@ -329,7 +352,7 @@ class VoiceAudioArbiter(
             return
         }
 
-        // 4. Передача вопроса в онлайн-помощник: музыка остаётся на 1 на время запроса и ответа
+        // 4. Передача вопроса в онлайн-помощник: музыка остаётся на 1 на время запроса
         if (SettingsStore.onlineAssistantEnabled || SettingsStore.isProActive) {
             engageVoiceDucking(timeoutMs = 25_000L)
             AppLog.i("VOICE", "Передаю запрос в онлайн-помощник (музыка удерживается на 1): «$extractedCommand»")
@@ -385,7 +408,7 @@ class VoiceAudioArbiter(
         val shouldRestoreVolume: Boolean = true
     )
 
-    private fun executeCommand(cmd: String): CommandExecResult {
+    private fun executeCommand(cmd: String, allowShortAliases: Boolean): CommandExecResult {
         when {
             containsAny(
                 cmd,
@@ -404,7 +427,7 @@ class VoiceAudioArbiter(
                 cmd,
                 "пауза", "поставь на паузу", "стоп", "останови", "остановить",
                 "выключи музыку", "выключить музыку", "pause", "stop"
-            ) || cmd == "сто" || cmd == "стол" || cmd == "стас" -> {
+            ) || (allowShortAliases && (cmd == "сто" || cmd == "стол" || cmd == "стас")) -> {
                 releaseVoiceDucking(restoreVolume = true)
                 MediaControlManager.pause(appCtx)
                 AppLog.i("VOICE", "Выполнено: Пауза / Стоп")
@@ -635,7 +658,7 @@ class VoiceAudioArbiter(
 
     /**
      * Приглушает музыку ровно до уровня громкости 1 (а не в 0) на время приёма команды
-     * и удержания фона во время голосового ответа ассистента.
+     * и удержания фона во время ожидания ответа ассистента.
      */
     private fun engageVoiceDucking(timeoutMs: Long = 6_000L) {
         synchronized(duckLock) {
@@ -756,7 +779,7 @@ class VoiceAudioArbiter(
             "лимит", "трасс", "поехал", "заправк", "заметк", "радио", "запис", "инцидент",
             "погод", "курс", "сколько", "какой", "какая", "где", "что", "кто",
             "play", "pause", "stop", "next", "previous", "volume", "mute", "hotspot", "mirror"
-        ) || cmd == "сто" || cmd == "стол" || cmd == "стас"
+        )
     }
 
     private data class WakeMatch(
