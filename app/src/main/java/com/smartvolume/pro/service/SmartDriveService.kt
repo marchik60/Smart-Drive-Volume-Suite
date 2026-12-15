@@ -25,9 +25,11 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
+import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.OnNmeaMessageListener
 import android.media.AudioManager
 import android.media.MediaRecorder
 import android.net.wifi.WifiManager
@@ -115,8 +117,13 @@ class SmartDriveService : Service() {
     private var topTickerTextView: TextView? = null
     private var lastTopTickerStyleKey: String = ""
 
-    // Ссылки на элементы активного окна управления для обновления в реальном времени без пересоздания окна
+    // Геолокация и GNSS-спутники
     private var locationManager: LocationManager? = null
+    private var gnssStatusCallback: GnssStatus.Callback? = null
+    private var nmeaListener: OnNmeaMessageListener? = null
+    private var isGpsTrackingActive: Boolean = false
+
+    // Ссылки на элементы активного окна управления для обновления в реальном времени без пересоздания окна
     private var overlayRootView: DraggableOverlayContainer? = null
     private var controlsRowView: LinearLayout? = null
     private var dragHandleTextView: TextView? = null
@@ -230,6 +237,7 @@ class SmartDriveService : Service() {
         override fun onProviderDisabled(provider: String) {
             SettingsStore.hasGpsFix = false
             SettingsStore.currentSpeedKmh = 0
+            SettingsStore.satelliteCount = 0
             AppLog.w("GPS", "Провайдер GPS отключён")
         }
 
@@ -239,6 +247,9 @@ class SmartDriveService : Service() {
 
     private val uiRefreshRunnable = object : Runnable {
         override fun run() {
+            if (!isGpsTrackingActive) {
+                startGpsTracking()
+            }
             syncOverlayState(forceStyleUpdate = false)
             updateOverlayVolumeText()
             syncVoiceAssistantState()
@@ -302,6 +313,10 @@ class SmartDriveService : Service() {
                 updateOverlayVolumeText()
             }
             ACTION_REFRESH_UI -> {
+                startForegroundCompat()
+                if (!isGpsTrackingActive) {
+                    startGpsTracking()
+                }
                 syncOverlayState(forceStyleUpdate = true)
                 updateOverlayVolumeText()
                 syncVoiceAssistantState()
@@ -346,7 +361,7 @@ class SmartDriveService : Service() {
         clearOverlayReferences()
         overlayGuard.removeSafely()
         removeTopTickerOverlaySafely()
-        runCatching { locationManager?.removeUpdates(gpsListener) }
+        stopGpsTracking()
         runCatching { unregisterReceiver(systemVolumeReceiver) }
         runCatching { unregisterReceiver(screenUnlockReceiver) }
         runCatching { unregisterReceiver(projectionHardwareReceiver) }
@@ -478,33 +493,87 @@ class SmartDriveService : Service() {
         val fineGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarseGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!fineGranted && !coarseGranted) {
-            AppLog.w("GPS", "Нет разрешения на геолокацию")
             return
         }
+        if (isGpsTrackingActive) return
+
         try {
-            locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-            if (locationManager?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true) {
-                locationManager?.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1.0f, gpsListener)
+            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            locationManager = lm
+
+            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, gpsListener)
             }
-            if (locationManager?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) == true) {
-                locationManager?.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2500L, 5.0f, gpsListener)
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2500L, 5.0f, gpsListener)
             }
+
+            if (fineGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                val callback = object : GnssStatus.Callback() {
+                    override fun onSatelliteStatusChanged(status: GnssStatus) {
+                        val totalVisible = status.satelliteCount
+                        var usedInFix = 0
+                        for (i in 0 until totalVisible) {
+                            if (status.usedInFix(i)) usedInFix++
+                        }
+                        val displayCount = if (usedInFix > 0) usedInFix else totalVisible
+                        SettingsStore.satelliteCount = displayCount
+                        if (usedInFix > 0) {
+                            SettingsStore.hasGpsFix = true
+                        }
+                    }
+
+                    override fun onStopped() {
+                        SettingsStore.satelliteCount = 0
+                    }
+                }
+                gnssStatusCallback = callback
+                lm.registerGnssStatusCallback(callback, mainHandler)
+
+                val nmea = OnNmeaMessageListener { message, _ ->
+                    if (SettingsStore.satelliteCount == 0 &&
+                        (message.startsWith("\$GPGSV") || message.startsWith("\$GNGSV"))
+                    ) {
+                        val parts = message.split(",")
+                        val inView = parts.getOrNull(3)?.toIntOrNull()
+                        if (inView != null && inView > 0) {
+                            SettingsStore.satelliteCount = inView
+                        }
+                    }
+                }
+                nmeaListener = nmea
+                lm.addNmeaListener(nmea, mainHandler)
+            }
+
             if (SettingsStore.lastLatitude == null || SettingsStore.lastLongitude == null) {
                 val lastLoc = listOf(
                     LocationManager.GPS_PROVIDER,
                     LocationManager.NETWORK_PROVIDER,
                     LocationManager.PASSIVE_PROVIDER
                 ).firstNotNullOfOrNull { provider ->
-                    runCatching { locationManager?.getLastKnownLocation(provider) }.getOrNull()
+                    runCatching { lm.getLastKnownLocation(provider) }.getOrNull()
                 }
                 if (lastLoc != null) {
                     SettingsStore.lastLatitude = lastLoc.latitude
                     SettingsStore.lastLongitude = lastLoc.longitude
                 }
             }
+            isGpsTrackingActive = true
+            AppLog.i("GPS", "Мониторинг GPS и GNSS-спутников запущен")
         } catch (e: Exception) {
             AppLog.e("GPS", "Ошибка запуска GPS: ${e.message}")
         }
+    }
+
+    private fun stopGpsTracking() {
+        runCatching { locationManager?.removeUpdates(gpsListener) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            gnssStatusCallback?.let { runCatching { locationManager?.unregisterGnssStatusCallback(it) } }
+            nmeaListener?.let { runCatching { locationManager?.removeNmeaListener(it) } }
+        }
+        gnssStatusCallback = null
+        nmeaListener = null
+        isGpsTrackingActive = false
     }
 
     private fun syncVoiceAssistantState() {
