@@ -122,6 +122,7 @@ class SmartDriveService : Service() {
     private var gnssStatusCallback: GnssStatus.Callback? = null
     private var nmeaListener: OnNmeaMessageListener? = null
     private var isGpsTrackingActive: Boolean = false
+    private var lastGnssUpdateMs: Long = 0L
 
     // Ссылки на элементы активного окна управления для обновления в реальном времени без пересоздания окна
     private var overlayRootView: DraggableOverlayContainer? = null
@@ -209,11 +210,16 @@ class SmartDriveService : Service() {
 
     private val gpsListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
+            if (!isSystemLocationEnabled()) {
+                resetGpsTelemetry()
+                return
+            }
             val speedKmh = if (location.hasSpeed()) {
                 (location.speed * 3.6f).roundToInt().coerceAtLeast(0)
             } else {
                 0
             }
+            lastGnssUpdateMs = System.currentTimeMillis()
             SettingsStore.hasGpsFix = true
             SettingsStore.currentSpeedKmh = speedKmh
             SettingsStore.lastLatitude = location.latitude
@@ -232,12 +238,13 @@ class SmartDriveService : Service() {
 
         override fun onProviderEnabled(provider: String) {
             AppLog.i("GPS", "Провайдер GPS включён")
+            if (!isGpsTrackingActive) {
+                startGpsTracking()
+            }
         }
 
         override fun onProviderDisabled(provider: String) {
-            SettingsStore.hasGpsFix = false
-            SettingsStore.currentSpeedKmh = 0
-            SettingsStore.connectedSatellites = 0
+            resetGpsTelemetry()
             AppLog.w("GPS", "Провайдер GPS отключён")
         }
 
@@ -245,11 +252,45 @@ class SmartDriveService : Service() {
         override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) { }
     }
 
+    private fun isSystemLocationEnabled(): Boolean {
+        val lm = (locationManager ?: getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
+            ?.also { locationManager = it } ?: return false
+        val isLocationModeOn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lm.isLocationEnabled
+        } else {
+            runCatching {
+                Settings.Secure.getInt(contentResolver, Settings.Secure.LOCATION_MODE) != Settings.Secure.LOCATION_MODE_OFF
+            }.getOrDefault(true)
+        }
+        val providerOn = lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+            lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        return isLocationModeOn && providerOn
+    }
+
+    private fun resetGpsTelemetry() {
+        SettingsStore.hasGpsFix = false
+        SettingsStore.currentSpeedKmh = 0
+        SettingsStore.connectedSatellites = 0
+        lastGnssUpdateMs = 0L
+    }
+
     private val uiRefreshRunnable = object : Runnable {
         override fun run() {
-            if (!isGpsTrackingActive) {
-                startGpsTracking()
+            if (!isSystemLocationEnabled()) {
+                if (isGpsTrackingActive || SettingsStore.connectedSatellites > 0 || SettingsStore.hasGpsFix) {
+                    stopGpsTracking()
+                    resetGpsTelemetry()
+                }
+            } else {
+                if (!isGpsTrackingActive) {
+                    startGpsTracking()
+                }
+                if (lastGnssUpdateMs > 0L && System.currentTimeMillis() - lastGnssUpdateMs > 5000L) {
+                    SettingsStore.connectedSatellites = 0
+                    SettingsStore.hasGpsFix = false
+                }
             }
+
             syncOverlayState(forceStyleUpdate = false)
             updateOverlayVolumeText()
             syncVoiceAssistantState()
@@ -314,8 +355,13 @@ class SmartDriveService : Service() {
             }
             ACTION_REFRESH_UI -> {
                 startForegroundCompat()
-                if (!isGpsTrackingActive) {
-                    startGpsTracking()
+                if (isSystemLocationEnabled()) {
+                    if (!isGpsTrackingActive) {
+                        startGpsTracking()
+                    }
+                } else {
+                    stopGpsTracking()
+                    resetGpsTelemetry()
                 }
                 syncOverlayState(forceStyleUpdate = true)
                 updateOverlayVolumeText()
@@ -362,6 +408,7 @@ class SmartDriveService : Service() {
         overlayGuard.removeSafely()
         removeTopTickerOverlaySafely()
         stopGpsTracking()
+        resetGpsTelemetry()
         runCatching { unregisterReceiver(systemVolumeReceiver) }
         runCatching { unregisterReceiver(screenUnlockReceiver) }
         runCatching { unregisterReceiver(projectionHardwareReceiver) }
@@ -493,6 +540,11 @@ class SmartDriveService : Service() {
         val fineGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarseGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!fineGranted && !coarseGranted) {
+            resetGpsTelemetry()
+            return
+        }
+        if (!isSystemLocationEnabled()) {
+            resetGpsTelemetry()
             return
         }
         if (isGpsTrackingActive) return
@@ -511,6 +563,11 @@ class SmartDriveService : Service() {
             if (fineGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 val callback = object : GnssStatus.Callback() {
                     override fun onSatelliteStatusChanged(status: GnssStatus) {
+                        if (!isSystemLocationEnabled()) {
+                            resetGpsTelemetry()
+                            return
+                        }
+                        lastGnssUpdateMs = System.currentTimeMillis()
                         val totalVisible = status.satelliteCount
                         var usedInFix = 0
                         for (i in 0 until totalVisible) {
@@ -518,25 +575,28 @@ class SmartDriveService : Service() {
                         }
                         val displayCount = if (usedInFix > 0) usedInFix else totalVisible
                         SettingsStore.connectedSatellites = displayCount
-                        if (usedInFix > 0) {
-                            SettingsStore.hasGpsFix = true
-                        }
+                        SettingsStore.hasGpsFix = usedInFix > 0
                     }
 
                     override fun onStopped() {
-                        SettingsStore.connectedSatellites = 0
+                        resetGpsTelemetry()
                     }
                 }
                 gnssStatusCallback = callback
                 lm.registerGnssStatusCallback(callback, mainHandler)
 
                 val nmea = OnNmeaMessageListener { message, _ ->
+                    if (!isSystemLocationEnabled()) {
+                        resetGpsTelemetry()
+                        return@OnNmeaMessageListener
+                    }
                     if (SettingsStore.connectedSatellites == 0 &&
                         (message.startsWith("\$GPGSV") || message.startsWith("\$GNGSV"))
                     ) {
                         val parts = message.split(",")
                         val inView = parts.getOrNull(3)?.toIntOrNull()
                         if (inView != null && inView > 0) {
+                            lastGnssUpdateMs = System.currentTimeMillis()
                             SettingsStore.connectedSatellites = inView
                         }
                     }
