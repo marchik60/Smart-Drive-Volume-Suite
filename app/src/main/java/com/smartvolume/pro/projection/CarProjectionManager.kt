@@ -540,9 +540,9 @@ object CarProjectionManager {
                     "PRO-ресивер активен • iPhone USB-кабель (${env.usbTetheringIp ?: "ожидание Режима модема"})",
                     "PRO Receiver Active • iPhone USB Cable (${env.usbTetheringIp ?: "waiting Hotspot"})"
                 )
-                env.connectedAccessory != null -> AppStrings.tr(
-                    "PRO-ресивер активен • USB (${env.connectedAccessory.model ?: "AOA"})",
-                    "PRO Receiver Active • USB (${env.connectedAccessory.model ?: "AOA"})"
+                env.usbAccessory != null -> AppStrings.tr(
+                    "PRO-ресивер активен • USB (${env.usbAccessory.model ?: "AOA"})",
+                    "PRO Receiver Active • USB (${env.usbAccessory.model ?: "AOA"})"
                 )
                 else -> AppStrings.tr(
                     "PRO-ресивер проекции запущен • IP: ${env.localIpAddress}",
