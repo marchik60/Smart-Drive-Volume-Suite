@@ -169,6 +169,7 @@ fun MainScreen(
 ) {
     val context = LocalContext.current
     var mainUiRevision by remember { mutableIntStateOf(0) }
+    var liveTelemetryTick by remember { mutableIntStateOf(0) }
     val revisionTick = mainUiRevision
     val isNight = remember(revisionTick) { SettingsStore.resolveIsNight(context) }
 
@@ -218,6 +219,20 @@ fun MainScreen(
         if (showSplash) {
             delay(2350L)
             showSplash = false
+        }
+    }
+
+    // Живое обновление спидометра, спутников, громкости и статуса проекции в реальном времени
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(850L)
+            val prevVol = SettingsStore.currentDisplayVolume
+            val curVol = VolumeController.getDisplayVolume(context)
+            if (curVol != prevVol && !SettingsStore.isMuted) {
+                val maxSteps = VolumeController.getMaxVolumeSteps(context)
+                SettingsStore.baseVolume = (curVol - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
+            }
+            liveTelemetryTick++
         }
     }
 
@@ -527,6 +542,11 @@ fun MainScreen(
                 }
 
                 DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
+                    val liveTick = liveTelemetryTick
+                    val currentSpeed = if (liveTick >= 0) SettingsStore.currentSpeedKmh else 0
+                    val activeSrc = if (liveTick >= 0) SettingsStore.activeSpeedSource else "GPS"
+                    val sats = if (liveTick >= 0) SettingsStore.connectedSatellites else 0
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -541,7 +561,7 @@ fun MainScreen(
                                 color = accentGreen.copy(alpha = 0.14f)
                             ) {
                                 Text(
-                                    text = "${SettingsStore.activeSpeedSource} • ${SettingsStore.connectedSatellites} SAT",
+                                    text = "$activeSrc • $sats SAT",
                                     color = accentGreen,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -596,7 +616,7 @@ fun MainScreen(
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
                         SpeedGauge3D(
-                            speedKmh = SettingsStore.currentSpeedKmh.toFloat(),
+                            speedKmh = currentSpeed.toFloat(),
                             accentColor = accentBlue,
                             trackColor = cardBorder,
                             textPrimary = textPrimary,
@@ -607,7 +627,7 @@ fun MainScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            val displayVol = SettingsStore.currentDisplayVolume
+                            val displayVol = if (liveTick >= 0) SettingsStore.currentDisplayVolume else 0
                             Text(
                                 text = if (SettingsStore.isMuted || displayVol == 0) "MUTE" else "$displayVol",
                                 color = if (SettingsStore.isMuted) accentAmber else textPrimary,
@@ -636,6 +656,7 @@ fun MainScreen(
                                     fg = accentBlue
                                 ) {
                                     VolumeController.stepVolume(context, -1, showUi = true)
+                                    liveTelemetryTick++
                                     mainUiRevision++
                                 }
 
@@ -647,6 +668,7 @@ fun MainScreen(
                                         .clip(CircleShape)
                                         .clickable {
                                             VolumeController.toggleMute(context)
+                                            liveTelemetryTick++
                                             mainUiRevision++
                                         }
                                 ) {
@@ -666,6 +688,7 @@ fun MainScreen(
                                     fg = accentBlue
                                 ) {
                                     VolumeController.stepVolume(context, 1, showUi = true)
+                                    liveTelemetryTick++
                                     mainUiRevision++
                                 }
                             }
@@ -842,14 +865,24 @@ fun MainScreen(
 
                 // =========================================================
                 // КАРТОЧКА ПРОЕКЦИИ: ANDROID AUTO / CARPLAY / ЗЕРКАЛО IPHONE
+                // В PRO: собственный встроенный ресивер без сторонних приложений
+                // В FREE: штатные сервисы магнитолы (ZLink / CarLink / AirPlay)
                 // =========================================================
                 DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
+                    val isPro = SettingsStore.isProActive
                     val isProjectionConnected = CarProjectionManager.isCarProjectionConnected
                     val statusMsg = CarProjectionManager.carProjectionStatusText.ifBlank {
-                        AppStrings.tr(
-                            "Ожидание телефона по USB кабелю или Bluetooth + Wi-Fi",
-                            "Waiting for phone via USB cable or Bluetooth + Wi-Fi"
-                        )
+                        if (isPro) {
+                            AppStrings.tr(
+                                "Встроенный PRO-ресивер готов (USB / Кабель iPhone / Wi-Fi)",
+                                "Built-in PRO Receiver ready (USB / iPhone Cable / Wi-Fi)"
+                            )
+                        } else {
+                            AppStrings.tr(
+                                "Ожидание телефона по USB кабелю или Bluetooth + Wi-Fi",
+                                "Waiting for phone via USB cable or Bluetooth + Wi-Fi"
+                            )
+                        }
                     }
                     var autoConnectProjection by remember(revisionTick) {
                         mutableStateOf(CarProjectionManager.autoConnectCarProjection)
@@ -875,15 +908,34 @@ fun MainScreen(
                                 modifier = Modifier.size(20.dp)
                             )
                             Column {
-                                Text(
-                                    text = AppStrings.tr(
-                                        "Проекция смартфона (AA / CarPlay / Зеркало)",
-                                        "Phone Projection (AA / CarPlay / Mirror)"
-                                    ),
-                                    color = textPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = AppStrings.tr(
+                                            "Проекция смартфона (AA / CarPlay)",
+                                            "Phone Projection (AA / CarPlay)"
+                                        ),
+                                        color = textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (isPro) {
+                                        Surface(
+                                            shape = RoundedCornerShape(5.dp),
+                                            color = accentAmber.copy(alpha = 0.2f)
+                                        ) {
+                                            Text(
+                                                text = "PRO BUILT-IN",
+                                                color = accentAmber,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = statusMsg,
                                     color = if (isProjectionConnected) accentGreen else textSecondary,
@@ -944,8 +996,8 @@ fun MainScreen(
                                     Toast.makeText(
                                         context,
                                         AppStrings.tr(
-                                            "Штатного CarPlay нет — используйте кнопку «Зеркало iPhone» ниже.",
-                                            "No native CarPlay — use 'iPhone Mirror' button below."
+                                            "В FREE-версии штатный CarPlay не найден. Активируйте PRO для встроенного CarPlay без доп. устройств.",
+                                            "No native CarPlay in FREE version. Activate PRO for built-in CarPlay."
                                         ),
                                         Toast.LENGTH_LONG
                                     ).show()
@@ -993,10 +1045,17 @@ fun MainScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = AppStrings.tr(
-                                "Зеркало iPhone (AirPlay для навигатора без CarPlay)",
-                                "iPhone Mirror (AirPlay Navigation without CarPlay)"
-                            ),
+                            text = if (isPro) {
+                                AppStrings.tr(
+                                    "iPhone по кабелю / AirPlay (встроенный экран без донглов)",
+                                    "iPhone via USB Cable / AirPlay (Built-in Screen)"
+                                )
+                            } else {
+                                AppStrings.tr(
+                                    "Зеркало iPhone (AirPlay для навигатора без CarPlay)",
+                                    "iPhone Mirror (AirPlay Navigation without CarPlay)"
+                                )
+                            },
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
@@ -2604,8 +2663,8 @@ private fun SettingsModalDialog(
                                     ) {
                                         Text(
                                             text = AppStrings.tr(
-                                                "Усиление микрофона (Выставлять в интервале 130% - 200%, чтобы не было искажений): ${(micGainState * 100).roundToInt()}%",
-                                                "Microphone gain (Set within 130% - 200% to avoid distortion): ${(micGainState * 100).roundToInt()}%"
+                                                "Усиление микрофона (130% - 200% без искажений): ${(micGainState * 100).roundToInt()}%",
+                                                "Microphone gain (130% - 200%): ${(micGainState * 100).roundToInt()}%"
                                             ),
                                             color = textPrimary,
                                             fontWeight = FontWeight.Bold,
@@ -2826,63 +2885,6 @@ private fun SettingsModalDialog(
                                                     },
                                                     colors = chipColors,
                                                     label = { Text(modeLabel, fontSize = 11.sp) }
-                                                )
-                                            }
-                                        }
-
-                                        Text(
-                                            text = AppStrings.tr(
-                                                "Фильтр приложений для озвучки:",
-                                                "Allowed Apps for TTS:"
-                                            ),
-                                            color = textSecondary,
-                                            fontSize = 12.sp
-                                        )
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            listOf(
-                                                "org.telegram.messenger" to "Telegram",
-                                                "com.whatsapp" to "WhatsApp",
-                                                "ru.oneme.app" to "MAX",
-                                                "com.vkontakte.android" to "VK",
-                                                "ru.sberbankmobile" to "Сбер",
-                                                "com.idamob.tinkoff.android" to "Т-Банк",
-                                                "sms" to "SMS"
-                                            ).forEach { (pkgKey, appLabel) ->
-                                                val isAllowed = SettingsStore.voiceNotificationPackages.isEmpty() ||
-                                                    SettingsStore.voiceNotificationPackages.contains(pkgKey)
-                                                FilterChip(
-                                                    selected = isAllowed,
-                                                    onClick = {
-                                                        val current = SettingsStore.voiceNotificationPackages.toMutableSet()
-                                                        if (current.isEmpty()) {
-                                                            current.addAll(
-                                                                listOf(
-                                                                    "org.telegram.messenger",
-                                                                    "com.whatsapp",
-                                                                    "ru.oneme.app",
-                                                                    "com.vkontakte.android",
-                                                                    "ru.sberbankmobile",
-                                                                    "com.idamob.tinkoff.android",
-                                                                    "sms"
-                                                                )
-                                                            )
-                                                            current.remove(pkgKey)
-                                                        } else if (current.contains(pkgKey)) {
-                                                            current.remove(pkgKey)
-                                                        } else {
-                                                            current.add(pkgKey)
-                                                        }
-                                                        SettingsStore.voiceNotificationPackages = current
-                                                        SettingsStore.save(context)
-                                                        dialogUiRevision++
-                                                    },
-                                                    colors = chipColors,
-                                                    label = { Text(appLabel, fontSize = 11.sp) }
                                                 )
                                             }
                                         }
@@ -3516,8 +3518,8 @@ private fun SettingsModalDialog(
                             ProSwitchRow(
                                 title = AppStrings.tr("Режим «Автомойка / Сервис» (Valet Guard)", "Valet Guard Mode"),
                                 subtitle = AppStrings.tr(
-                                    "Потолок громкости = 5, защита PIN-кодом и тревога при выезде > 300 м",
-                                    "Cap volume at 5, PIN lock & alert if car moves > 300m"
+                                    "Потолок громкости = 5, защита своим PIN-кодом и тревога при выезде > 300 м",
+                                    "Cap volume at 5, custom PIN lock & alert if car moves > 300m"
                                 ),
                                 checked = isPro && SettingsStore.isValetModeActive,
                                 isPro = isPro,
@@ -3532,12 +3534,21 @@ private fun SettingsModalDialog(
                                             ProDriveFeaturesManager.toggleValetMode(context, false)
                                         } else {
                                             freeNoticeMessage = AppStrings.tr(
-                                                "Введите PIN-код Valet Guard ниже для отключения режима.",
-                                                "Enter Valet Guard PIN below to disable."
+                                                "Введите ваш PIN-код Valet Guard ниже для отключения режима.",
+                                                "Enter your Valet Guard PIN below to disable."
                                             )
                                         }
                                     } else {
-                                        ProDriveFeaturesManager.toggleValetMode(context, desired)
+                                        if (valetPinInput.length !in 4..6) {
+                                            freeNoticeMessage = AppStrings.tr(
+                                                "Задайте свой PIN-код (от 4 до 6 цифр) перед включением режима «Автомойка».",
+                                                "Set a custom PIN code (4-6 digits) before enabling Valet Guard."
+                                            )
+                                        } else {
+                                            SettingsStore.valetPinCode = valetPinInput
+                                            SettingsStore.save(context)
+                                            ProDriveFeaturesManager.toggleValetMode(context, desired)
+                                        }
                                     }
                                 }
                             }
@@ -3546,8 +3557,15 @@ private fun SettingsModalDialog(
                                 if (SettingsStore.isValetModeActive) {
                                     OutlinedTextField(
                                         value = valetUnlockPinInput,
-                                        onValueChange = { valetUnlockPinInput = it },
-                                        label = { Text(AppStrings.tr("Введите PIN для отключения Valet Guard", "Enter PIN to unlock Valet Guard")) },
+                                        onValueChange = { if (it.length <= 6) valetUnlockPinInput = it.filter(Char::isDigit) },
+                                        label = {
+                                            Text(
+                                                AppStrings.tr(
+                                                    "Введите ваш PIN для отключения Valet Guard",
+                                                    "Enter your PIN to unlock Valet Guard"
+                                                )
+                                            )
+                                        },
                                         colors = textFieldColors,
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth()
@@ -3555,14 +3573,22 @@ private fun SettingsModalDialog(
                                 } else {
                                     OutlinedTextField(
                                         value = valetPinInput,
-                                        onValueChange = {
-                                            if (it.length <= 6) {
-                                                valetPinInput = it
-                                                SettingsStore.valetPinCode = it
+                                        onValueChange = { raw ->
+                                            val digits = raw.filter(Char::isDigit).take(6)
+                                            valetPinInput = digits
+                                            if (digits.length in 4..6) {
+                                                SettingsStore.valetPinCode = digits
                                                 SettingsStore.save(context)
                                             }
                                         },
-                                        label = { Text(AppStrings.tr("PIN-код для режима «Автомойка»", "Valet Guard PIN Code")) },
+                                        label = {
+                                            Text(
+                                                AppStrings.tr(
+                                                    "Свой PIN-код режима «Автомойка» (4–6 цифр)",
+                                                    "Custom Valet Guard PIN Code (4–6 digits)"
+                                                )
+                                            )
+                                        },
                                         colors = textFieldColors,
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth()
@@ -4164,7 +4190,7 @@ private fun SettingsModalDialog(
                                         text = AppStrings.tr(
                                             "• 200 ₽ (разово) — 1 устройство: Телефон ИЛИ Автомагнитола\n" +
                                                 "• 300 ₽ (разово) — 2 устройства (Duo): Телефон + Автомагнитола\n\n" +
-                                                "Открывает все PRO-модули: свой график громкости, Безопасный старт, Адаптивный бас, приглушение под антирадары, Лимитатор (+20 км/ч), Якоря навигации, Гео-заметки, Карусель радио/музыки, Valet Guard, Чёрный ящик, скрытый диктофон, Антисон, контроль гололёда, авто-Wi-Fi и Watchdog магнитолы.",
+                                                "Открывает все PRO-модули: встроенный ресивер Android Auto и Apple CarPlay (в том числе по обычному кабелю iPhone без донглов), свой график громкости, Безопасный старт, Адаптивный бас, приглушение под антирадары, Лимитатор (+20 км/ч), Якоря навигации, Карусель радио/музыки, Valet Guard со своим PIN, Чёрный ящик, скрытый диктофон, Антисон, контроль гололёда и Watchdog магнитолы.",
                                             "• 200 ₽ (one-time) — 1 device: Phone OR Car Head Unit\n" +
                                                 "• 300 ₽ (one-time) — 2 devices (Duo): Phone + Car Head Unit"
                                         ),
@@ -4996,7 +5022,7 @@ private fun applyAudioControlMethod(context: Context, method: AudioControlMethod
     SettingsStore.audioControlMethod = method
     val newMax = VolumeController.getMaxVolumeSteps(context)
     SettingsStore.maxVolumeSteps = newMax
-    val current = VolumeController.readCurrentSystemVolume(context).coerceIn(0, newMax)
+    val current = VolumeController.readCurrentSystemVolume(context, forceFresh = true).coerceIn(0, newMax)
     SettingsStore.baseVolume = (current - SettingsStore.currentVolumeBoost).coerceIn(0, newMax)
     SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else current
     SettingsStore.save(context)
