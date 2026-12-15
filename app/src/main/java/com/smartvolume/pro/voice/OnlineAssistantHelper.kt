@@ -46,14 +46,12 @@ class OnlineAssistantHelper(private val context: Context) {
     @Volatile
     private var pendingClarificationPrefix: String? = null
 
-    @Volatile
-    private var savedAlarmStreamVol: Int = -1
-
-    private val speechStream = AudioManager.STREAM_ALARM
+    private val speechStream = AudioManager.STREAM_MUSIC
 
     private val speechTimeoutRunnable = Runnable {
         AppLog.w("ONLINE", "Таймаут озвучивания ответа — принудительно возвращаю управление")
-        restoreSpeechStreamVolume()
+        pendingClarificationPrefix = null
+        VoiceSessionBridge.arbiter?.restoreDuckAfterSpeech()
         VoiceSessionBridge.setSpeaking(false)
         VoiceSessionBridge.setBusy(false)
     }
@@ -75,21 +73,27 @@ class OnlineAssistantHelper(private val context: Context) {
 
                         override fun onDone(utteranceId: String?) {
                             mainHandler.removeCallbacks(speechTimeoutRunnable)
-                            restoreSpeechStreamVolume()
-                            VoiceSessionBridge.setSpeaking(false)
-                            VoiceSessionBridge.setBusy(false)
-
                             val clarPrefix = pendingClarificationPrefix
                             pendingClarificationPrefix = null
+
                             if (!clarPrefix.isNullOrBlank()) {
-                                VoiceSessionBridge.openClarificationWindow(clarPrefix, 450L)
+                                // Сначала возвращаем приглушение музыки и открываем окно уточнения,
+                                // затем снимаем флаги занятости, чтобы не было скачка громкости
+                                VoiceSessionBridge.arbiter?.restoreDuckAfterSpeech()
+                                VoiceSessionBridge.openClarificationWindow(clarPrefix, 0L)
+                                VoiceSessionBridge.setSpeaking(false)
+                                VoiceSessionBridge.setBusy(false)
+                            } else {
+                                VoiceSessionBridge.setSpeaking(false)
+                                VoiceSessionBridge.setBusy(false)
                             }
                         }
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
                             mainHandler.removeCallbacks(speechTimeoutRunnable)
-                            restoreSpeechStreamVolume()
+                            pendingClarificationPrefix = null
+                            VoiceSessionBridge.arbiter?.restoreDuckAfterSpeech()
                             VoiceSessionBridge.setSpeaking(false)
                             VoiceSessionBridge.setBusy(false)
                         }
@@ -129,7 +133,7 @@ class OnlineAssistantHelper(private val context: Context) {
             engine.setPitch(1.0f)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
                 engine.setAudioAttributes(attrs)
@@ -197,35 +201,10 @@ class OnlineAssistantHelper(private val context: Context) {
         speak(question)
     }
 
-    private fun prepareSpeechStreamVolume() {
-        try {
-            val curAlarm = audioManager.getStreamVolume(speechStream)
-            val targetAlarm = VoiceSessionBridge.arbiter?.getPreferredAssistantSpeechVolume(speechStream)
-                ?: curAlarm.coerceAtLeast(3)
-            if (curAlarm != targetAlarm) {
-                savedAlarmStreamVol = curAlarm
-                audioManager.setStreamVolume(speechStream, targetAlarm, 0)
-            } else {
-                savedAlarmStreamVol = -1
-            }
-        } catch (t: Throwable) {
-            AppLog.w("ONLINE", "Не удалось выставить громкость речи ассистента: ${t.message}")
-        }
-    }
-
-    private fun restoreSpeechStreamVolume() {
-        val prev = savedAlarmStreamVol
-        savedAlarmStreamVol = -1
-        if (prev >= 0) {
-            runCatching {
-                audioManager.setStreamVolume(speechStream, prev, 0)
-            }
-        }
-    }
-
     private fun speak(text: String) {
         val cleanForSpeech = sanitizeForSpeech(text)
         if (cleanForSpeech.isBlank()) {
+            pendingClarificationPrefix = null
             VoiceSessionBridge.setSpeaking(false)
             VoiceSessionBridge.setBusy(false)
             return
@@ -239,6 +218,7 @@ class OnlineAssistantHelper(private val context: Context) {
                 mainHandler.postDelayed({
                     if (pendingSpeechText != null) {
                         pendingSpeechText = null
+                        pendingClarificationPrefix = null
                         VoiceSessionBridge.setSpeaking(false)
                         VoiceSessionBridge.setBusy(false)
                     }
@@ -247,7 +227,8 @@ class OnlineAssistantHelper(private val context: Context) {
             }
 
             configureTtsLanguage()
-            prepareSpeechStreamVolume()
+            // Поднимаем громкость усилителя ГУ на время озвучивания ответа
+            VoiceSessionBridge.arbiter?.prepareSpeechVolume()
             VoiceSessionBridge.setSpeaking(true)
 
             val estimatedMs = (cleanForSpeech.length * 85L + 3_500L).coerceIn(5_000L, 28_000L)
@@ -262,7 +243,8 @@ class OnlineAssistantHelper(private val context: Context) {
             val res = engine.speak(cleanForSpeech, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
             if (res == TextToSpeech.ERROR) {
                 mainHandler.removeCallbacks(speechTimeoutRunnable)
-                restoreSpeechStreamVolume()
+                pendingClarificationPrefix = null
+                VoiceSessionBridge.arbiter?.restoreDuckAfterSpeech()
                 VoiceSessionBridge.setSpeaking(false)
                 VoiceSessionBridge.setBusy(false)
                 AppLog.w("ONLINE", "TTS вернул ошибку при запуске речи")
@@ -275,7 +257,6 @@ class OnlineAssistantHelper(private val context: Context) {
         pendingSpeechText = null
         pendingClarificationPrefix = null
         runCatching { tts?.stop() }
-        restoreSpeechStreamVolume()
         VoiceSessionBridge.setSpeaking(false)
         VoiceSessionBridge.setBusy(false)
     }
@@ -577,9 +558,9 @@ class OnlineAssistantHelper(private val context: Context) {
                 }
                 val code = c.responseCode
                 if (code in 300..399) {
-                    val loc = c.getHeaderField("Location")
+                    val location = c.getHeaderField("Location")
                     c.disconnect()
-                    if (loc.isNullOrBlank()) return null
+                    if (location.isNullOrBlank()) return null
                     currentUrl = loc
                     redirects++
                 } else {
