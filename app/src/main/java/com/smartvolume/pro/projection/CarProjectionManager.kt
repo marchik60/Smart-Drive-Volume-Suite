@@ -23,6 +23,9 @@ enum class CarProjectionMode {
 data class ProjectionEnvironment(
     val usbDevicesCount: Int,
     val connectedAccessory: UsbAccessory?,
+    val isAppleUsbCableConnected: Boolean,
+    val appleUsbDeviceName: String?,
+    val usbTetheringIp: String?,
     val isWifiOrHotspotReady: Boolean,
     val localIpAddress: String,
     val builtInReceiverReady: Boolean
