@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.smartvolume.pro.audio.MediaControlManager
 import com.smartvolume.pro.audio.VolumeController
@@ -43,6 +44,9 @@ object ProDriveFeaturesManager {
     private var tts: TextToSpeech? = null
     private var ttsReady: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val ttsSafetyRunnable = Runnable {
+        VoiceSessionBridge.setSpeaking(false)
+    }
 
     private var audioRecorder: MediaRecorder? = null
     private var mediaPlayer: MediaPlayer? = null
@@ -79,6 +83,7 @@ object ProDriveFeaturesManager {
                     }
 
                     override fun onDone(utteranceId: String?) {
+                        mainHandler.removeCallbacks(ttsSafetyRunnable)
                         VoiceSessionBridge.setSpeaking(false)
                         if (utteranceId?.startsWith("msg_") == true) {
                             restoreVolumeAfterDuck(appCtx)
@@ -87,6 +92,7 @@ object ProDriveFeaturesManager {
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
+                        mainHandler.removeCallbacks(ttsSafetyRunnable)
                         VoiceSessionBridge.setSpeaking(false)
                         if (utteranceId?.startsWith("msg_") == true) {
                             restoreVolumeAfterDuck(appCtx)
@@ -103,6 +109,7 @@ object ProDriveFeaturesManager {
     fun shutdown() {
         stopInspectorRecording()
         stopInspectorPlayback()
+        mainHandler.removeCallbacks(ttsSafetyRunnable)
         VoiceSessionBridge.setSpeaking(false)
         VoiceSessionBridge.setBusy(false)
         runCatching {
@@ -124,10 +131,8 @@ object ProDriveFeaturesManager {
         if (ttsReady) {
             VoiceSessionBridge.setSpeaking(true)
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
-            mainHandler.removeCallbacksAndMessages("tts_safety")
-            mainHandler.postDelayed({
-                VoiceSessionBridge.setSpeaking(false)
-            }, 9000L)
+            mainHandler.removeCallbacks(ttsSafetyRunnable)
+            mainHandler.postDelayed(ttsSafetyRunnable, 9000L)
         }
     }
 
@@ -190,7 +195,7 @@ object ProDriveFeaturesManager {
             if (cleanSender.isNotBlank()) {
                 AppStrings.tr(
                     "Новое сообщение в $messengerName от $cleanSender",
-                    "New message in $messengerName from$cleanSender"
+                    "New message in $messengerName from $cleanSender"
                 )
             } else {
                 AppStrings.tr(
@@ -237,7 +242,7 @@ object ProDriveFeaturesManager {
     }
 
     private fun resolveMessengerSpeechName(packageName: String): String {
-        val pkg = packageName.lowercase()
+        val pkg = packageName.lowercase(Locale.US)
         return when {
             pkg.contains("telegram") || pkg.contains("challegram") || pkg.contains("ayugram") || pkg.contains("kgram") ->
                 AppStrings.tr("Телеграм", "Telegram")
@@ -315,7 +320,7 @@ object ProDriveFeaturesManager {
             AppLog.w("PRO-CAM", "Попытка запуска Инспектора без активного PRO-статуса")
             return
         }
-        AppLog.w("PRO-CAM", "Экстренный запуск видеофиксации-инспектора: $reason")
+        AppLog.w("PRO-CAM", "Экстренный запуск фиксации инспектора: $reason")
         speakText(
             context,
             AppStrings.tr(
@@ -348,7 +353,6 @@ object ProDriveFeaturesManager {
     fun startInspectorRecording(context: Context) {
         if (!SettingsStore.isProActive || SettingsStore.isInspectorRecordingNow) return
 
-        // Синхронно блокируем микрофон для Vosk до запуска MediaRecorder
         VoiceSessionBridge.setBusy(true)
 
         runCatching {
@@ -473,7 +477,13 @@ object ProDriveFeaturesManager {
         if (latest != null) {
             shareInspectorRecording(context, latest.file)
         } else {
-            AppLog.i("PRO-REC", "Папка записей пока пуста: ${getRecordsDir(context).absolutePath}")
+            val path = getRecordsDir(context).absolutePath
+            AppLog.i("PRO-REC", "Папка записей пока пуста: $path")
+            Toast.makeText(
+                context,
+                AppStrings.tr("Записей пока нет. Папка: $path", "No recordings yet. Folder: $path"),
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -567,12 +577,46 @@ object ProDriveFeaturesManager {
         reason: String = "Manual",
         shareImmediately: Boolean = true
     ) {
-        AppLog.i("PRO-BLACKBOX", "Экспорт телеметрии скорости (${SettingsStore.currentSpeedKmh} км/ч, reason=$reason) выполнен")
-        speakText(
-            context,
-            AppStrings.tr("Трек чёрного ящика сохранён.", "Black box track exported."),
-            forceSpeak = true
-        )
+        runCatching {
+            val dir = File(
+                context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir,
+                "BlackBox"
+            ).apply { mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val outFile = File(dir, "BlackBox_$stamp.csv")
+            val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+            val latStr = SettingsStore.lastLatitude?.toString() ?: "N/A"
+            val lonStr = SettingsStore.lastLongitude?.toString() ?: "N/A"
+            val tempStr = SettingsStore.canOutsideTempC?.toString()
+                ?: if (SettingsStore.hasInternetWeather) SettingsStore.weatherTempC.toString() else "N/A"
+
+            val csvContent = buildString {
+                appendLine("timestamp,reason,speed_kmh,speed_source,satellites,latitude,longitude,outside_temp_c,volume_level")
+                appendLine("$timeStr,\"$reason\",${SettingsStore.currentSpeedKmh},${SettingsStore.activeSpeedSource},${SettingsStore.connectedSatellites},$latStr,$lonStr,$tempStr,${SettingsStore.currentDisplayVolume}")
+            }
+            outFile.writeText(csvContent, Charsets.UTF_8)
+            AppLog.i("PRO-BLACKBOX", "Трек чёрного ящика сохранён: ${outFile.name}")
+
+            speakText(
+                context,
+                AppStrings.tr("Трек чёрного ящика сохранён.", "Black box track exported."),
+                forceSpeak = true
+            )
+
+            if (shareImmediately) {
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/csv"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(
+                    Intent.createChooser(sendIntent, outFile.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }.onFailure { e ->
+            AppLog.w("PRO-BLACKBOX", "Ошибка экспорта чёрного ящика: ${e.message}")
+        }
     }
 
     // =========================================================================
@@ -623,7 +667,6 @@ object ProDriveFeaturesManager {
         }
         val canTemp = SettingsStore.canOutsideTempC
 
-        // При наличии интернета берём температуру из интернета; без интернета — из CAN
         val effectiveTemp = internetTemp ?: canTemp
 
         if (effectiveTemp != null && effectiveTemp <= 2.0f) {
