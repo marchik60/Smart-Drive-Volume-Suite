@@ -215,6 +215,11 @@ fun MainScreen(
         CarProjectionManager.refreshStatusSummary(context)
         SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(context)
         VolumeController.getDisplayVolume(context)
+        ProDriveFeaturesManager.checkWeatherAndIceRisk(
+            context,
+            SettingsStore.lastLatitude,
+            SettingsStore.lastLongitude
+        )
         mainUiRevision++
         if (showSplash) {
             delay(2350L)
@@ -222,7 +227,7 @@ fun MainScreen(
         }
     }
 
-    // Живое обновление спидометра, спутников, громкости и статуса проекции в реальном времени
+    // Живое обновление спидометра, спутников, громкости и погоды в реальном времени
     LaunchedEffect(Unit) {
         while (true) {
             delay(850L)
@@ -262,6 +267,11 @@ fun MainScreen(
                 CarProjectionManager.refreshStatusSummary(context)
                 SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(context)
                 VolumeController.getDisplayVolume(context)
+                ProDriveFeaturesManager.checkWeatherAndIceRisk(
+                    context,
+                    SettingsStore.lastLatitude,
+                    SettingsStore.lastLongitude
+                )
                 mainUiRevision++
             }
         }
@@ -524,22 +534,29 @@ fun MainScreen(
                     }
                 }
 
-                if (SettingsStore.isWeatherIceAlertActive && SettingsStore.weatherWarningText.length > 6) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = accentAmber.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "❄️ ${SettingsStore.weatherWarningText}",
-                            color = accentAmber,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(12.dp)
+                // =========================================================
+                // 3D-ВИДЖЕТ ПОГОДЫ И КОНТРОЛЯ ГОЛОЛЁДА (ИНТЕРНЕТ / CAN-ШИНА)
+                // =========================================================
+                Weather3DCard(
+                    liveTick = liveTelemetryTick,
+                    isNight = isNight,
+                    cardBg = cardBg,
+                    cardBorder = cardBorder,
+                    textPrimary = textPrimary,
+                    textSecondary = textSecondary,
+                    accentBlue = accentBlue,
+                    accentGreen = accentGreen,
+                    accentAmber = accentAmber,
+                    onRefreshClick = {
+                        ProDriveFeaturesManager.checkWeatherAndIceRisk(
+                            context,
+                            SettingsStore.lastLatitude,
+                            SettingsStore.lastLongitude
                         )
+                        liveTelemetryTick++
+                        mainUiRevision++
                     }
-                }
+                )
 
                 DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
                     val liveTick = liveTelemetryTick
@@ -864,258 +881,259 @@ fun MainScreen(
                 }
 
                 // =========================================================
-                // КАРТОЧКА ПРОЕКЦИИ: ANDROID AUTO / CARPLAY / ЗЕРКАЛО IPHONE
-                // В PRO: собственный встроенный ресивер без сторонних приложений
-                // В FREE: штатные сервисы магнитолы (ZLink / CarLink / AirPlay)
+                // КАРТОЧКА ПРОЕКЦИИ: ТОЛЬКО ДЛЯ АВТОМАГНИТОЛ (ГУ)
+                // На обычных телефонах скрывается, чтобы не занимать место
                 // =========================================================
-                DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
-                    val isPro = SettingsStore.isProActive
-                    val isProjectionConnected = CarProjectionManager.isCarProjectionConnected
-                    val statusMsg = CarProjectionManager.carProjectionStatusText.ifBlank {
-                        if (isPro) {
-                            AppStrings.tr(
-                                "Встроенный PRO-ресивер готов (USB / Кабель iPhone / Wi-Fi)",
-                                "Built-in PRO Receiver ready (USB / iPhone Cable / Wi-Fi)"
-                            )
-                        } else {
-                            AppStrings.tr(
-                                "Ожидание телефона по USB кабелю или Bluetooth + Wi-Fi",
-                                "Waiting for phone via USB cable or Bluetooth + Wi-Fi"
-                            )
+                if (HardwareInfo.isHeadUnit()) {
+                    DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
+                        val isPro = SettingsStore.isProActive
+                        val isProjectionConnected = CarProjectionManager.isCarProjectionConnected
+                        val statusMsg = CarProjectionManager.carProjectionStatusText.ifBlank {
+                            if (isPro) {
+                                AppStrings.tr(
+                                    "Встроенный PRO-ресивер готов (USB / Кабель iPhone / Wi-Fi)",
+                                    "Built-in PRO Receiver ready (USB / iPhone Cable / Wi-Fi)"
+                                )
+                            } else {
+                                AppStrings.tr(
+                                    "Ожидание телефона по USB кабелю или Bluetooth + Wi-Fi",
+                                    "Waiting for phone via USB cable or Bluetooth + Wi-Fi"
+                                )
+                            }
                         }
-                    }
-                    var autoConnectProjection by remember(revisionTick) {
-                        mutableStateOf(CarProjectionManager.autoConnectCarProjection)
-                    }
-                    var projectionMode by remember(revisionTick) {
-                        mutableStateOf(CarProjectionManager.preferredProjectionMode)
-                    }
+                        var autoConnectProjection by remember(revisionTick) {
+                            mutableStateOf(CarProjectionManager.autoConnectCarProjection)
+                        }
+                        var projectionMode by remember(revisionTick) {
+                            mutableStateOf(CarProjectionManager.preferredProjectionMode)
+                        }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Smartphone,
-                                contentDescription = "Projection",
-                                tint = if (isProjectionConnected) accentGreen else accentBlue,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = AppStrings.tr(
-                                            "Проекция смартфона (AA / CarPlay)",
-                                            "Phone Projection (AA / CarPlay)"
-                                        ),
-                                        color = textPrimary,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    if (isPro) {
-                                        Surface(
-                                            shape = RoundedCornerShape(5.dp),
-                                            color = accentAmber.copy(alpha = 0.2f)
-                                        ) {
-                                            Text(
-                                                text = "PRO BUILT-IN",
-                                                color = accentAmber,
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Smartphone,
+                                    contentDescription = "Projection",
+                                    tint = if (isProjectionConnected) accentGreen else accentBlue,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = AppStrings.tr(
+                                                "Проекция смартфона (AA / CarPlay)",
+                                                "Phone Projection (AA / CarPlay)"
+                                            ),
+                                            color = textPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        if (isPro) {
+                                            Surface(
+                                                shape = RoundedCornerShape(5.dp),
+                                                color = accentAmber.copy(alpha = 0.2f)
+                                            ) {
+                                                Text(
+                                                    text = "PRO BUILT-IN",
+                                                    color = accentAmber,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
                                         }
                                     }
+                                    Text(
+                                        text = statusMsg,
+                                        color = if (isProjectionConnected) accentGreen else textSecondary,
+                                        fontSize = 11.sp
+                                    )
                                 }
-                                Text(
-                                    text = statusMsg,
-                                    color = if (isProjectionConnected) accentGreen else textSecondary,
-                                    fontSize = 11.sp
+                            }
+
+                            IconButton(onClick = {
+                                CarProjectionManager.refreshStatusSummary(context)
+                                mainUiRevision++
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Refresh Projection",
+                                    tint = textSecondary,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
 
-                        IconButton(onClick = {
-                            CarProjectionManager.refreshStatusSummary(context)
-                            mainUiRevision++
-                        }) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Refresh Projection",
-                                tint = textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
+                        Spacer(Modifier.height(10.dp))
 
-                    Spacer(Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                CarProjectionManager.connectAndroidAuto(context, isAuto = false)
-                                mainUiRevision++
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = accentBlue),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DirectionsCar,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Android Auto",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Button(
-                            onClick = {
-                                val ok = CarProjectionManager.connectCarPlay(context, isAuto = false)
-                                if (!ok) {
-                                    Toast.makeText(
-                                        context,
-                                        AppStrings.tr(
-                                            "В FREE-версии штатный CarPlay не найден. Активируйте PRO для встроенного CarPlay без доп. устройств.",
-                                            "No native CarPlay in FREE version. Activate PRO for built-in CarPlay."
-                                        ),
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                                mainUiRevision++
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Smartphone,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Apple CarPlay",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-
-                    Button(
-                        onClick = {
-                            CarProjectionManager.connectIphoneMirror(context, isAuto = false)
-                            mainUiRevision++
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = accentGreen),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Cast,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (isPro) {
-                                AppStrings.tr(
-                                    "iPhone по кабелю / AirPlay (встроенный экран без донглов)",
-                                    "iPhone via USB Cable / AirPlay (Built-in Screen)"
-                                )
-                            } else {
-                                AppStrings.tr(
-                                    "Зеркало iPhone (AirPlay для навигатора без CarPlay)",
-                                    "iPhone Mirror (AirPlay Navigation without CarPlay)"
-                                )
-                            },
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    DividerLine(cardBorder)
-
-                    SettingSwitchRow(
-                        title = AppStrings.tr("Автоподключение проекции", "Auto-connect Projection"),
-                        subtitle = AppStrings.tr(
-                            "Автоматически запускать при подключении по USB или Bluetooth + Wi-Fi",
-                            "Automatically launch when phone connects via USB or Bluetooth + Wi-Fi"
-                        ),
-                        checked = autoConnectProjection,
-                        textPrimary = textPrimary,
-                        textSecondary = textSecondary
-                    ) { enabled ->
-                        autoConnectProjection = enabled
-                        CarProjectionManager.setAutoConnect(context, enabled)
-                        if (enabled) {
-                            CarProjectionManager.evaluateAutoConnect(context, "USER_TOGGLE")
-                        }
-                        mainUiRevision++
-                    }
-
-                    if (autoConnectProjection) {
-                        Spacer(Modifier.height(8.dp))
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(
-                                CarProjectionMode.AUTO to AppStrings.tr("Авто", "Auto"),
-                                CarProjectionMode.ANDROID_AUTO to "Android Auto",
-                                CarProjectionMode.CARPLAY to "CarPlay",
-                                CarProjectionMode.IPHONE_MIRROR to AppStrings.tr("Зеркало iOS", "iOS Mirror")
-                            ).forEach { (mode, label) ->
-                                val selected = projectionMode == mode
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) accentBlue else cardBorder.copy(alpha = 0.35f),
-                                    border = BorderStroke(1.dp, if (selected) accentBlue else cardBorder),
-                                    modifier = Modifier.clickable {
-                                        projectionMode = mode
-                                        CarProjectionManager.setPreferredMode(context, mode)
-                                        mainUiRevision++
+                            Button(
+                                onClick = {
+                                    CarProjectionManager.connectAndroidAuto(context, isAuto = false)
+                                    mainUiRevision++
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = accentBlue),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DirectionsCar,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Android Auto",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Button(
+                                onClick = {
+                                    val ok = CarProjectionManager.connectCarPlay(context, isAuto = false)
+                                    if (!ok) {
+                                        Toast.makeText(
+                                            context,
+                                            AppStrings.tr(
+                                                "В FREE-версии штатный CarPlay не найден. Активируйте PRO для встроенного CarPlay без доп. устройств.",
+                                                "No native CarPlay in FREE version. Activate PRO for built-in CarPlay."
+                                            ),
+                                            Toast.LENGTH_LONG
+                                        ).show()
                                     }
-                                ) {
-                                    Text(
-                                        text = label,
-                                        color = if (selected) Color.White else textPrimary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    mainUiRevision++
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Smartphone,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Apple CarPlay",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+
+                        Button(
+                            onClick = {
+                                CarProjectionManager.connectIphoneMirror(context, isAuto = false)
+                                mainUiRevision++
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = accentGreen),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Cast,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isPro) {
+                                    AppStrings.tr(
+                                        "iPhone по кабелю / AirPlay (встроенный экран без донглов)",
+                                        "iPhone via USB Cable / AirPlay (Built-in Screen)"
                                     )
+                                } else {
+                                    AppStrings.tr(
+                                        "Зеркало iPhone (AirPlay для навигатора без CarPlay)",
+                                        "iPhone Mirror (AirPlay Navigation without CarPlay)"
+                                    )
+                                },
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        DividerLine(cardBorder)
+
+                        SettingSwitchRow(
+                            title = AppStrings.tr("Автоподключение проекции", "Auto-connect Projection"),
+                            subtitle = AppStrings.tr(
+                                "Автоматически запускать при подключении по USB или Bluetooth + Wi-Fi",
+                                "Automatically launch when phone connects via USB or Bluetooth + Wi-Fi"
+                            ),
+                            checked = autoConnectProjection,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary
+                        ) { enabled ->
+                            autoConnectProjection = enabled
+                            CarProjectionManager.setAutoConnect(context, enabled)
+                            if (enabled) {
+                                CarProjectionManager.evaluateAutoConnect(context, "USER_TOGGLE")
+                            }
+                            mainUiRevision++
+                        }
+
+                        if (autoConnectProjection) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    CarProjectionMode.AUTO to AppStrings.tr("Авто", "Auto"),
+                                    CarProjectionMode.ANDROID_AUTO to "Android Auto",
+                                    CarProjectionMode.CARPLAY to "CarPlay",
+                                    CarProjectionMode.IPHONE_MIRROR to AppStrings.tr("Зеркало iOS", "iOS Mirror")
+                                ).forEach { (mode, label) ->
+                                    val selected = projectionMode == mode
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) accentBlue else cardBorder.copy(alpha = 0.35f),
+                                        border = BorderStroke(1.dp, if (selected) accentBlue else cardBorder),
+                                        modifier = Modifier.clickable {
+                                            projectionMode = mode
+                                            CarProjectionManager.setPreferredMode(context, mode)
+                                            mainUiRevision++
+                                        }
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (selected) Color.White else textPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1405,6 +1423,364 @@ fun MainScreen(
             accentGreen = accentGreen,
             accentAmber = accentAmber
         )
+    }
+}
+
+// =========================================================================
+// 3D-ВИДЖЕТ ПОГОДЫ И КОНТРОЛЯ ГОЛОЛЁДА
+// Интернет (при наличии сети) -> CAN-шина (без интернета) -> Риск гололёда <= +2°C
+// =========================================================================
+@Composable
+private fun Weather3DCard(
+    liveTick: Int,
+    isNight: Boolean,
+    cardBg: Color,
+    cardBorder: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    accentBlue: Color,
+    accentGreen: Color,
+    accentAmber: Color,
+    onRefreshClick: () -> Unit
+) {
+    val hasInternet = if (liveTick >= 0) {
+        SettingsStore.hasInternetConnection && SettingsStore.hasInternetWeather
+    } else {
+        false
+    }
+    val canTemp = if (liveTick >= 0) SettingsStore.canOutsideTempC else null
+    val effectiveTemp: Float? = if (hasInternet) SettingsStore.weatherTempC else canTemp
+    val isIceRisk = effectiveTemp != null && effectiveTemp <= 2.0f
+
+    val borderStrokeColor = when {
+        isIceRisk -> accentAmber.copy(alpha = 0.72f)
+        hasInternet -> accentBlue.copy(alpha = 0.45f)
+        else -> cardBorder
+    }
+
+    val cardBrush = if (isNight) {
+        Brush.linearGradient(
+            colors = listOf(
+                Color(0xFF0E1B33),
+                Color(0xFF132646),
+                cardBg
+            )
+        )
+    } else {
+        Brush.linearGradient(
+            colors = listOf(
+                Color(0xFFE0F2FE),
+                Color(0xFFF0F9FF),
+                cardBg
+            )
+        )
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = cardBg,
+        border = BorderStroke(1.2.dp, borderStrokeColor)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(cardBrush)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Weather3DAnimatedIcon(
+                        weatherCode = if (hasInternet) SettingsStore.weatherCode else if (isIceRisk) 71 else 1,
+                        isDay = if (hasInternet) SettingsStore.weatherIsDay else !isNight,
+                        isIceRisk = isIceRisk
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val tempString = if (effectiveTemp != null) {
+                            String.format(Locale.US, "%+.1f°C", effectiveTemp)
+                        } else {
+                            "--.-°C"
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = tempString,
+                                color = if (isIceRisk) accentAmber else textPrimary,
+                                fontSize = 30.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+
+                            val sourceBadge = when {
+                                hasInternet -> AppStrings.tr("Онлайн", "Online")
+                                canTemp != null -> "CAN-шина"
+                                else -> AppStrings.tr("Ожидание", "Standby")
+                            }
+                            val badgeColor = when {
+                                hasInternet -> accentBlue
+                                canTemp != null -> accentGreen
+                                else -> textSecondary
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = badgeColor.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = sourceBadge,
+                                    color = badgeColor,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        val conditionTitle = when {
+                            hasInternet && SettingsStore.weatherConditionText.isNotBlank() ->
+                                SettingsStore.weatherConditionText
+                            canTemp != null -> AppStrings.tr(
+                                "Датчик наружной температуры автомобиля",
+                                "Vehicle exterior temperature sensor"
+                            )
+                            else -> AppStrings.tr(
+                                "Нет сети и данных CAN • Включите GPS или Wi-Fi",
+                                "No network or CAN data • Enable GPS or Wi-Fi"
+                            )
+                        }
+
+                        Text(
+                            text = conditionTitle,
+                            color = textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        if (hasInternet) {
+                            val feelsStr = String.format(Locale.US, "%+.0f°", SettingsStore.weatherFeelsLikeC)
+                            Text(
+                                text = AppStrings.tr(
+                                    "Ощущается $feelsStr • Ветер ${SettingsStore.weatherWindKmh} км/ч",
+                                    "Feels like $feelsStr • Wind ${SettingsStore.weatherWindKmh} km/h"
+                                ),
+                                color = textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                IconButton(onClick = onRefreshClick) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Refresh Weather",
+                        tint = accentBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            if (isIceRisk) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = accentAmber.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "❄️ " + SettingsStore.weatherWarningText.ifBlank {
+                            AppStrings.tr(
+                                "Риск гололёда! Будьте осторожны на поворотах, мостах и эстакадах.",
+                                "Black ice risk! Drive carefully on bridges, overpasses and turns."
+                            )
+                        },
+                        color = accentAmber,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Weather3DAnimatedIcon(
+    weatherCode: Int,
+    isDay: Boolean,
+    isIceRisk: Boolean
+) {
+    val infinite = rememberInfiniteTransition(label = "weather_3d_anim")
+    val pulse by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "weather_pulse"
+    )
+    val dropPhase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "precip_drop"
+    )
+
+    val floatOffset = sin(pulse) * 2.5f
+    val isRain = weatherCode in listOf(51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82)
+    val isSnow = isIceRisk || weatherCode in listOf(71, 73, 75, 77, 85, 86)
+    val isThunder = weatherCode in listOf(95, 96, 99)
+    val isCloudy = weatherCode in listOf(2, 3, 45, 48) || isRain || isSnow || isThunder
+    val showSunOrMoon = weatherCode in listOf(0, 1, 2)
+
+    Canvas(modifier = Modifier.size(64.dp)) {
+        val w = size.width
+        val h = size.height
+        val cx = w * 0.5f
+        val cy = h * 0.48f + floatOffset
+
+        // 3D-свечение фона сферы
+        val glowColor = when {
+            isSnow -> Color(0xFF38BDF8)
+            isThunder -> Color(0xFFA855F7)
+            isRain -> Color(0xFF0EA5E9)
+            isDay -> Color(0xFFFBBF24)
+            else -> Color(0xFF60A5FA)
+        }
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(glowColor.copy(alpha = 0.34f), Color.Transparent),
+                center = Offset(cx, cy),
+                radius = w * 0.52f
+            ),
+            radius = w * 0.52f,
+            center = Offset(cx, cy)
+        )
+
+        // Объёмное Солнце или Луна
+        if (showSunOrMoon) {
+            val orbCenter = if (isCloudy) Offset(cx - w * 0.14f, cy - h * 0.12f) else Offset(cx, cy)
+            val orbR = if (isCloudy) w * 0.21f else w * 0.27f
+
+            if (isDay) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFFEF08A),
+                            Color(0xFFFBBF24),
+                            Color(0xFFD97706)
+                        ),
+                        center = Offset(orbCenter.x - orbR * 0.28f, orbCenter.y - orbR * 0.28f),
+                        radius = orbR * 1.35f
+                    ),
+                    radius = orbR,
+                    center = orbCenter
+                )
+            } else {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFF1F5F9),
+                            Color(0xFF93C5FD),
+                            Color(0xFF3B82F6)
+                        ),
+                        center = Offset(orbCenter.x - orbR * 0.25f, orbCenter.y - orbR * 0.25f),
+                        radius = orbR * 1.3f
+                    ),
+                    radius = orbR,
+                    center = orbCenter
+                )
+            }
+        }
+
+        // Объёмное 3D-облако с бликом и тенью снизу
+        if (isCloudy) {
+            val cloudY = cy + h * 0.06f
+            val cloudBrush = Brush.verticalGradient(
+                colors = listOf(
+                    Color(0xFFFFFFFF),
+                    Color(0xFFE2E8F0),
+                    Color(0xFF94A3B8)
+                ),
+                startY = cloudY - h * 0.24f,
+                endY = cloudY + h * 0.22f
+            )
+
+            drawCircle(brush = cloudBrush, radius = w * 0.18f, center = Offset(cx - w * 0.16f, cloudY))
+            drawCircle(brush = cloudBrush, radius = w * 0.23f, center = Offset(cx + w * 0.02f, cloudY - h * 0.06f))
+            drawCircle(brush = cloudBrush, radius = w * 0.16f, center = Offset(cx + w * 0.20f, cloudY + h * 0.02f))
+            drawRoundRect(
+                brush = cloudBrush,
+                topLeft = Offset(cx - w * 0.30f, cloudY - h * 0.02f),
+                size = Size(w * 0.60f, h * 0.20f),
+                cornerRadius = CornerRadius(h * 0.10f, h * 0.10f)
+            )
+        }
+
+        // Анимированные капли дождя
+        if (isRain || isThunder) {
+            val offsets = listOf(-0.18f, 0f, 0.18f)
+            offsets.forEachIndexed { idx, dx ->
+                val phase = (dropPhase + idx * 0.33f) % 1f
+                val startY = cy + h * 0.22f + phase * (h * 0.18f)
+                val x = cx + w * dx
+                drawLine(
+                    color = Color(0xFF38BDF8).copy(alpha = 1f - phase * 0.7f),
+                    start = Offset(x, startY),
+                    end = Offset(x - w * 0.04f, startY + h * 0.10f),
+                    strokeWidth = 2.4.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+
+        // Анимированные снежинки / кристаллы льда
+        if (isSnow && !isRain) {
+            val offsets = listOf(-0.18f, 0f, 0.18f)
+            offsets.forEachIndexed { idx, dx ->
+                val phase = (dropPhase + idx * 0.33f) % 1f
+                val y = cy + h * 0.22f + phase * (h * 0.20f)
+                val x = cx + w * dx + sin((phase * 2.0 * PI).toFloat()) * 2.dp.toPx()
+                drawCircle(
+                    color = Color(0xFFE0F2FE).copy(alpha = 1f - phase * 0.65f),
+                    radius = 2.6.dp.toPx(),
+                    center = Offset(x, y)
+                )
+            }
+        }
+
+        // Молния при грозе
+        if (isThunder) {
+            val bolt = Path().apply {
+                moveTo(cx + w * 0.02f, cy + h * 0.14f)
+                lineTo(cx - w * 0.06f, cy + h * 0.28f)
+                lineTo(cx + w * 0.02f, cy + h * 0.28f)
+                lineTo(cx - w * 0.04f, cy + h * 0.43f)
+            }
+            drawPath(
+                path = bolt,
+                color = Color(0xFFFBBF24),
+                style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+        }
     }
 }
 
@@ -3861,6 +4237,7 @@ private fun SettingsModalDialog(
                                     SettingsStore.save(context)
                                     if (desired) {
                                         ProDriveFeaturesManager.checkWeatherAndIceRisk(
+                                            context,
                                             SettingsStore.lastLatitude,
                                             SettingsStore.lastLongitude
                                         )
