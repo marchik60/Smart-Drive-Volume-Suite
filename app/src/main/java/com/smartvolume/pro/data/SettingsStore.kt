@@ -95,12 +95,12 @@ object HardwareInfo {
             "microntek", "mtce", "mtcd", "mtch", "hct", "px5", "px6", "rk3399",
             "ac8227", "ac8257", "car", "automotive"
         )
-        val combined = "$board $manufacturer$brand $hardware$model $device$display"
+        val combined = "$board $manufacturer $brand $hardware $model $device $display"
         return keywords.any { combined.contains(it) }
     }
 
     fun detectRecommendedMethod(): AudioControlMethod {
-        val combined = "${Build.BOARD}${Build.MANUFACTURER} ${Build.BRAND}${Build.HARDWARE} ${Build.MODEL}${Build.DISPLAY}".lowercase()
+        val combined = "${Build.BOARD} ${Build.MANUFACTURER} ${Build.BRAND} ${Build.HARDWARE} ${Build.MODEL} ${Build.DISPLAY}".lowercase()
         return when {
             combined.contains("fyt") || combined.contains("syu") || combined.contains("teyes") ||
                 combined.contains("dudu") || combined.contains("uis7862") || combined.contains("ums512") ||
@@ -225,6 +225,19 @@ object SettingsStore {
     @Volatile var weatherIceAlertEnabled: Boolean = false
     @Volatile var isWeatherIceAlertActive: Boolean = false
     @Volatile var weatherWarningText: String = ""
+
+    // Погода (интернет) + датчик температуры CAN-шины
+    @Volatile var hasInternetConnection: Boolean = false
+    @Volatile var hasInternetWeather: Boolean = false
+    @Volatile var weatherTempC: Float = 0f
+    @Volatile var weatherFeelsLikeC: Float = 0f
+    @Volatile var weatherWindKmh: Int = 0
+    @Volatile var weatherCode: Int = 0
+    @Volatile var weatherIsDay: Boolean = true
+    @Volatile var weatherConditionText: String = ""
+    @Volatile var weatherUpdatedAtMs: Long = 0L
+    @Volatile var canOutsideTempC: Float? = null
+    @Volatile var canTempUpdatedAtMs: Long = 0L
 
     // Авто, Wi-Fi и Android Auto / CarPlay
     @Volatile var autoParkingSaveEnabled: Boolean = true
