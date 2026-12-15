@@ -54,19 +54,14 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WifiTethering
@@ -164,6 +159,7 @@ import kotlinx.coroutines.delay
 fun MainScreen(
     openSettingsRequestId: Int = 0,
     onRequestPermissions: () -> Unit = {},
+    onOrientationChanged: (ScreenOrientationMode) -> Unit = {},
     onExitApp: () -> Unit = {},
     openSettingsOnLaunch: Boolean = false
 ) {
@@ -188,6 +184,7 @@ fun MainScreen(
     var showSettingsDialog by remember { mutableStateOf(openedDirectlyToSettings) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var audioMenuExpanded by remember { mutableStateOf(false) }
+    var initialPermissionsAsked by remember { mutableStateOf(false) }
 
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasMediaNotificationAccess by remember {
@@ -335,9 +332,14 @@ fun MainScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        delay(350L)
-        requestAllPermissions()
+    // Запрашиваем системные разрешения только ПОСЛЕ завершения сплэш-анимации,
+    // чтобы диалог разрешений не перекрывал 3D-заставку
+    LaunchedEffect(showSplash) {
+        if (!showSplash && !initialPermissionsAsked) {
+            initialPermissionsAsked = true
+            delay(200L)
+            requestAllPermissions()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1410,6 +1412,7 @@ fun MainScreen(
             hasMicPermission = hasMicPermission,
             hasAccessibilityService = hasAccessibilityService,
             onRequestAllPermissions = requestAllPermissions,
+            onOrientationUpdated = onOrientationChanged,
             onThemeUpdated = {
                 restartDriveService(context)
                 mainUiRevision++
@@ -1663,7 +1666,6 @@ private fun Weather3DAnimatedIcon(
         val cx = w * 0.5f
         val cy = h * 0.48f + floatOffset
 
-        // 3D-свечение фона сферы
         val glowColor = when {
             isSnow -> Color(0xFF38BDF8)
             isThunder -> Color(0xFFA855F7)
@@ -1681,7 +1683,6 @@ private fun Weather3DAnimatedIcon(
             center = Offset(cx, cy)
         )
 
-        // Объёмное Солнце или Луна
         if (showSunOrMoon) {
             val orbCenter = if (isCloudy) Offset(cx - w * 0.14f, cy - h * 0.12f) else Offset(cx, cy)
             val orbR = if (isCloudy) w * 0.21f else w * 0.27f
@@ -1717,7 +1718,6 @@ private fun Weather3DAnimatedIcon(
             }
         }
 
-        // Объёмное 3D-облако с бликом и тенью снизу
         if (isCloudy) {
             val cloudY = cy + h * 0.06f
             val cloudBrush = Brush.verticalGradient(
@@ -1741,7 +1741,6 @@ private fun Weather3DAnimatedIcon(
             )
         }
 
-        // Анимированные капли дождя
         if (isRain || isThunder) {
             val offsets = listOf(-0.18f, 0f, 0.18f)
             offsets.forEachIndexed { idx, dx ->
@@ -1758,7 +1757,6 @@ private fun Weather3DAnimatedIcon(
             }
         }
 
-        // Анимированные снежинки / кристаллы льда
         if (isSnow && !isRain) {
             val offsets = listOf(-0.18f, 0f, 0.18f)
             offsets.forEachIndexed { idx, dx ->
@@ -1773,7 +1771,6 @@ private fun Weather3DAnimatedIcon(
             }
         }
 
-        // Молния при грозе
         if (isThunder) {
             val bolt = Path().apply {
                 moveTo(cx + w * 0.02f, cy + h * 0.14f)
@@ -2510,6 +2507,7 @@ private fun SettingsModalDialog(
     hasMicPermission: Boolean,
     hasAccessibilityService: Boolean,
     onRequestAllPermissions: () -> Unit,
+    onOrientationUpdated: (ScreenOrientationMode) -> Unit,
     onThemeUpdated: () -> Unit,
     onDismiss: () -> Unit,
     isNight: Boolean,
@@ -2577,7 +2575,10 @@ private fun SettingsModalDialog(
                 carBluetoothNameInput = SettingsStore.carBluetoothName
                 valetPinInput = SettingsStore.valetPinCode
                 licenseInput = SettingsStore.savedLicenseKey
+                autoStartOnBoot = SettingsStore.autoStartOnBoot
+                speedLimitKmh = SettingsStore.speedLimitKmh
                 SettingsStore.resolveIsNight(context)
+                onOrientationUpdated(SettingsStore.screenOrientationMode)
                 onThemeUpdated()
                 AppStrings.tr("Профиль настроек успешно загружен из файла!", "Settings backup imported successfully!")
             } else {
@@ -4031,181 +4032,17 @@ private fun SettingsModalDialog(
                             }
 
                             if (isPro) {
-                                val recordsVersion = SettingsStore.inspectorRecordsVersion
-                                val isRecNow = SettingsStore.isInspectorRecordingNow
-                                val playingPath = SettingsStore.playingInspectorRecordPath
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (SettingsStore.isInspectorRecordingNow) {
-                                                ProDriveFeaturesManager.stopInspectorRecording()
-                                            } else {
-                                                if (!SettingsStore.inspectorRecorderEnabled) {
-                                                    SettingsStore.inspectorRecorderEnabled = true
-                                                    SettingsStore.save(context)
-                                                }
-                                                ProDriveFeaturesManager.startInspectorRecording(context)
-                                            }
-                                            dialogUiRevision++
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = if (isRecNow) {
-                                                AppStrings.tr("⏹ Остановить запись", "⏹ Stop Recording")
-                                            } else {
-                                                AppStrings.tr("⏺ Начать запись", "⏺ Start Recording")
-                                            },
-                                            color = if (isRecNow) accentAmber else accentBlue,
-                                            fontSize = 12.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = {
-                                            ProDriveFeaturesManager.openInspectorRecordsFolder(context)
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.FolderOpen,
-                                            contentDescription = "Records Folder",
-                                            tint = accentBlue,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(Modifier.width(5.dp))
-                                        Text(
-                                            text = AppStrings.tr("Папка", "Folder"),
-                                            color = accentBlue,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                }
-
-                                if (isRecNow) {
-                                    Text(
-                                        text = AppStrings.tr(
-                                            "● Идёт запись в Music/SmartDriveSuite/Records...",
-                                            "● Recording to Music/SmartDriveSuite/Records..."
-                                        ),
-                                        color = accentAmber,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-
-                                val recentRecords = remember(recordsVersion, isRecNow, dialogUiRevision) {
-                                    ProDriveFeaturesManager.getLastInspectorRecordings(context, limit = 5)
-                                }
-
-                                if (recentRecords.isNotEmpty()) {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = cardBorder.copy(alpha = 0.22f),
-                                        border = BorderStroke(1.dp, cardBorder),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                text = AppStrings.tr(
-                                                    "Сохранённые записи (${recentRecords.size}):",
-                                                    "Saved recordings (${recentRecords.size}):"
-                                                ),
-                                                color = textPrimary,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-
-                                            recentRecords.forEach { rec ->
-                                                val isPlayingThis = playingPath == rec.file.absolutePath
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Column(
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .padding(end = 6.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = rec.file.name,
-                                                            color = if (isPlayingThis) accentGreen else textPrimary,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = "${rec.displayDateTime} • ${rec.sizeKb} КБ",
-                                                            color = textSecondary,
-                                                            fontSize = 10.sp
-                                                        )
-                                                    }
-
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                                    ) {
-                                                        IconButton(
-                                                            onClick = {
-                                                                ProDriveFeaturesManager.togglePlayInspectorRecording(context, rec.file)
-                                                                dialogUiRevision++
-                                                            },
-                                                            modifier = Modifier.size(32.dp)
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = if (isPlayingThis) Icons.Default.Stop else Icons.Default.PlayArrow,
-                                                                contentDescription = "Play/Stop",
-                                                                tint = if (isPlayingThis) accentAmber else accentBlue,
-                                                                modifier = Modifier.size(18.dp)
-                                                            )
-                                                        }
-
-                                                        IconButton(
-                                                            onClick = {
-                                                                ProDriveFeaturesManager.shareInspectorRecording(context, rec.file)
-                                                            },
-                                                            modifier = Modifier.size(32.dp)
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Share,
-                                                                contentDescription = "Share",
-                                                                tint = textSecondary,
-                                                                modifier = Modifier.size(16.dp)
-                                                            )
-                                                        }
-
-                                                        IconButton(
-                                                            onClick = {
-                                                                ProDriveFeaturesManager.deleteInspectorRecording(context, rec.file)
-                                                                dialogUiRevision++
-                                                            },
-                                                            modifier = Modifier.size(32.dp)
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Delete,
-                                                                contentDescription = "Delete",
-                                                                tint = Color(0xFFF87171),
-                                                                modifier = Modifier.size(16.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                InspectorDictaphoneRecordsBlock(
+                                    context = context,
+                                    uiRevision = dialogUiRevision,
+                                    onStateChanged = { dialogUiRevision++ },
+                                    cardBorder = cardBorder,
+                                    textPrimary = textPrimary,
+                                    textSecondary = textSecondary,
+                                    accentBlue = accentBlue,
+                                    accentGreen = accentGreen,
+                                    accentAmber = accentAmber
+                                )
                             }
 
                             ProSwitchRow(
@@ -4321,6 +4158,7 @@ private fun SettingsModalDialog(
                                         onClick = {
                                             SettingsStore.screenOrientationMode = ori
                                             SettingsStore.save(context)
+                                            onOrientationUpdated(ori)
                                             dialogUiRevision++
                                         },
                                         colors = chipColors,
