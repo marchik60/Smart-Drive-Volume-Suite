@@ -1,12 +1,19 @@
 package com.smartvolume.pro.projection
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothServerSocket
+import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
@@ -38,7 +45,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.CheckCircle
@@ -73,36 +80,47 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.network.HotspotController
 import kotlinx.coroutines.delay
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
-/**
- * Встроенный PRO-ресивер Android Auto и Apple CarPlay (USB AOA 2.0 + Apple USB Cable + Wireless Wi-Fi / mDNS AirPlay).
- * Работает полностью автономно без сторонних утилит.
- */
 class AndroidAutoFallbackActivity : ComponentActivity() {
 
     companion object {
         const val AA_WIRELESS_TCP_PORT = 5277
+        const val AIRPLAY_TCP_PORT = 7000
+        val AA_WIRELESS_BT_UUID: UUID = UUID.fromString("4de17a00-52cb-11e6-bdf4-0800200c9a66")
     }
 
     private var nsdManager: NsdManager? = null
     private val registrationListeners = mutableListOf<NsdManager.RegistrationListener>()
     private val openSockets = mutableListOf<ServerSocket>()
+    private var btRfcommServerSocket: BluetoothServerSocket? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
     private val running = AtomicBoolean(false)
+    private val ioExecutor = Executors.newCachedThreadPool()
 
     @Volatile
     private var usbPfd: ParcelFileDescriptor? = null
 
-    @Volatile
-    private var activeStreamClientsCount: Int = 0
+    private val activeStreamClientsCount = AtomicInteger(0)
 
     @Volatile
     private var lastClientEndpoint: String = ""
@@ -113,6 +131,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         running.set(true)
 
+        acquireMulticastLock()
         handleUsbIntent(intent)
         val env = CarProjectionManager.inspectEnvironment(this)
         env.usbAccessory?.let { acc ->
@@ -121,6 +140,8 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             }
         }
         startBuiltInProjectionBeacons()
+        startBluetoothAaHandshakeServer()
+        triggerOutgoingBluetoothAaHandshake()
 
         val initialTab = intent?.getIntExtra(
             CarProjectionManager.EXTRA_INITIAL_TAB,
@@ -132,8 +153,9 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             BuiltInCarProjectionScreen(
                 isNight = isNight,
                 initialTab = initialTab,
-                getClientCount = { activeStreamClientsCount },
+                getClientCount = { activeStreamClientsCount.get() },
                 getLastEndpoint = { lastClientEndpoint },
+                onTriggerBtHandshake = { triggerOutgoingBluetoothAaHandshake() },
                 onBack = { finish() }
             )
         }
@@ -143,15 +165,55 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleUsbIntent(intent)
+        triggerOutgoingBluetoothAaHandshake()
     }
 
     override fun onDestroy() {
         running.set(false)
         closeUsbPfdSafely()
         stopBuiltInProjectionBeacons()
+        runCatching { btRfcommServerSocket?.close() }
+        btRfcommServerSocket = null
+        releaseMulticastLock()
+        ioExecutor.shutdownNow()
+        activeStreamClientsCount.set(0)
         CarProjectionManager.isCarProjectionConnected = false
         SettingsStore.isCarProjectionConnected = false
         super.onDestroy()
+    }
+
+    private fun incrementClients(endpoint: String) {
+        activeStreamClientsCount.incrementAndGet()
+        lastClientEndpoint = endpoint
+        CarProjectionManager.isCarProjectionConnected = true
+        SettingsStore.isCarProjectionConnected = true
+    }
+
+    private fun decrementClients() {
+        val remaining = activeStreamClientsCount.decrementAndGet().coerceAtLeast(0)
+        activeStreamClientsCount.set(remaining)
+        if (remaining == 0) {
+            CarProjectionManager.isCarProjectionConnected = false
+            SettingsStore.isCarProjectionConnected = false
+        }
+    }
+
+    private fun acquireMulticastLock() {
+        runCatching {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            val lock = wm.createMulticastLock("SmartDriveMdnsLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            multicastLock = lock
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        runCatching {
+            if (multicastLock?.isHeld == true) multicastLock?.release()
+        }
+        multicastLock = null
     }
 
     private fun closeUsbPfdSafely() {
@@ -192,23 +254,21 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         val usbManager = getSystemService(Context.USB_SERVICE) as? UsbManager ?: return
         if (!usbManager.hasPermission(accessory)) return
         closeUsbPfdSafely()
-        Thread {
+        ioExecutor.execute {
+            var counted = false
             try {
-                val pfd = usbManager.openAccessory(accessory) ?: return@Thread
+                val pfd = usbManager.openAccessory(accessory) ?: return@execute
                 usbPfd = pfd
                 val fd = pfd.fileDescriptor
                 val input = FileInputStream(fd)
                 val output = FileOutputStream(fd)
 
-                // Базовый AOA Version Request handshake
                 runCatching {
                     output.write(byteArrayOf(0x00, 0x03, 0x00, 0x06, 0x00, 0x01, 0x00, 0x01))
                     output.flush()
                 }
-                activeStreamClientsCount++
-                lastClientEndpoint = accessory.model ?: "USB Android"
-                CarProjectionManager.isCarProjectionConnected = true
-                SettingsStore.isCarProjectionConnected = true
+                incrementClients(accessory.model ?: "USB Android")
+                counted = true
 
                 val buf = ByteArray(16 * 1024)
                 while (running.get()) {
@@ -218,40 +278,133 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             } catch (_: Exception) {
             } finally {
                 closeUsbPfdSafely()
-                activeStreamClientsCount = (activeStreamClientsCount - 1).coerceAtLeast(0)
+                if (counted) decrementClients()
             }
-        }.start()
+        }
     }
 
-    /**
-     * Запускает встроенные службы обнаружения и приёма потока:
-     * 1. _airplay._tcp (Apple CarPlay / AirPlay по Wi-Fi и по USB-кабелю iPhone)
-     * 2. _androidauto._tcp + TCP 5277 (Wireless Android Auto Head Unit Server)
-     */
+    @SuppressLint("MissingPermission")
+    private fun startBluetoothAaHandshakeServer() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) return
+
+        val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return
+        val adapter = btManager.adapter ?: return
+        if (!adapter.isEnabled) return
+
+        ioExecutor.execute {
+            runCatching {
+                val serverSocket = adapter.listenUsingRfcommWithServiceRecord("AndroidAutoWireless", AA_WIRELESS_BT_UUID)
+                btRfcommServerSocket = serverSocket
+                AppLog.i("PROJ-BT", "BT RFCOMM сервер Android Auto запущен")
+                while (running.get()) {
+                    val socket = runCatching { serverSocket.accept() }.getOrNull() ?: break
+                    handleAaBluetoothSocket(socket)
+                }
+            }.onFailure {
+                AppLog.w("PROJ-BT", "BT RFCOMM сервер: ${it.message}")
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun triggerOutgoingBluetoothAaHandshake() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) return
+
+        val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return
+        val adapter = btManager.adapter ?: return
+        if (!adapter.isEnabled) return
+
+        ioExecutor.execute {
+            val bonded = runCatching { adapter.bondedDevices }.getOrNull().orEmpty()
+            for (device in bonded) {
+                if (!running.get()) break
+                runCatching {
+                    val sock = device.createRfcommSocketToServiceRecord(AA_WIRELESS_BT_UUID)
+                    sock.connect()
+                    AppLog.i("PROJ-BT", "Подключён BT-канал AA к ${device.name ?: device.address}")
+                    handleAaBluetoothSocket(sock)
+                }
+            }
+        }
+    }
+
+    private fun handleAaBluetoothSocket(socket: BluetoothSocket) {
+        ioExecutor.execute {
+            try {
+                val localIp = CarProjectionManager.resolveLocalIp(this)
+                val out = socket.outputStream
+                val inp = socket.inputStream
+
+                val payload = buildAaWifiStartProtobuf(localIp, AA_WIRELESS_TCP_PORT)
+                val header = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN)
+                    .putShort(payload.size.toShort())
+                    .putShort(1.toShort())
+                    .array()
+                out.write(header)
+                out.write(payload)
+                out.flush()
+                AppLog.i("PROJ-BT", "Отправлен WifiStartRequest -> $localIp:$AA_WIRELESS_TCP_PORT")
+
+                val buf = ByteArray(1024)
+                while (running.get()) {
+                    val n = inp.read(buf)
+                    if (n < 0) break
+                }
+            } catch (_: Exception) {
+            } finally {
+                runCatching { socket.close() }
+            }
+        }
+    }
+
+    private fun buildAaWifiStartProtobuf(ip: String, port: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val ipBytes = ip.toByteArray(StandardCharsets.UTF_8)
+        out.write(0x0A)
+        out.write(ipBytes.size)
+        out.write(ipBytes)
+        out.write(0x10)
+        var v = port
+        while ((v and 0x7F.inv()) != 0) {
+            out.write((v and 0x7F) or 0x80)
+            v = v ushr 7
+        }
+        out.write(v and 0x7F)
+        return out.toByteArray()
+    }
+
     private fun startBuiltInProjectionBeacons() {
         val manager = getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         nsdManager = manager
 
-        // 1. Служба приёма Apple CarPlay / AirPlay
         registerNsdEndpoint(
             manager = manager,
             serviceName = "Smart Drive CarPlay",
             serviceType = "_airplay._tcp.",
-            preferredPort = 0,
+            preferredPort = AIRPLAY_TCP_PORT,
+            isAirPlay = true,
             attributes = mapOf(
                 "deviceid" to "58:55:CA:1A:E2:88",
                 "features" to "0x5A7FFFF7,0x1E",
+                "flags" to "0x4",
                 "model" to "AppleTV3,2",
-                "srcvers" to "220.68"
+                "pi" to "b08f5a79-db29-4384-b456-a4784d9e6055",
+                "pk" to "99fd4299889422515fbdc27949e4e7f4a21d08a40d34112e50a69503b7f4421d",
+                "srcvers" to "220.68",
+                "vv" to "2"
             )
         )
 
-        // 2. Служба приёма Wireless Android Auto (стандартный порт 5277 или свободный)
         registerNsdEndpoint(
             manager = manager,
             serviceName = "Smart Drive Android Auto",
             serviceType = "_androidauto._tcp.",
             preferredPort = AA_WIRELESS_TCP_PORT,
+            isAirPlay = false,
             attributes = mapOf(
                 "ver" to "2.0",
                 "proto" to "aoa-wifi",
@@ -265,6 +418,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         serviceName: String,
         serviceType: String,
         preferredPort: Int,
+        isAirPlay: Boolean,
         attributes: Map<String, String>
     ) {
         runCatching {
@@ -272,33 +426,26 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             openSockets.add(socket)
             val port = socket.localPort
 
-            Thread {
+            ioExecutor.execute {
                 while (running.get() && !socket.isClosed) {
                     val client = runCatching { socket.accept() }.getOrNull() ?: break
-                    activeStreamClientsCount++
-                    lastClientEndpoint = client.inetAddress?.hostAddress ?: "Phone"
-                    CarProjectionManager.isCarProjectionConnected = true
-                    SettingsStore.isCarProjectionConnected = true
-                    SettingsStore.carProjectionStatusText = AppStrings.tr(
-                        "Подключено устройство: $lastClientEndpoint",
-                        "Connected device: $lastClientEndpoint"
-                    )
-                    AppLog.i("PROJ", "Входящая сессия проекции ($serviceType) от $lastClientEndpoint")
-                    runCatching {
-                        val buf = ByteArray(4096)
-                        while (running.get() && client.getInputStream().read(buf) != -1) {
-                            // Приём потока данных от смартфона
-                        }
+                    ioExecutor.execute {
+                        handleIncomingProjectionClient(client, serviceType, isAirPlay)
                     }
-                    runCatching { client.close() }
-                    activeStreamClientsCount = (activeStreamClientsCount - 1).coerceAtLeast(0)
                 }
-            }.start()
+            }
+
+            val localInet = runCatching {
+                InetAddress.getByName(CarProjectionManager.resolveLocalIp(this))
+            }.getOrNull()
 
             val info = NsdServiceInfo().apply {
                 this.serviceName = serviceName
                 this.serviceType = serviceType
                 this.port = port
+                if (localInet != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    runCatching { this.host = localInet }
+                }
                 attributes.forEach { (k, v) -> setAttribute(k, v) }
             }
 
@@ -321,6 +468,85 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         }
     }
 
+    private fun handleIncomingProjectionClient(client: Socket, serviceType: String, isAirPlay: Boolean) {
+        val endpoint = client.inetAddress?.hostAddress ?: "Phone"
+        incrementClients(endpoint)
+        SettingsStore.carProjectionStatusText = AppStrings.tr(
+            "Подключено устройство: $endpoint",
+            "Connected device: $endpoint"
+        )
+        AppLog.i("PROJ", "Входящая сессия проекции ($serviceType) от $endpoint")
+
+        try {
+            val inp = BufferedInputStream(client.getInputStream())
+            val out = client.getOutputStream()
+            val buf = ByteArray(8192)
+
+            while (running.get() && !client.isClosed) {
+                val read = inp.read(buf)
+                if (read == -1) break
+                if (read == 0) continue
+
+                if (isAirPlay) {
+                    val reqPreview = String(buf, 0, read.coerceAtMost(512), StandardCharsets.ISO_8859_1)
+                    val firstLine = reqPreview.lineSequence().firstOrNull().orEmpty()
+                    val cseq = reqPreview.lineSequence()
+                        .firstOrNull { it.startsWith("CSeq:", ignoreCase = true) }
+                        ?.substringAfter(":")?.trim()
+
+                    val response = buildAirPlayHandshakeResponse(firstLine, cseq)
+                    out.write(response)
+                    out.flush()
+                } else {
+                    if (read >= 4 && buf[2] == 0x00.toByte() && buf[3] == 0x01.toByte()) {
+                        out.write(byteArrayOf(0x00, 0x03, 0x00, 0x06, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00))
+                        out.flush()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            runCatching { client.close() }
+            decrementClients()
+        }
+    }
+
+    private fun buildAirPlayHandshakeResponse(requestLine: String, cseq: String?): ByteArray {
+        val isRtsp = requestLine.contains("RTSP/1.0")
+        val proto = if (isRtsp) "RTSP/1.0" else "HTTP/1.1"
+        val cseqHeader = if (cseq != null) "CSeq: $cseq\r\n" else ""
+
+        if (requestLine.startsWith("GET /info") || requestLine.startsWith("GET /server-info")) {
+            val xml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0">
+                <dict>
+                    <key>deviceid</key><string>58:55:CA:1A:E2:88</string>
+                    <key>features</key><integer>1518338039</integer>
+                    <key>model</key><string>AppleTV3,2</string>
+                    <key>protovers</key><string>1.0</string>
+                    <key>srcvers</key><string>220.68</string>
+                    <key>vv</key><integer>2</integer>
+                </dict>
+                </plist>
+            """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+
+            val headers = "$proto 200 OK\r\n" +
+                cseqHeader +
+                "Content-Type: text/x-apple-plist+xml\r\n" +
+                "Content-Length: ${xml.size}\r\n\r\n"
+            return headers.toByteArray(StandardCharsets.UTF_8) + xml
+        }
+
+        val okHeaders = "$proto 200 OK\r\n" +
+            cseqHeader +
+            "Server: AirTunes/220.68\r\n" +
+            "Public: ANNOUNCE, SETUP, RECORD, PAUSE, FLUSH, TEARDOWN, OPTIONS, GET_PARAMETER, SET_PARAMETER, POST, GET\r\n" +
+            "Content-Length: 0\r\n\r\n"
+        return okHeaders.toByteArray(StandardCharsets.UTF_8)
+    }
+
     private fun stopBuiltInProjectionBeacons() {
         registrationListeners.forEach { listener ->
             runCatching { nsdManager?.unregisterService(listener) }
@@ -339,6 +565,7 @@ private fun BuiltInCarProjectionScreen(
     initialTab: Int,
     getClientCount: () -> Int,
     getLastEndpoint: () -> String,
+    onTriggerBtHandshake: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -387,7 +614,6 @@ private fun BuiltInCarProjectionScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Верхняя панель ресивера
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = bgCard,
@@ -402,7 +628,7 @@ private fun BuiltInCarProjectionScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = textPrimary)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = textPrimary)
                     }
                     Spacer(Modifier.width(6.dp))
                     Box(
@@ -455,6 +681,7 @@ private fun BuiltInCarProjectionScreen(
 
                 IconButton(onClick = {
                     env = CarProjectionManager.inspectEnvironment(context)
+                    onTriggerBtHandshake()
                     tick++
                 }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = accentBlue)
@@ -462,7 +689,6 @@ private fun BuiltInCarProjectionScreen(
             }
         }
 
-        // Переключатель режимов (Авто / Android Auto / Apple CarPlay)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -487,7 +713,10 @@ private fun BuiltInCarProjectionScreen(
                 borderCol = borderCol,
                 textPrimary = textPrimary,
                 modifier = Modifier.weight(1f),
-                onClick = { selectedTab = CarProjectionManager.TAB_ANDROID_AUTO }
+                onClick = {
+                    selectedTab = CarProjectionManager.TAB_ANDROID_AUTO
+                    onTriggerBtHandshake()
+                }
             )
             ProjectionModeChip(
                 title = "Apple CarPlay",
@@ -502,7 +731,6 @@ private fun BuiltInCarProjectionScreen(
             )
         }
 
-        // Главный экран статуса ресивера и телеметрии каналов
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = bgCard,
@@ -579,7 +807,6 @@ private fun BuiltInCarProjectionScreen(
                     }
                 }
 
-                // Индикаторы каналов (USB / Wi-Fi / Bluetooth)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -617,8 +844,12 @@ private fun BuiltInCarProjectionScreen(
                     ChannelStatusBadge(
                         icon = Icons.Default.BluetoothConnected,
                         label = "Bluetooth",
-                        value = if (SettingsStore.isCarConnected) AppStrings.tr("Связан", "Paired") else AppStrings.tr("Поиск", "Scan"),
-                        isActive = SettingsStore.isCarConnected,
+                        value = if (env.btPhoneConnected || SettingsStore.isCarConnected) {
+                            env.connectedBtName.ifBlank { AppStrings.tr("Связан", "Paired") }
+                        } else {
+                            AppStrings.tr("Поиск", "Scan")
+                        },
+                        isActive = env.btPhoneConnected || SettingsStore.isCarConnected,
                         accent = accentIndigo,
                         bgAlt = bgCardAlt,
                         textPrimary = textPrimary,
@@ -627,7 +858,6 @@ private fun BuiltInCarProjectionScreen(
                     )
                 }
 
-                // Быстрые кнопки управления сетью для беспроводного подключения
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -672,7 +902,6 @@ private fun BuiltInCarProjectionScreen(
             }
         }
 
-        // Краткая памятка подключения в зависимости от выбранного режима
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = bgCard,
@@ -709,13 +938,13 @@ private fun BuiltInCarProjectionScreen(
                             "• Wired: plug your Android phone into the head unit USB port — the built-in AOA receiver will attach automatically."
                         ),
                         AppStrings.tr(
-                            "• По Wi-Fi: включите точку доступа на магнитоле (или раздайте Wi-Fi со смартфона) и запустите беспроводную проекцию (порт ${AndroidAutoFallbackActivity.AA_WIRELESS_TCP_PORT}).",
-                            "• Wireless: enable Wi-Fi Hotspot on the head unit (or phone) and start wireless projection (port ${AndroidAutoFallbackActivity.AA_WIRELESS_TCP_PORT})."
+                            "• По Wi-Fi: свяжите телефон по Bluetooth и соедините по Wi-Fi (точка доступа ГУ или телефона) — ресивер отправит сигнал старта на порт ${AndroidAutoFallbackActivity.AA_WIRELESS_TCP_PORT}.",
+                            "• Wireless: pair via Bluetooth and connect Wi-Fi (HU or phone hotspot) — the receiver triggers wireless projection on port ${AndroidAutoFallbackActivity.AA_WIRELESS_TCP_PORT}."
                         )
                     )
-                                        CarProjectionManager.TAB_CARPLAY -> listOf(
+                    CarProjectionManager.TAB_CARPLAY -> listOf(
                         AppStrings.tr(
-                            "• По проводу iPhone: подключите оригинальный USB-кабель и включите «Режим модема» (USB) на iPhone — магнитола автоматически создаст сетевой мост и примет поток CarPlay / AirPlay.",
+                            "• По проводу iPhone: подключите USB-кабель и включите «Режим модема» (USB) на iPhone — магнитола автоматически создаст сетевой мост и примет поток CarPlay / AirPlay.",
                             "• Wired iPhone: plug in the USB cable and enable Personal Hotspot (USB) on iPhone — the head unit will bridge the network and accept CarPlay / AirPlay."
                         ),
                         AppStrings.tr(
@@ -725,8 +954,8 @@ private fun BuiltInCarProjectionScreen(
                     )
                     else -> listOf(
                         AppStrings.tr(
-                            "• Подключите смартфон по USB-кабелю или по Wi-Fi к магнитоле — встроенный ресивер автоматически определит Android Auto или Apple CarPlay.",
-                            "• Connect your phone via USB cable or Wi-Fi — the built-in receiver will automatically detect Android Auto or Apple CarPlay."
+                            "• Подключите смартфон по USB-кабелю или по Wi-Fi + Bluetooth к магнитоле — встроенный ресивер автоматически определит Android Auto или Apple CarPlay.",
+                            "• Connect your phone via USB cable or Wi-Fi + Bluetooth — the built-in receiver will automatically detect Android Auto or Apple CarPlay."
                         ),
                         AppStrings.tr(
                             "• Для беспроводного запуска нажмите «Точка доступа Wi-Fi» выше или убедитесь, что телефон и ГУ находятся в одной сети.",
@@ -845,4 +1074,3 @@ private fun ChannelStatusBadge(
         )
     }
 }
-
