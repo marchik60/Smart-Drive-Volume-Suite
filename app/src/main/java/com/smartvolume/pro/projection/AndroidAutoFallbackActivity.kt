@@ -9,6 +9,8 @@ import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
@@ -19,6 +21,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.Settings
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -28,6 +32,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +43,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,9 +56,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhoneIphone
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Wifi
@@ -76,11 +84,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
@@ -126,11 +137,40 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
     @Volatile
     private var lastClientEndpoint: String = ""
 
+    private var mirrorEngine: UniversalMirrorEngine? = null
+    private val mirrorStreamingState = mutableStateOf(false)
+    private val mirrorSourceLabelState = mutableStateOf("")
+    private val latestWebFrameState = mutableStateOf<Bitmap?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SettingsStore.load(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         running.set(true)
+
+        val engine = UniversalMirrorEngine(
+            onStreamStateChanged = { active, label ->
+                runOnUiThread {
+                    mirrorStreamingState.value = active
+                    mirrorSourceLabelState.value = label
+                    CarProjectionManager.isCarProjectionConnected = active || activeStreamClientsCount.get() > 0
+                    SettingsStore.isCarProjectionConnected = CarProjectionManager.isCarProjectionConnected
+                    if (!active) {
+                        latestWebFrameState.value = null
+                    }
+                }
+            },
+            onWebFrameReceived = { jpegBytes ->
+                val bmp = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
+                if (bmp != null) {
+                    runOnUiThread {
+                        latestWebFrameState.value = bmp
+                    }
+                }
+            }
+        )
+        mirrorEngine = engine
+        engine.start()
 
         acquireMulticastLock()
         handleUsbIntent(intent)
@@ -153,14 +193,33 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
 
         setContent {
             val isNight = SettingsStore.resolveIsNight(this)
-            BuiltInCarProjectionScreen(
-                isNight = isNight,
-                initialTab = initialTab,
-                getClientCount = { activeStreamClientsCount.get() },
-                getLastEndpoint = { lastClientEndpoint },
-                onTriggerBtHandshake = { triggerOutgoingBluetoothAaHandshake() },
-                onBack = { finish() }
-            )
+            val isMirrorActive by mirrorStreamingState
+            val mirrorLabel by mirrorSourceLabelState
+            val webFrame by latestWebFrameState
+
+            if (isMirrorActive) {
+                LiveProjectionViewport(
+                    sourceLabel = mirrorLabel,
+                    webFrame = webFrame,
+                    onSurfaceAvailable = { surface -> mirrorEngine?.attachSurface(surface) },
+                    onStopStream = {
+                        mirrorEngine?.stop()
+                        mirrorEngine?.start()
+                        mirrorStreamingState.value = false
+                        latestWebFrameState.value = null
+                    },
+                    onBack = { finish() }
+                )
+            } else {
+                BuiltInCarProjectionScreen(
+                    isNight = isNight,
+                    initialTab = initialTab,
+                    getClientCount = { activeStreamClientsCount.get() },
+                    getLastEndpoint = { lastClientEndpoint },
+                    onTriggerBtHandshake = { triggerOutgoingBluetoothAaHandshake() },
+                    onBack = { finish() }
+                )
+            }
         }
     }
 
@@ -173,6 +232,8 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
 
     override fun onDestroy() {
         running.set(false)
+        mirrorEngine?.stop()
+        mirrorEngine = null
         closeUsbPfdSafely()
         stopBuiltInProjectionBeacons()
         runCatching { btRfcommServerSocket?.close() }
@@ -195,7 +256,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
     private fun decrementClients() {
         val remaining = activeStreamClientsCount.decrementAndGet().coerceAtLeast(0)
         activeStreamClientsCount.set(remaining)
-        if (remaining == 0) {
+        if (remaining == 0 && !mirrorStreamingState.value) {
             CarProjectionManager.isCarProjectionConnected = false
             SettingsStore.isCarProjectionConnected = false
         }
@@ -279,19 +340,12 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             val conn = usbManager.openDevice(device) ?: return@execute
             try {
                 val protoBuf = ByteArray(2)
-                val protoLen = conn.controlTransfer(
-                    0xC0, // USB_DIR_IN | USB_TYPE_VENDOR
-                    51,   // AOA_GET_PROTOCOL
-                    0, 0, protoBuf, protoBuf.size, 1000
-                )
+                val protoLen = conn.controlTransfer(0xC0, 51, 0, 0, protoBuf, protoBuf.size, 1000)
                 val version = if (protoLen >= 2) {
                     (protoBuf[0].toInt() and 0xFF) or ((protoBuf[1].toInt() and 0xFF) shl 8)
                 } else 0
 
-                if (version < 1) {
-                    AppLog.w("PROJ-USB", "Устройство ${device.productName} не поддерживает AOA (ver=$version)")
-                    return@execute
-                }
+                if (version < 1) return@execute
 
                 fun sendAoaString(index: Int, value: String) {
                     val bytes = (value + "\u0000").toByteArray(StandardCharsets.UTF_8)
@@ -305,7 +359,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                 sendAoaString(4, "https://www.android.com/auto")
                 sendAoaString(5, "0000000012345678")
 
-                conn.controlTransfer(0x40, 53, 0, 0, null, 0, 1000) // AOA_START
+                conn.controlTransfer(0x40, 53, 0, 0, null, 0, 1000)
                 AppLog.i("PROJ-USB", "Отправлена команда AOA_START для ${device.productName}")
             } catch (e: Exception) {
                 AppLog.w("PROJ-USB", "Ошибка перевода USB в AOA: ${e.message}")
@@ -362,7 +416,6 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             runCatching {
                 val serverSocket = adapter.listenUsingRfcommWithServiceRecord("AndroidAutoWireless", AA_WIRELESS_BT_UUID)
                 btRfcommServerSocket = serverSocket
-                AppLog.i("PROJ-BT", "BT RFCOMM сервер Android Auto запущен")
                 while (running.get()) {
                     val socket = runCatching { serverSocket.accept() }.getOrNull() ?: break
                     handleAaBluetoothSocket(socket)
@@ -390,7 +443,6 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                 runCatching {
                     val sock = device.createRfcommSocketToServiceRecord(AA_WIRELESS_BT_UUID)
                     sock.connect()
-                    AppLog.i("PROJ-BT", "Подключён BT-канал AA к ${device.name ?: device.address}")
                     handleAaBluetoothSocket(sock)
                 }
             }
@@ -412,7 +464,6 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                 out.write(header)
                 out.write(payload)
                 out.flush()
-                AppLog.i("PROJ-BT", "Отправлен WifiStartRequest -> $localIp:$AA_WIRELESS_TCP_PORT")
 
                 val buf = ByteArray(1024)
                 while (running.get()) {
@@ -540,7 +591,6 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             "Подключено устройство: $endpoint",
             "Connected device: $endpoint"
         )
-        AppLog.i("PROJ", "Входящая сессия проекции ($serviceType) от $endpoint")
 
         try {
             val inp = BufferedInputStream(client.getInputStream())
@@ -553,7 +603,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                 if (read == 0) continue
 
                 if (isAirPlay) {
-                    val reqPreview = String(buf, 0, read.coerceAtMost(512), StandardCharsets.ISO_8859_1)
+                    val reqPreview = String(buf, 0, read.coerceAtMost(1024), StandardCharsets.ISO_8859_1)
                     val firstLine = reqPreview.lineSequence().firstOrNull().orEmpty()
                     val cseq = reqPreview.lineSequence()
                         .firstOrNull { it.startsWith("CSeq:", ignoreCase = true) }
@@ -580,6 +630,30 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         val isRtsp = requestLine.contains("RTSP/1.0")
         val proto = if (isRtsp) "RTSP/1.0" else "HTTP/1.1"
         val cseqHeader = if (cseq != null) "CSeq: $cseq\r\n" else ""
+
+        if (requestLine.startsWith("SETUP")) {
+            val xml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0">
+                <dict>
+                    <key>streams</key>
+                    <array>
+                        <dict>
+                            <key>type</key><integer>110</integer>
+                            <key>dataPort</key><integer>${UniversalMirrorEngine.AIRPLAY_MIRROR_VIDEO_PORT}</integer>
+                        </dict>
+                    </array>
+                </dict>
+                </plist>
+            """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+
+            val headers = "$proto 200 OK\r\n" +
+                cseqHeader +
+                "Content-Type: text/x-apple-plist+xml\r\n" +
+                "Content-Length: ${xml.size}\r\n\r\n"
+            return headers.toByteArray(StandardCharsets.UTF_8) + xml
+        }
 
         if (requestLine.startsWith("GET /info") || requestLine.startsWith("GET /server-info")) {
             val xml = """
@@ -625,6 +699,96 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
 }
 
 @Composable
+private fun LiveProjectionViewport(
+    sourceLabel: String,
+    webFrame: Bitmap?,
+    onSurfaceAvailable: (android.view.Surface?) -> Unit,
+    onStopStream: () -> Unit,
+    onBack: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        if (webFrame != null) {
+            Image(
+                bitmap = webFrame.asImageBitmap(),
+                contentDescription = "Phone Mirror",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    SurfaceView(ctx).apply {
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                onSurfaceAvailable(holder.surface)
+                            }
+
+                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                onSurfaceAvailable(holder.surface)
+                            }
+
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                onSurfaceAvailable(null)
+                            }
+                        })
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(Color(0xAA090D16))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF34D399))
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = sourceLabel.ifBlank { "Smart Drive Projection" },
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+            }
+
+            OutlinedButton(
+                onClick = onStopStream,
+                border = BorderStroke(1.dp, Color(0xFFEF4444)),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(Icons.Default.Close, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = AppStrings.tr("Отключить", "Disconnect"),
+                    color = Color(0xFFEF4444),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun BuiltInCarProjectionScreen(
     isNight: Boolean,
     initialTab: Int,
@@ -644,6 +808,13 @@ private fun BuiltInCarProjectionScreen(
             env = CarProjectionManager.inspectEnvironment(context)
             tick++
         }
+    }
+
+    val mirrorUrl = remember(env.localIpAddress) {
+        "http://${env.localIpAddress}:${UniversalMirrorEngine.WEB_MIRROR_PORT}"
+    }
+    val qrBitmap = remember(mirrorUrl) {
+        SimpleQrGenerator.generateQrBitmap(mirrorUrl, sizePx = 320)
     }
 
     val bgPrimary = if (isNight) Color(0xFF060B16) else Color(0xFFF1F5F9)
@@ -726,7 +897,7 @@ private fun BuiltInCarProjectionScreen(
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = "BUILT-IN",
+                                    text = "UNIVERSAL",
                                     color = accentGreen,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 10.sp
@@ -735,8 +906,8 @@ private fun BuiltInCarProjectionScreen(
                         }
                         Text(
                             text = AppStrings.tr(
-                                "Встроенный ресивер Android Auto и Apple CarPlay (USB / Wi-Fi)",
-                                "Built-in Android Auto & Apple CarPlay Receiver (USB / Wi-Fi)"
+                                "Huawei (без Google) • Любой Android • Apple CarPlay / AirPlay",
+                                "Huawei (No Google) • Any Android • Apple CarPlay / AirPlay"
                             ),
                             color = textSecondary,
                             fontSize = 12.sp
@@ -759,8 +930,8 @@ private fun BuiltInCarProjectionScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ProjectionModeChip(
-                title = AppStrings.tr("Авто-поиск", "Auto Detect"),
-                icon = Icons.Default.CastConnected,
+                title = AppStrings.tr("Авто / QR", "Auto / QR"),
+                icon = Icons.Default.QrCode2,
                 selected = selectedTab == CarProjectionManager.TAB_AUTO,
                 accent = accentBlue,
                 bgCard = bgCard,
@@ -770,7 +941,7 @@ private fun BuiltInCarProjectionScreen(
                 onClick = { selectedTab = CarProjectionManager.TAB_AUTO }
             )
             ProjectionModeChip(
-                title = "Android Auto",
+                title = "Huawei / Android",
                 icon = Icons.Default.PhoneAndroid,
                 selected = selectedTab == CarProjectionManager.TAB_ANDROID_AUTO,
                 accent = accentGreen,
@@ -784,7 +955,7 @@ private fun BuiltInCarProjectionScreen(
                 }
             )
             ProjectionModeChip(
-                title = "Apple CarPlay",
+                title = "iPhone / CarPlay",
                 icon = Icons.Default.PhoneIphone,
                 selected = selectedTab == CarProjectionManager.TAB_CARPLAY,
                 accent = accentIndigo,
@@ -796,6 +967,7 @@ private fun BuiltInCarProjectionScreen(
             )
         }
 
+        // Карточка быстрого подключения: QR-код (работает на Huawei без Google и любом смартфоне) + статус каналов
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = bgCard,
@@ -811,62 +983,83 @@ private fun BuiltInCarProjectionScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    if (qrBitmap != null) {
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isConnected) accentGreen.copy(alpha = 0.2f)
-                                    else accentBlue.copy(alpha = pulseAlpha * 0.28f)
-                                ),
+                                .size(116.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White)
+                                .padding(6.dp),
                             contentAlignment = Alignment.Center
                         ) {
+                            Image(
+                                bitmap = qrBitmap.asImageBitmap(),
+                                contentDescription = "QR Mirror",
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = if (isConnected) Icons.Default.CheckCircle else Icons.Default.CastConnected,
                                 contentDescription = null,
                                 tint = if (isConnected) accentGreen else accentBlue,
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(20.dp)
                             )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column {
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 text = when {
                                     env.usbTetheringIp != null -> AppStrings.tr(
-                                        "iPhone подключён по USB-кабелю (${env.usbTetheringIp})",
-                                        "iPhone Connected via USB Cable (${env.usbTetheringIp})"
-                                    )
-                                    env.isAppleUsbCableConnected -> AppStrings.tr(
-                                        "Обнаружен кабель iPhone • Включите «Режим модема» на iPhone",
-                                        "iPhone Cable Detected • Enable Personal Hotspot on iPhone"
+                                        "iPhone USB-модем активен",
+                                        "iPhone USB Tether Active"
                                     )
                                     env.usbAccessory != null -> AppStrings.tr(
-                                        "Подключено по USB: ${env.usbAccessory?.model ?: "Android"}",
-                                        "Connected via USB: ${env.usbAccessory?.model ?: "Android"}"
+                                        "USB AOA подключён",
+                                        "USB AOA Connected"
                                     )
                                     activeClients > 0 -> AppStrings.tr(
-                                        "Активна беспроводная сессия: $lastClient",
-                                        "Wireless Session Active: $lastClient"
+                                        "Подключено: $lastClient",
+                                        "Connected: $lastClient"
                                     )
                                     else -> AppStrings.tr(
-                                        "Ресивер в эфире • Ожидание смартфона...",
-                                        "Receiver Broadcasting • Waiting for Phone..."
+                                        "Наведите камеру телефона на QR-код",
+                                        "Scan QR Code with Phone Camera"
                                     )
                                 },
                                 color = textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
                             )
+                        }
+
+                        Text(
+                            text = AppStrings.tr(
+                                "Подходит для Huawei (без Google), Honor, Xiaomi, Samsung и iPhone — приложения ставить не нужно.",
+                                "Works on Huawei (without Google), Honor, Xiaomi, Samsung & iPhone — no app install required."
+                            ),
+                            color = textSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(accentBlue.copy(alpha = 0.14f))
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
                             Text(
-                                text = AppStrings.tr(
-                                    "Имя магнитолы: Smart Drive CarPlay / Android Auto • IP: ${env.localIpAddress}",
-                                    "Head Unit Name: Smart Drive CarPlay / Android Auto • IP: ${env.localIpAddress}"
-                                ),
-                                color = textSecondary,
-                                fontSize = 12.sp
+                                text = mirrorUrl,
+                                color = accentBlue,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.sp
                             )
                         }
                     }
@@ -897,7 +1090,7 @@ private fun BuiltInCarProjectionScreen(
                     )
                     ChannelStatusBadge(
                         icon = Icons.Default.Wifi,
-                        label = "Wi-Fi / mDNS",
+                        label = "Wi-Fi / Web",
                         value = if (env.isWifiOrHotspotReady) env.localIpAddress else AppStrings.tr("Выкл", "Off"),
                         isActive = env.isWifiOrHotspotReady,
                         accent = accentBlue,
@@ -977,66 +1170,32 @@ private fun BuiltInCarProjectionScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = when (selectedTab) {
-                        CarProjectionManager.TAB_ANDROID_AUTO -> AppStrings.tr(
-                            "Подключение Android Auto (USB или Wi-Fi):",
-                            "Connect Android Auto (USB or Wi-Fi):"
-                        )
-                        CarProjectionManager.TAB_CARPLAY -> AppStrings.tr(
-                            "Подключение Apple CarPlay / iPhone (по кабелю или Wi-Fi):",
-                            "Connect Apple CarPlay / iPhone (USB Cable or Wi-Fi):"
-                        )
-                        else -> AppStrings.tr(
-                            "Автоматическое подключение смартфона:",
-                            "Automatic Smartphone Connection:"
-                        )
-                    },
+                    text = AppStrings.tr(
+                        "Как подключить любой смартфон за 5 секунд:",
+                        "How to connect any smartphone in 5 seconds:"
+                    ),
                     color = textPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
                 )
-
-                val steps = when (selectedTab) {
-                    CarProjectionManager.TAB_ANDROID_AUTO -> listOf(
-                        AppStrings.tr(
-                            "• По проводу: подключите Android-смартфон в USB-порт магнитолы — встроенный ресивер AOA подхватит его автоматически.",
-                            "• Wired: plug your Android phone into the head unit USB port — the built-in AOA receiver will attach automatically."
-                        ),
-                        AppStrings.tr(
-                            "• По Wi-Fi: свяжите телефон по Bluetooth и соедините по Wi-Fi (точка доступа ГУ или телефона) — ресивер отправит сигнал старта на порт ${AndroidAutoFallbackActivity.AA_WIRELESS_TCP_PORT}.",
-                            "• Wireless: pair via Bluetooth and connect Wi-Fi (HU or phone hotspot) — the receiver triggers wireless projection on port ${AndroidAutoFallbackActivity.AA_WIRELESS_TCP_PORT}."
-                        )
-                    )
-                    CarProjectionManager.TAB_CARPLAY -> listOf(
-                        AppStrings.tr(
-                            "• По проводу iPhone: подключите USB-кабель и включите «Режим модема» (USB) на iPhone — магнитола автоматически создаст сетевой мост и примет поток CarPlay / AirPlay.",
-                            "• Wired iPhone: plug in the USB cable and enable Personal Hotspot (USB) on iPhone — the head unit will bridge the network and accept CarPlay / AirPlay."
-                        ),
-                        AppStrings.tr(
-                            "• По Wi-Fi: подключите iPhone к точке доступа магнитолы (или наоборот), откройте «Пункт управления» → «Повтор экрана» и выберите Smart Drive CarPlay.",
-                            "• Wireless: connect iPhone to the head unit hotspot (or vice versa), open Control Center → Screen Mirroring and select Smart Drive CarPlay."
-                        )
-                    )
-                    else -> listOf(
-                        AppStrings.tr(
-                            "• Подключите смартфон по USB-кабелю или по Wi-Fi + Bluetooth к магнитоле — встроенный ресивер автоматически определит Android Auto или Apple CarPlay.",
-                            "• Connect your phone via USB cable or Wi-Fi + Bluetooth — the built-in receiver will automatically detect Android Auto or Apple CarPlay."
-                        ),
-                        AppStrings.tr(
-                            "• Для беспроводного запуска нажмите «Точка доступа Wi-Fi» выше или убедитесь, что телефон и ГУ находятся в одной сети.",
-                            "• For wireless connection, tap 'Wi-Fi Hotspot' above or ensure the phone and head unit are on the same network."
-                        )
-                    )
-                }
-
-                steps.forEach { step ->
-                    Text(
-                        text = step,
-                        color = textSecondary,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
-                    )
-                }
+                Text(
+                    text = AppStrings.tr(
+                        "1. Huawei / Honor (без Google) и любой Android: соедините телефон и ГУ по Wi-Fi (точка доступа ГУ или телефона), отсканируйте QR-код выше (или откройте $mirrorUrl в браузере) и нажмите «Начать трансляцию экрана».",
+                        "1. Huawei / Honor (no Google) & any Android: connect phone and HU via Wi-Fi (hotspot), scan the QR code above (or open $mirrorUrl in browser) and tap 'Start Screen Mirror'."
+                    ),
+                    color = textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+                Text(
+                    text = AppStrings.tr(
+                        "2. iPhone: откройте «Пункт управления» → «Повтор экрана» и выберите «Smart Drive CarPlay» (или подключите USB-кабель с «Режимом модема»).",
+                        "2. iPhone: open Control Center → Screen Mirroring and select 'Smart Drive CarPlay' (or plug in USB cable with Personal Hotspot)."
+                    ),
+                    color = textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
             }
         }
     }
