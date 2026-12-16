@@ -370,10 +370,6 @@ object CarProjectionManager {
         }
     }
 
-    /**
-     * В PRO-версии открывает собственный встроенный ресивер Android Auto без сторонних программ.
-     * В FREE-версии использует штатные ZLink/CarLink/TLink магнитолы.
-     */
     fun connectAndroidAuto(context: Context, isAuto: Boolean = false): Boolean {
         val env = inspectEnvironment(context)
         ensureWirelessTransportReady(context, env)
@@ -405,10 +401,6 @@ object CarProjectionManager {
         return launchBuiltInProReceiver(context, env, TAB_ANDROID_AUTO, isAuto)
     }
 
-    /**
-     * В PRO-версии запускает свой встроенный приёмник Apple CarPlay / AirPlay (поддерживает и заводской кабель iPhone).
-     * В FREE-версии обращается к штатному сервису магнитолы.
-     */
     fun connectCarPlay(context: Context, isAuto: Boolean = false): Boolean {
         val env = inspectEnvironment(context)
         ensureWirelessTransportReady(context, env)
@@ -717,9 +709,19 @@ object CarProjectionManager {
             }
         }
         runCatching {
-            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return "192.168.43.1"
-            for (intf in interfaces) {
-                if (!intf.isUp || intf.isLoopback) continue
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            val preferredPrefixes = listOf("wlan", "ap", "swlan", "softap", "rndis", "usb", "ncm", "eth")
+            val cellularPrefixes = listOf("rmnet", "ccmni", "pdp", "ppp", "clat", "tun", "dummy")
+
+            val sorted = interfaces
+                .filter { it.isUp && !it.isLoopback }
+                .filterNot { intf -> cellularPrefixes.any { intf.name.lowercase().startsWith(it) } }
+                .sortedBy { intf ->
+                    val idx = preferredPrefixes.indexOfFirst { intf.name.lowercase().startsWith(it) }
+                    if (idx >= 0) idx else 99
+                }
+
+            for (intf in sorted) {
                 for (addr in intf.inetAddresses) {
                     if (!addr.isLoopbackAddress && addr is Inet4Address) {
                         val host = addr.hostAddress.orEmpty()
