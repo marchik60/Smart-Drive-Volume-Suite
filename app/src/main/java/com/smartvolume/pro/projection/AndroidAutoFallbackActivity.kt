@@ -2,6 +2,7 @@ package com.smartvolume.pro.projection
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.PendingIntent
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
@@ -134,10 +135,12 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         acquireMulticastLock()
         handleUsbIntent(intent)
         val env = CarProjectionManager.inspectEnvironment(this)
-        env.usbAccessory?.let { acc ->
-            if (CarProjectionManager.requestUsbAccessoryPermissionIfNeeded(this, acc)) {
-                openUsbAccessoryStream(acc)
+        if (env.usbAccessory != null) {
+            if (CarProjectionManager.requestUsbAccessoryPermissionIfNeeded(this, env.usbAccessory)) {
+                openUsbAccessoryStream(env.usbAccessory)
             }
+        } else if (env.usbDevice != null && env.usbDevice.vendorId != 0x05AC) {
+            switchAndroidDeviceToAoaMode(env.usbDevice)
         }
         startBuiltInProjectionBeacons()
         startBluetoothAaHandshakeServer()
@@ -243,9 +246,71 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
                 }
-                if (device != null && device.vendorId == 0x05AC) {
-                    CarProjectionManager.onUsbAppleCableAttached(this, device.productName)
+                if (device != null) {
+                    if (device.vendorId == 0x05AC) {
+                        CarProjectionManager.onUsbAppleCableAttached(this, device.productName)
+                    } else {
+                        switchAndroidDeviceToAoaMode(device)
+                    }
                 }
+            }
+        }
+    }
+
+    private fun switchAndroidDeviceToAoaMode(device: UsbDevice) {
+        val usbManager = getSystemService(Context.USB_SERVICE) as? UsbManager ?: return
+        if (!usbManager.hasPermission(device)) {
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pi = PendingIntent.getBroadcast(
+                this,
+                4022,
+                Intent(CarProjectionManager.ACTION_USB_PERMISSION).apply { setPackage(packageName) },
+                flags
+            )
+            runCatching { usbManager.requestPermission(device, pi) }
+            return
+        }
+
+        ioExecutor.execute {
+            val conn = usbManager.openDevice(device) ?: return@execute
+            try {
+                val protoBuf = ByteArray(2)
+                val protoLen = conn.controlTransfer(
+                    0xC0, // USB_DIR_IN | USB_TYPE_VENDOR
+                    51,   // AOA_GET_PROTOCOL
+                    0, 0, protoBuf, protoBuf.size, 1000
+                )
+                val version = if (protoLen >= 2) {
+                    (protoBuf[0].toInt() and 0xFF) or ((protoBuf[1].toInt() and 0xFF) shl 8)
+                } else 0
+
+                if (version < 1) {
+                    AppLog.w("PROJ-USB", "Устройство ${device.productName} не поддерживает AOA (ver=$version)")
+                    return@execute
+                }
+
+                fun sendAoaString(index: Int, value: String) {
+                    val bytes = (value + "\u0000").toByteArray(StandardCharsets.UTF_8)
+                    conn.controlTransfer(0x40, 52, 0, index, bytes, bytes.size, 1000)
+                }
+
+                sendAoaString(0, "Android")
+                sendAoaString(1, "Android Auto")
+                sendAoaString(2, "Smart Drive Projection")
+                sendAoaString(3, "2.0.1")
+                sendAoaString(4, "https://www.android.com/auto")
+                sendAoaString(5, "0000000012345678")
+
+                conn.controlTransfer(0x40, 53, 0, 0, null, 0, 1000) // AOA_START
+                AppLog.i("PROJ-USB", "Отправлена команда AOA_START для ${device.productName}")
+            } catch (e: Exception) {
+                AppLog.w("PROJ-USB", "Ошибка перевода USB в AOA: ${e.message}")
+            } finally {
+                runCatching { conn.close() }
             }
         }
     }
