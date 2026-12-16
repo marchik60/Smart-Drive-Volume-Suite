@@ -235,7 +235,7 @@ object CarProjectionManager {
         val externalUsbDevice = devices.firstOrNull { dev ->
             dev.deviceClass != 9 && dev.vendorId != 0x1d6b
         }
-        val appleDevice = devices.firstOrNull { it.vendorId == 0x05AC } // Apple Inc. VID = 1452
+        val appleDevice = devices.firstOrNull { it.vendorId == 0x05AC }
         val usbNetIp = resolveUsbTetheringIp()
 
         val usbPhoneConnected = activeAccessory != null || externalUsbDevice != null || usbNetIp != null
@@ -243,9 +243,10 @@ object CarProjectionManager {
         val localIp = usbNetIp ?: resolveLocalIp(context)
         val wifiReady = usbNetIp != null || isWifiOrHotspotReady(context, localIp)
 
+        // В FREE-версии доступность зависит только от наличия сторонних программ на ГУ
         val supportsCarPlay = SettingsStore.isProActive || foundBridge?.supportsCarPlay == true
-        val supportsAndroidAuto = true
-        val supportsIphoneMirror = true
+        val supportsAndroidAuto = SettingsStore.isProActive || foundBridge != null || hasHur
+        val supportsIphoneMirror = SettingsStore.isProActive || foundAirPlay != null || foundBridge?.supportsCarPlay == true
 
         return ProjectionEnvironmentStatus(
             nativeBridgePackage = foundBridge?.packageName,
@@ -287,29 +288,22 @@ object CarProjectionManager {
                     "PRO: iPhone cable detected • Enable Personal Hotspot"
                 )
             }
-            transport == ProjectionTransport.USB_CABLE -> {
-                AppStrings.tr(
-                    "USB кабель подключён • Готово к запуску проекции",
-                    "USB cable connected • Ready to launch projection"
-                )
-            }
             SettingsStore.isProActive -> {
                 AppStrings.tr(
-                    "PRO-ресивер готов • IP: ${env.localIpAddress} (USB / Wi-Fi / CarPlay)",
-                    "PRO Receiver Ready • IP: ${env.localIpAddress} (USB / Wi-Fi / CarPlay)"
+                    "PRO-ресивер готов • IP: ${env.localIpAddress} (QR / Wi-Fi / USB / CarPlay)",
+                    "PRO Receiver Ready • IP: ${env.localIpAddress} (QR / Wi-Fi / USB / CarPlay)"
                 )
             }
-            env.btPhoneConnected && env.isWifiOrHotspotReady -> {
-                val dev = env.connectedBtName.ifBlank { "Bluetooth" }
+            env.nativeBridgeLabel != null -> {
                 AppStrings.tr(
-                    "Беспроводной канал готов ($dev + Wi-Fi)",
-                    "Wireless ready ($dev + Wi-Fi)"
+                    "FREE: найдено штатное ПО (${env.nativeBridgeLabel}) • Встроенный ресивер в PRO",
+                    "FREE: native app found (${env.nativeBridgeLabel}) • Built-in receiver in PRO"
                 )
             }
             else -> {
                 AppStrings.tr(
-                    "Ожидание телефона по USB кабелю или Bluetooth + Wi-Fi",
-                    "Waiting for phone via USB cable or Bluetooth + Wi-Fi"
+                    "FREE: штатные ZLink/CarLink не найдены • Встроенный ресивер доступен в PRO",
+                    "FREE: no native ZLink/CarLink found • Built-in receiver available in PRO"
                 )
             }
         }
@@ -370,15 +364,18 @@ object CarProjectionManager {
         }
     }
 
+    /**
+     * PRO: запускает собственный встроенный ресивер (работает даже на Huawei без Google и без ZLink).
+     * FREE: запускает только штатное ПО магнитолы (ZLink / CarLink / TLink / HUR), если оно установлено.
+     */
     fun connectAndroidAuto(context: Context, isAuto: Boolean = false): Boolean {
         val env = inspectEnvironment(context)
         ensureWirelessTransportReady(context, env)
 
-        if (env.usbAccessory != null) {
-            requestUsbAccessoryPermissionIfNeeded(context, env.usbAccessory)
-        }
-
         if (SettingsStore.isProActive) {
+            if (env.usbAccessory != null) {
+                requestUsbAccessoryPermissionIfNeeded(context, env.usbAccessory)
+            }
             return launchBuiltInProReceiver(context, env, TAB_ANDROID_AUTO, isAuto)
         }
 
@@ -398,9 +395,20 @@ object CarProjectionManager {
             }
         }
 
-        return launchBuiltInProReceiver(context, env, TAB_ANDROID_AUTO, isAuto)
+        isCarProjectionConnected = false
+        SettingsStore.isCarProjectionConnected = false
+        carProjectionStatusText = AppStrings.tr(
+            "В FREE-версии доступно только штатное ПО ГУ (не найдено). Встроенный универсальный ресивер (Huawei / Android / QR) доступен в PRO.",
+            "FREE version only launches native HU apps (none found). Built-in universal receiver (Huawei / Android / QR) requires PRO."
+        )
+        SettingsStore.carProjectionStatusText = carProjectionStatusText
+        return false
     }
 
+    /**
+     * PRO: запускает собственный встроенный приёмник Apple CarPlay / AirPlay.
+     * FREE: запускает только штатный ZLink / CarLink на магнитоле.
+     */
     fun connectCarPlay(context: Context, isAuto: Boolean = false): Boolean {
         val env = inspectEnvironment(context)
         ensureWirelessTransportReady(context, env)
@@ -428,13 +436,17 @@ object CarProjectionManager {
         isCarProjectionConnected = false
         SettingsStore.isCarProjectionConnected = false
         carProjectionStatusText = AppStrings.tr(
-            "В FREE-версии требуется штатный CarPlay (MFi) на ГУ. В PRO работает встроенный CarPlay без доп. устройств.",
-            "FREE version requires native CarPlay on HU. PRO includes built-in CarPlay receiver."
+            "В FREE-версии требуется штатный CarPlay (ZLink/CarLink) на ГУ. В PRO работает встроенный CarPlay без доп. программ.",
+            "FREE version requires native CarPlay (ZLink/CarLink) on HU. PRO includes built-in CarPlay receiver."
         )
         SettingsStore.carProjectionStatusText = carProjectionStatusText
         return false
     }
 
+    /**
+     * PRO: запускает собственный встроенный AirPlay / Web-ресивер без сторонних приложений.
+     * FREE: запускает только установленный на магнитоле AirScreen / AirPin / EasyConnection.
+     */
     fun connectIphoneMirror(context: Context, isAuto: Boolean = false): Boolean {
         val env = inspectEnvironment(context)
         ensureWirelessTransportReady(context, env, forceHotspotIfNeeded = true)
@@ -458,7 +470,14 @@ object CarProjectionManager {
             }
         }
 
-        return launchBuiltInProReceiver(context, env, TAB_CARPLAY, isAuto)
+        isCarProjectionConnected = false
+        SettingsStore.isCarProjectionConnected = false
+        carProjectionStatusText = AppStrings.tr(
+            "В FREE-версии требуется сторонний AirScreen/AirPin на ГУ. Встроенный ресивер работает без доп. программ в PRO.",
+            "FREE version requires external AirScreen/AirPin on HU. Built-in receiver works out of the box in PRO."
+        )
+        SettingsStore.carProjectionStatusText = carProjectionStatusText
+        return false
     }
 
     fun onUsbAccessoryAttached(context: Context, accessory: UsbAccessory?) {
@@ -469,8 +488,7 @@ object CarProjectionManager {
         SettingsStore.carProjectionStatusText = carProjectionStatusText
         AppLog.i("PROJECTION", "Обнаружено USB AOA устройство: $desc")
         if (autoConnectCarProjection) {
-            val env = inspectEnvironment(context)
-            launchBuiltInProReceiver(context, env, TAB_ANDROID_AUTO, isAuto = true)
+            connectAndroidAuto(context, isAuto = true)
         }
     }
 
@@ -485,8 +503,7 @@ object CarProjectionManager {
         SettingsStore.carProjectionStatusText = carProjectionStatusText
         AppLog.i("PROJECTION", "Обнаружен iPhone по заводскому USB-кабелю: $label")
         if (autoConnectCarProjection) {
-            val env = inspectEnvironment(context)
-            launchBuiltInProReceiver(context, env, TAB_CARPLAY, isAuto = true)
+            connectCarPlay(context, isAuto = true)
         }
     }
 
@@ -513,6 +530,7 @@ object CarProjectionManager {
         initialTab: Int,
         isAuto: Boolean
     ): Boolean {
+        if (!SettingsStore.isProActive) return false
         return try {
             val intent = Intent(context, AndroidAutoFallbackActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
