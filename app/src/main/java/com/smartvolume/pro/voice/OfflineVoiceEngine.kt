@@ -67,6 +67,12 @@ class OfflineVoiceEngine(private val context: Context) {
     private var dcPrevOutput = 0f
     private var bassPrevInput = 0f
     private var bassPrevOutput = 0f
+    private var hissLowPassPrev = 0f
+
+    // Состояние адаптивного шумоподавления (музыка + стационарный шум воды / дороги)
+    private var noiseFloorRms = 120f
+    private var gateEnvelope = 0.12f
+    private var preEmphPrev = 0f
 
     private val onlineAssistant by lazy { OnlineAssistantHelper(appCtx) }
 
@@ -201,6 +207,10 @@ class OfflineVoiceEngine(private val context: Context) {
         dcPrevOutput = 0f
         bassPrevInput = 0f
         bassPrevOutput = 0f
+        hissLowPassPrev = 0f
+        noiseFloorRms = 120f
+        gateEnvelope = 0.12f
+        preEmphPrev = 0f
 
         try {
             if (model == null || loadedLangKey != targetLang) {
@@ -277,13 +287,12 @@ class OfflineVoiceEngine(private val context: Context) {
                 rec.startRecording()
             }
 
-                        val gainPct = (SettingsStore.micGain * 100f).roundToInt()
+            val gainPct = (SettingsStore.micGain * 100f).roundToInt()
             SettingsStore.voiceEngineStatus = AppStrings.tr(
                 "Микрофон активен ($gainPct%) — жду «${SettingsStore.voiceWakeWord}»",
                 "Mic active ($gainPct%) — waiting for \"${SettingsStore.voiceWakeWord}\""
             )
             AppLog.i("VOICE", "Микрофон запущен (16 kHz, gain=$gainPct%, wakeWord='${SettingsStore.voiceWakeWord}')")
-
 
             val buffer = ShortArray(2048)
             while (isRunning.get() && !Thread.currentThread().isInterrupted) {
@@ -355,33 +364,97 @@ class OfflineVoiceEngine(private val context: Context) {
     }
 
     /**
-     * Двухкаскадный фильтр верхних частот (срезает DC-смещение питания и низкочастотный гул/бас музыки < 160 Гц),
-     * усиливает сигнал на [rawGain] с мягким шумопорогом и лимитером без жёсткого клиппинга согласных.
+     * Адаптивный голосовой DSP-тракт для работы на фоне музыки и стационарного шума (вода, дорога, вентилятор):
+     * 1. Полосовая фильтрация (240 Гц – 3800 Гц): удаляет DC-смещение, гул/бас музыки и ВЧ-шипение воды.
+     * 2. Адаптивный шумовой гейт с оценкой речевой модуляции (ZCR): в паузах прижимает фон (не раздувая его на rawGain),
+     *    а при появлении голоса мгновенно открывается с полным усилением и мягким лимитером.
      */
     private fun applyPreampAndLimiter(samples: ShortArray, count: Int, rawGain: Float): Float {
-        val gain = rawGain.coerceIn(1.0f, 3.0f)
-        var sumSq = 0.0
-        val threshold = 22500f
+        if (count <= 0) return 0f
+        val userGain = rawGain.coerceIn(1.0f, 3.0f)
+        val threshold = 23500f
         val maxVal = 32767f
         val headroom = maxVal - threshold
-        val noiseGate = if (SettingsStore.isTrackPlaying) 130f else 85f
 
+        var bandSumSq = 0.0
+        var zeroCrossings = 0
+        var prevSign = 0
+
+        // 1. Полосовая фильтрация: срез DC + бас/гул (< 240 Гц) + шипение воды (> 3800 Гц при 16 кГц)
         for (i in 0 until count) {
             val x = samples[i].toFloat()
 
-            // 1-й каскад: удаление DC offset
+            // DC-блокер
             val hp1 = x - dcPrevInput + 0.992f * dcPrevOutput
             dcPrevInput = x
             dcPrevOutput = hp1
 
-            // 2-й каскад: ослабление низкочастотного гула салона и баса музыки (~150 Гц при 16 кГц)
-            val hp2 = hp1 - bassPrevInput + 0.942f * bassPrevOutput
+            // ФВЧ ~240 Гц (режет сабвуфер, мидбас музыки и гул дороги)
+            val hp2 = hp1 - bassPrevInput + 0.910f * bassPrevOutput
             bassPrevInput = hp1
             bassPrevOutput = hp2
 
-            val gated = if (abs(hp2) < noiseGate) hp2 * 0.18f else hp2
+            // ФНЧ ~3800 Гц (режет высокочастотное шипение воды и тарелки)
+            val lp = hissLowPassPrev + 0.60f * (hp2 - hissLowPassPrev)
+            hissLowPassPrev = lp
 
-            var amplified = gated * gain
+            samples[i] = lp.roundToInt().coerceIn(-32768, 32767).toShort()
+            bandSumSq += (lp * lp).toDouble()
+
+            val sign = if (lp > 35f) 1 else if (lp < -35f) -1 else 0
+            if (sign != 0 && prevSign != 0 && sign != prevSign) {
+                zeroCrossings++
+            }
+            if (sign != 0) prevSign = sign
+        }
+
+        val frameRms = sqrt(bandSumSq / count.toDouble()).toFloat()
+        val zcr = zeroCrossings.toFloat() / count.toFloat()
+
+        // Для речи характерна умеренная плотность пересечений нуля (0.04..0.35).
+        // Сплошное шипение воды даёт ZCR > 0.42, чистый бас — < 0.03.
+        val voiceLikelihood = when {
+            zcr in 0.04f..0.35f -> 1.0f
+            zcr in 0.025f..0.42f -> 0.65f
+            else -> 0.25f
+        }
+
+        val minFloor = if (SettingsStore.isTrackPlaying) 170f else 90f
+
+        // 2. Адаптивная шумовая полка (подстраивается под фон музыки + воды)
+        if (frameRms < noiseFloorRms) {
+            noiseFloorRms = noiseFloorRms * 0.80f + frameRms * 0.20f
+        } else if (frameRms < noiseFloorRms * 1.70f) {
+            noiseFloorRms = noiseFloorRms * 0.955f + frameRms * 0.045f
+        }
+        noiseFloorRms = noiseFloorRms.coerceIn(minFloor, 4800f)
+
+        // 3. Проверка превышения речевого порога с учётом спектрального профиля (voiceLikelihood)
+        val speechThreshold = noiseFloorRms * (if (SettingsStore.isTrackPlaying) 1.75f else 1.55f) + 50f
+        val effectiveSnr = (frameRms / speechThreshold) * voiceLikelihood
+
+        val targetGate = when {
+            effectiveSnr >= 0.95f -> 1.0f
+            effectiveSnr >= 0.68f -> 0.35f + 0.65f * ((effectiveSnr - 0.68f) / 0.27f)
+            else -> 0.08f
+        }
+
+        gateEnvelope = if (targetGate > gateEnvelope) {
+            gateEnvelope * 0.22f + targetGate * 0.78f
+        } else {
+            gateEnvelope * 0.76f + targetGate * 0.24f
+        }
+
+        val effectiveGain = 0.10f + (userGain - 0.10f) * gateEnvelope
+
+        // 4. Усиление речи и мягкий лимитер
+        var outSumSq = 0.0
+        for (i in 0 until count) {
+            val s = samples[i].toFloat()
+            val emphasized = s - 0.14f * preEmphPrev
+            preEmphPrev = s
+
+            var amplified = emphasized * effectiveGain
             val absAmp = abs(amplified)
             if (absAmp > threshold) {
                 val excess = absAmp - threshold
@@ -391,11 +464,11 @@ class OfflineVoiceEngine(private val context: Context) {
 
             val finalSample = amplified.roundToInt().coerceIn(-32768, 32767)
             samples[i] = finalSample.toShort()
-            sumSq += (finalSample * finalSample).toDouble()
+            outSumSq += (finalSample * finalSample).toDouble()
         }
 
-        val rms = sqrt(sumSq / count.coerceAtLeast(1)).toFloat()
-        return (rms / 12000f).coerceIn(0f, 1f)
+        val outRms = sqrt(outSumSq / count.toDouble()).toFloat()
+        return (outRms / 12000f).coerceIn(0f, 1f)
     }
 
     private fun parseVoskResult(json: String?): VoskParsedResult {
@@ -451,17 +524,26 @@ class OfflineVoiceEngine(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun createBestAudioRecord(sampleRate: Int, bufferSize: Int): AudioRecord? {
+        val highGainMode = SettingsStore.micGain > 1.30f
         val sources = buildList {
-            if (SettingsStore.micEchoCanceler) {
-                add(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-            }
-            add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                add(MediaRecorder.AudioSource.UNPROCESSED)
-            }
-            add(MediaRecorder.AudioSource.MIC)
-            if (!SettingsStore.micEchoCanceler) {
-                add(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            if (highGainMode) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    add(MediaRecorder.AudioSource.UNPROCESSED)
+                }
+                add(MediaRecorder.AudioSource.MIC)
+                add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                if (SettingsStore.micEchoCanceler) {
+                    add(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                }
+            } else {
+                if (SettingsStore.micEchoCanceler) {
+                    add(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                }
+                add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    add(MediaRecorder.AudioSource.UNPROCESSED)
+                }
+                add(MediaRecorder.AudioSource.MIC)
             }
             add(MediaRecorder.AudioSource.DEFAULT)
         }.distinct()
@@ -485,10 +567,12 @@ class OfflineVoiceEngine(private val context: Context) {
                             }
                         }
                     }
+                    val enableNsEffect = SettingsStore.micNoiseSuppression &&
+                        src != MediaRecorder.AudioSource.VOICE_COMMUNICATION
                     if (NoiseSuppressor.isAvailable()) {
                         runCatching {
                             nsEffect = NoiseSuppressor.create(sessionId)?.apply {
-                                enabled = SettingsStore.micNoiseSuppression
+                                enabled = enableNsEffect
                             }
                         }
                     }
