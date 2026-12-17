@@ -15,6 +15,7 @@ import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import com.smartvolume.pro.data.AppLog
+import com.smartvolume.pro.data.SettingsStore
 import java.io.DataOutputStream
 import java.net.Socket
 import java.util.concurrent.Executors
@@ -22,8 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Нативный отправитель экрана смартфона (работает на Huawei без Google и любом Android).
- * Кодирует экран через аппаратный H.264 MediaCodec и шлёт напрямую в UniversalMirrorEngine
- * на магнитолу (TCP порт 5278).
+ * Доступен только в PRO-версии. Кодирует экран через аппаратный H.264 MediaCodec
+ * и шлёт напрямую в UniversalMirrorEngine на магнитолу (TCP порт 5278).
  */
 class PhoneScreenSender(
     private val context: Context,
@@ -56,90 +57,121 @@ class PhoneScreenSender(
         targetHost: String,
         targetPort: Int = UniversalMirrorEngine.DIRECT_H264_TCP_PORT
     ) {
+        if (!SettingsStore.isProActive) {
+            notifyState(false, "Трансляция экрана доступна только в PRO-версии")
+            return
+        }
         if (resultCode != Activity.RESULT_OK) {
             notifyState(false, "Разрешение на захват экрана отклонено")
             return
         }
         if (running.getAndSet(true)) return
 
-        notifyState(true, "Подключение к магнитоле $targetHost:$targetPort...")
+        notifyState(true, "Запуск сервиса захвата экрана...")
 
-        executor.execute {
-            try {
-                val sock = Socket(targetHost, targetPort)
-                sock.tcpNoDelay = true
-                socket = sock
-                val dos = DataOutputStream(sock.getOutputStream())
+        ScreenCaptureService.start(context) {
+            executor.execute {
+                beginProjectionLoop(resultCode, resultData, targetHost, targetPort)
+            }
+        }
+    }
 
-                val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                val projection = mpm.getMediaProjection(resultCode, resultData)
-                mediaProjection = projection
+    private fun beginProjectionLoop(
+        resultCode: Int,
+        resultData: Intent,
+        targetHost: String,
+        targetPort: Int
+    ) {
+        try {
+            notifyState(true, "Подключение к магнитоле $targetHost:$targetPort...")
+            val sock = Socket(targetHost, targetPort)
+            sock.tcpNoDelay = true
+            socket = sock
+            val dos = DataOutputStream(sock.getOutputStream())
 
-                val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                val metrics = DisplayMetrics()
-                @Suppress("DEPRECATION")
-                wm.defaultDisplay.getRealMetrics(metrics)
+            val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val projection = mpm.getMediaProjection(resultCode, resultData)
+            mediaProjection = projection
 
-                val width = 1280
-                val height = 720
-                val dpi = metrics.densityDpi
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(metrics)
 
-                val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                    setInteger(MediaFormat.KEY_BIT_RATE, 2_500_000)
-                    setInteger(MediaFormat.KEY_FRAME_RATE, 30)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                }
+            val width = 1280
+            val height = 720
+            val dpi = metrics.densityDpi
 
-                val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                val inputSurface = codec.createInputSurface()
-                codec.start()
-                mediaCodec = codec
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, 2_500_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
 
-                virtualDisplay = projection.createVirtualDisplay(
-                    "SmartDriveSender",
-                    width,
-                    height,
-                    dpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    inputSurface,
-                    null,
-                    mainHandler
-                )
+            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val inputSurface = codec.createInputSurface()
+            codec.start()
+            mediaCodec = codec
 
-                notifyState(true, "Трансляция экрана идёт на магнитолу")
-                AppLog.i("SENDER", "H.264 стрим запущен -> $targetHost:$targetPort")
+            virtualDisplay = projection.createVirtualDisplay(
+                "SmartDriveSender",
+                width,
+                height,
+                dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                inputSurface,
+                null,
+                mainHandler
+            )
 
-                val info = MediaCodec.BufferInfo()
-                while (running.get() && !sock.isClosed) {
-                    val outIdx = codec.dequeueOutputBuffer(info, 10_000L)
-                    if (outIdx >= 0) {
-                        val outBuf = codec.getOutputBuffer(outIdx)
-                        if (outBuf != null && info.size > 0) {
-                            outBuf.position(info.offset)
-                            outBuf.limit(info.offset + info.size)
-                            val chunk = ByteArray(info.size)
-                            outBuf.get(chunk)
+            notifyState(true, "Трансляция экрана идёт на магнитолу")
+            AppLog.i("SENDER", "H.264 стрим запущен -> $targetHost:$targetPort")
 
-                            val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                            if (isConfig) {
-                                cachedConfigData = chunk
+            val info = MediaCodec.BufferInfo()
+            var configSent = false
+            while (running.get() && !sock.isClosed) {
+                val outIdx = codec.dequeueOutputBuffer(info, 10_000L)
+                if (outIdx >= 0) {
+                    val outBuf = codec.getOutputBuffer(outIdx)
+                    if (outBuf != null && info.size > 0) {
+                        outBuf.position(info.offset)
+                        outBuf.limit(info.offset + info.size)
+                        val chunk = ByteArray(info.size)
+                        outBuf.get(chunk)
+
+                        val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                        if (isConfig) {
+                            cachedConfigData = chunk
+                            dos.writeByte(1) // 1 = SPS/PPS config
+                            dos.writeInt(chunk.size)
+                            dos.write(chunk)
+                            dos.flush()
+                            configSent = true
+                        } else {
+                            if (!configSent) {
+                                cachedConfigData?.let { cfg ->
+                                    dos.writeByte(1)
+                                    dos.writeInt(cfg.size)
+                                    dos.write(cfg)
+                                    configSent = true
+                                }
                             }
-
+                            dos.writeByte(0) // 0 = H.264 video frame
                             dos.writeInt(chunk.size)
                             dos.write(chunk)
                             dos.flush()
                         }
-                        codec.releaseOutputBuffer(outIdx, false)
                     }
+                    codec.releaseOutputBuffer(outIdx, false)
                 }
-            } catch (e: Exception) {
-                AppLog.e("SENDER", "Ошибка трансляции: ${e.message}")
-                notifyState(false, "Ошибка: ${e.message}")
-            } finally {
-                stopStreaming()
             }
+        } catch (e: Exception) {
+            AppLog.e("SENDER", "Ошибка трансляции: ${e.message}")
+            notifyState(false, "Ошибка: ${e.message}")
+        } finally {
+            stopStreaming()
         }
     }
 
@@ -155,6 +187,7 @@ class PhoneScreenSender(
         runCatching { socket?.close() }
         socket = null
         cachedConfigData = null
+        ScreenCaptureService.stop(context)
         if (wasRunning) {
             notifyState(false, "Трансляция остановлена")
         }
