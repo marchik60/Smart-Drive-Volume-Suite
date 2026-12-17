@@ -139,10 +139,11 @@
             android:launchMode="singleTop" />
 
         <service
-            android:name=".service.SmartDriveService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback|location|microphone|camera" />
+    android:name=".service.SmartDriveService"
+    android:enabled="true"
+    android:exported="false"
+    android:foregroundServiceType="mediaPlayback|location|microphone|camera|mediaProjection" />
+
 
         <service
             android:name=".service.HotspotAccessibilityService"
