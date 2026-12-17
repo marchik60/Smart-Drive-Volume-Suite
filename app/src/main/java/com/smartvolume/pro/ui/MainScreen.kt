@@ -1,6 +1,7 @@
 package com.smartvolume.pro.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -141,6 +142,8 @@ import com.smartvolume.pro.network.HotspotController
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
 import com.smartvolume.pro.projection.CarProjectionManager
 import com.smartvolume.pro.projection.CarProjectionMode
+import com.smartvolume.pro.projection.PhoneScreenSender
+import com.smartvolume.pro.projection.UniversalMirrorEngine
 import com.smartvolume.pro.service.HotspotAccessibilityService
 import com.smartvolume.pro.service.MediaNotificationListener
 import com.smartvolume.pro.service.SmartDriveService
@@ -166,6 +169,53 @@ fun MainScreen(
     val context = LocalContext.current
     var mainUiRevision by remember { mutableIntStateOf(0) }
     var liveTelemetryTick by remember { mutableIntStateOf(0) }
+
+    // Состояние нативного захвата экрана (режим «Телефон → Магнитола»)
+    var isScreenStreaming by remember { mutableStateOf(false) }
+    var screenStreamStatus by remember {
+        mutableStateOf(
+            AppStrings.tr(
+                "Готов к трансляции экрана на магнитолу",
+                "Ready to cast screen to head unit"
+            )
+        )
+    }
+    var targetHuIp by remember { mutableStateOf("10.132.45.182") }
+
+    val phoneScreenSender = remember(context) {
+        PhoneScreenSender(context) { running, status ->
+            isScreenStreaming = running
+            screenStreamStatus = status
+        }
+    }
+
+    val screenCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            val cleanIp = targetHuIp.trim()
+            if (cleanIp.isNotEmpty()) {
+                phoneScreenSender.startStreaming(
+                    resultCode = result.resultCode,
+                    resultData = data,
+                    targetHost = cleanIp,
+                    targetPort = UniversalMirrorEngine.DIRECT_H264_TCP_PORT
+                )
+            } else {
+                screenStreamStatus = AppStrings.tr("Укажите IP магнитолы", "Enter head unit IP")
+            }
+        } else {
+            screenStreamStatus = AppStrings.tr("Захват экрана отменён", "Screen capture cancelled")
+        }
+    }
+
+    DisposableEffect(phoneScreenSender) {
+        onDispose {
+            phoneScreenSender.stopStreaming()
+        }
+    }
+
     val revisionTick = mainUiRevision
     val isNight = remember(revisionTick) { SettingsStore.resolveIsNight(context) }
 
@@ -332,8 +382,6 @@ fun MainScreen(
         }
     }
 
-    // Запрашиваем системные разрешения только ПОСЛЕ завершения сплэш-анимации,
-    // чтобы диалог разрешений не перекрывал 3D-заставку
     LaunchedEffect(showSplash) {
         if (!showSplash && !initialPermissionsAsked) {
             initialPermissionsAsked = true
@@ -890,7 +938,6 @@ fun MainScreen(
 
                 // =========================================================
                 // КАРТОЧКА ПРОЕКЦИИ: ТОЛЬКО ДЛЯ АВТОМАГНИТОЛ (ГУ)
-                // На обычных телефонах скрывается, чтобы не занимать место
                 // =========================================================
                 if (HardwareInfo.isHeadUnit()) {
                     DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
@@ -1144,6 +1191,105 @@ fun MainScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                // =========================================================
+                // КАРТОЧКА ТРАНСЛЯЦИИ ЭКРАНА: ДЛЯ ТЕЛЕФОНА (SENDER)
+                // Работает нативно через MediaProjection (Huawei, Xiaomi и др.)
+                // =========================================================
+                if (!HardwareInfo.isHeadUnit()) {
+                    DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Cast,
+                                contentDescription = "Screen Cast",
+                                tint = if (isScreenStreaming) accentGreen else accentBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = AppStrings.tr(
+                                        "Трансляция экрана на магнитолу",
+                                        "Cast Screen to Head Unit"
+                                    ),
+                                    color = textPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = screenStreamStatus,
+                                    color = if (isScreenStreaming) accentGreen else textSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+
+                        OutlinedTextField(
+                            value = targetHuIp,
+                            onValueChange = { targetHuIp = it },
+                            label = {
+                                Text(
+                                    AppStrings.tr(
+                                        "IP адрес магнитолы (из QR-кода)",
+                                        "Head unit IP address (from QR)"
+                                    )
+                                )
+                            },
+                            singleLine = true,
+                            enabled = !isScreenStreaming,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = textPrimary,
+                                unfocusedTextColor = textPrimary,
+                                focusedLabelColor = accentBlue,
+                                unfocusedLabelColor = textSecondary,
+                                focusedBorderColor = accentBlue,
+                                unfocusedBorderColor = cardBorder,
+                                cursorColor = accentBlue
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(Modifier.height(10.dp))
+
+                        Button(
+                            onClick = {
+                                if (isScreenStreaming) {
+                                    phoneScreenSender.stopStreaming()
+                                } else {
+                                    screenCaptureLauncher.launch(phoneScreenSender.createCaptureIntent())
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isScreenStreaming) accentRed else accentBlue
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = if (isScreenStreaming) Icons.Default.Close else Icons.Default.Cast,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isScreenStreaming) {
+                                    AppStrings.tr("Остановить трансляцию", "Stop Casting")
+                                } else {
+                                    AppStrings.tr("Транслировать экран", "Start Screen Cast")
+                                },
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
                         }
                     }
                 }
@@ -4031,12 +4177,11 @@ private fun SettingsModalDialog(
                                 }
                             }
 
-                                                       if (isPro) {
+                            if (isPro) {
                                 InspectorDictaphoneRecordsBlock(
                                     isFeatureEnabled = SettingsStore.inspectorRecorderEnabled
                                 )
                             }
-
 
                             ProSwitchRow(
                                 title = AppStrings.tr("Контроль усталости («Антисон»)", "Night Fatigue Monitor (Anti-Sleep)"),
