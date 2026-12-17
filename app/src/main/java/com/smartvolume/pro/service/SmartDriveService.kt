@@ -1611,10 +1611,12 @@ class SmartDriveService : Service() {
         mediaRecorder = null
         runCatching { activeRecordSurface?.release() }
         activeRecordSurface = null
-        if (wasVideoActive) {
+                if (wasVideoActive) {
             AppLog.i("PRO-CAM", "Видеозапись инспектора завершена и сохранена")
+            startForegroundCompat()
             syncVoiceAssistantState()
         }
+
     }
 
     private fun createNotificationChannel() {
