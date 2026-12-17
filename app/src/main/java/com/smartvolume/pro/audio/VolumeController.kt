@@ -176,7 +176,7 @@ object VolumeController {
             SettingsStore.currentVolumeBoost = 0
             writeSystemVolume(context, safeTarget, showUi = false)
             SettingsStore.save(context)
-            AppLog.i("AUDIO", "Безопасный старт применён мгновенно: $currentVol ->$safeTarget")
+            AppLog.i("AUDIO", "Безопасный старт применён мгновенно: $currentVol -> $safeTarget")
         } else {
             val clamped = currentVol.coerceIn(0, maxSteps)
             lastAppliedVolume = clamped
@@ -486,55 +486,37 @@ object VolumeController {
         targetMax: Int,
         forceFresh: Boolean
     ): Int {
-        // 1. Прямая 36-шаговая шкала STREAM_MUSIC (DUDU OS / свежие Teyes CC3 2K)
-        if (streamMax == targetMax) {
-            return streamCur
+        // 1. Сначала всегда доверяем живому значению из broadcast от com.syu.ms / com.fyt / com.dudu
+        if (lastBroadcastMcuVolume in 0..targetMax && (SystemClock.elapsedRealtime() - lastBroadcastMcuAtMs) < 30_000L) {
+            return lastBroadcastMcuVolume
         }
 
-        // 2. Если системный поток в 0 (MUTE), не даём устаревшим ключам MCU вернуть 36
-        if (streamCur == 0) {
-            return 0
-        }
-
-        // 3. Живые системные свойства FYT / SYU / DUDU — только если согласованы со STREAM_MUSIC
+        // 2. Живые системные свойства FYT / SYU / DUDU (напрямую от MCU, без сверки со STREAM_MUSIC)
         readSystemPropertyInt(
             listOf("sys.fyt.volume", "persist.fyt.volume", "persist.syu.volume", "sys.syu.volume", "sys.dudu.volume"),
             targetMax
-        )?.let { propVol ->
-            if (isConsistentWithStream(propVol, targetMax, streamCur, streamMax)) {
-                return propVol
-            }
-        }
+        )?.let { return it }
 
-        // 4. Свежее значение из broadcast от com.syu.ms / com.fyt.systemui / com.dudu
-        if (lastBroadcastMcuVolume in 0..targetMax && (SystemClock.elapsedRealtime() - lastBroadcastMcuAtMs) < 15_000L) {
-            if (isConsistentWithStream(lastBroadcastMcuVolume, targetMax, streamCur, streamMax)) {
-                return lastBroadcastMcuVolume
-            }
-        }
-
-        // 5. Живые параметры Audio HAL — только если согласованы со STREAM_MUSIC (иначе старый av_volume=36 блокирует шкалу)
+        // 3. Параметры Audio HAL (приоритет выше STREAM_MUSIC, т.к. STREAM_MUSIC на FYT часто залочен на 36)
         for (k in listOf("av_volume", "fyt_volume", "syu_volume", "get_volume")) {
             val paramRaw = runCatching { am.getParameters(k) }.getOrNull().orEmpty()
             val parsed = paramRaw.substringAfter("=", "").trim().toIntOrNull()
-            if (parsed != null && parsed in 0..targetMax &&
-                isConsistentWithStream(parsed, targetMax, streamCur, streamMax)
-            ) {
+            if (parsed != null && parsed in 0..targetMax) {
                 return parsed
             }
         }
 
-        // 6. Ключи в Settings.System / Settings.Global — только при согласованности со STREAM_MUSIC
-        val settingsVal = readKeysInRange(
+        // 4. Ключи в Settings.System / Settings.Global
+        readKeysInRange(
             context,
-            listOf("av_volume", "fyt_volume", "syu_volume", "dudu_volume", "fyt_volume_music", "music_volume", "car_volume", "tw_volume"),
+            listOf("fyt_volume", "syu_volume", "dudu_volume", "av_volume", "fyt_volume_music", "music_volume", "car_volume", "tw_volume"),
             targetMax
-        )
-        if (settingsVal != null && isConsistentWithStream(settingsVal, targetMax, streamCur, streamMax)) {
-            return settingsVal
-        }
+        )?.let { return it }
 
-        // 7. Точное масштабирование STREAM_MUSIC в 0..36 с мгновенным откликом
+        // 5. Прямая 36-шаговая шкала STREAM_MUSIC — только как крайний резерв
+        if (streamMax == targetMax) {
+            return streamCur
+        }
         return mapStreamToVirtualMax(am, targetMax, forceFresh)
     }
 
@@ -708,7 +690,7 @@ object VolumeController {
                                 append("input keyevent $keyCode; ")
                             }
                         } else {
-                            append("service call audio 10 i32 3 i32 $mappedStream i32$flags; ")
+                            append("service call audio 10 i32 3 i32 $mappedStream i32 $flags; ")
                         }
                     }
                     Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
@@ -731,7 +713,7 @@ object VolumeController {
                             [ -e "${'$'}f" ] && echo $clamped > "${'$'}f"
                         done
                         for tty in /dev/ttyS0 /dev/ttyS1 /dev/ttyS2 /dev/ttyS3 /dev/ttyS4; do
-                            [ -c "${'$'}tty" ] && printf '\xAA\x55\x03\x01\%b\x00' "\$(printf '\\x\%02x' $clamped)" > "${'$'}tty" 2>/dev/null
+                            [ -c "${'$'}tty" ] && printf '\xAA\x55\x03\x01%b\x00' "\$(printf '\\x%02x' $clamped)" > "${'$'}tty" 2>/dev/null
                         done
                     """.trimIndent()
                     Runtime.getRuntime().exec(arrayOf("su", "-c", script))
@@ -809,7 +791,7 @@ object VolumeController {
 
             AudioControlMethod.ROOT_SERVICE_AUDIO -> {
                 runCatching {
-                    Runtime.getRuntime().exec(arrayOf("su", "-c", "service call audio 10 i32 3 i32 $clamped i32$flags"))
+                    Runtime.getRuntime().exec(arrayOf("su", "-c", "service call audio 10 i32 3 i32 $clamped i32 $flags"))
                 }
                 runCatching {
                     am.setStreamVolume(AudioManager.STREAM_MUSIC, clamped, flags)
