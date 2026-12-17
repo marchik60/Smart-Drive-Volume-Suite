@@ -3,18 +3,15 @@ package com.smartvolume.pro.projection
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
-import android.media.ImageReader
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
-import android.os.HandlerThread
+import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import com.smartvolume.pro.data.AppLog
@@ -34,16 +31,23 @@ class PhoneScreenSender(
 ) {
     private val running = AtomicBoolean(false)
     private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var mediaCodec: MediaCodec? = null
     private var socket: Socket? = null
-    private var workerThread: HandlerThread? = null
+    private var cachedConfigData: ByteArray? = null
 
     fun createCaptureIntent(): Intent {
         val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         return mpm.createScreenCaptureIntent()
+    }
+
+    private fun notifyState(isRunning: Boolean, status: String) {
+        mainHandler.post {
+            onStateChanged(isRunning, status)
+        }
     }
 
     fun startStreaming(
@@ -53,12 +57,12 @@ class PhoneScreenSender(
         targetPort: Int = UniversalMirrorEngine.DIRECT_H264_TCP_PORT
     ) {
         if (resultCode != Activity.RESULT_OK) {
-            onStateChanged(false, "Разрешение на захват экрана отклонено")
+            notifyState(false, "Разрешение на захват экрана отклонено")
             return
         }
         if (running.getAndSet(true)) return
 
-        onStateChanged(true, "Подключение к магнитоле $targetHost:$targetPort...")
+        notifyState(true, "Подключение к магнитоле $targetHost:$targetPort...")
 
         executor.execute {
             try {
@@ -101,10 +105,10 @@ class PhoneScreenSender(
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     inputSurface,
                     null,
-                    null
+                    mainHandler
                 )
 
-                onStateChanged(true, "Трансляция экрана идёт на магнитолу")
+                notifyState(true, "Трансляция экрана идёт на магнитолу")
                 AppLog.i("SENDER", "H.264 стрим запущен -> $targetHost:$targetPort")
 
                 val info = MediaCodec.BufferInfo()
@@ -118,6 +122,11 @@ class PhoneScreenSender(
                             val chunk = ByteArray(info.size)
                             outBuf.get(chunk)
 
+                            val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                            if (isConfig) {
+                                cachedConfigData = chunk
+                            }
+
                             dos.writeInt(chunk.size)
                             dos.write(chunk)
                             dos.flush()
@@ -127,7 +136,7 @@ class PhoneScreenSender(
                 }
             } catch (e: Exception) {
                 AppLog.e("SENDER", "Ошибка трансляции: ${e.message}")
-                onStateChanged(false, "Ошибка: ${e.message}")
+                notifyState(false, "Ошибка: ${e.message}")
             } finally {
                 stopStreaming()
             }
@@ -135,7 +144,7 @@ class PhoneScreenSender(
     }
 
     fun stopStreaming() {
-        running.set(false)
+        val wasRunning = running.getAndSet(false)
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
         runCatching { mediaCodec?.stop() }
@@ -145,8 +154,9 @@ class PhoneScreenSender(
         mediaProjection = null
         runCatching { socket?.close() }
         socket = null
-        runCatching { workerThread?.quitSafely() }
-        workerThread = null
-        onStateChanged(false, "Трансляция остановлена")
+        cachedConfigData = null
+        if (wasRunning) {
+            notifyState(false, "Трансляция остановлена")
+        }
     }
 }
