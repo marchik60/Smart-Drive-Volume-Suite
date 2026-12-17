@@ -170,17 +170,23 @@ fun MainScreen(
     var mainUiRevision by remember { mutableIntStateOf(0) }
     var liveTelemetryTick by remember { mutableIntStateOf(0) }
 
-    // Состояние нативного захвата экрана (режим «Телефон → Магнитола»)
+    val senderPrefs = remember(context) {
+        context.getSharedPreferences("smart_drive_sender_prefs", Context.MODE_PRIVATE)
+    }
+
+    // Состояние нативного захвата экрана (режим «Телефон → Магнитола», только PRO)
     var isScreenStreaming by remember { mutableStateOf(false) }
     var screenStreamStatus by remember {
         mutableStateOf(
             AppStrings.tr(
-                "Готов к трансляции экрана на магнитолу",
-                "Ready to cast screen to head unit"
+                "Готов к трансляции экрана на магнитолу (PRO)",
+                "Ready to cast screen to head unit (PRO)"
             )
         )
     }
-    var targetHuIp by remember { mutableStateOf("10.132.45.182") }
+    var targetHuIp by remember {
+        mutableStateOf(senderPrefs.getString("last_hu_ip", "192.168.43.1") ?: "192.168.43.1")
+    }
 
     val phoneScreenSender = remember(context) {
         PhoneScreenSender(context) { running, status ->
@@ -196,6 +202,7 @@ fun MainScreen(
         if (result.resultCode == Activity.RESULT_OK && data != null) {
             val cleanIp = targetHuIp.trim()
             if (cleanIp.isNotEmpty()) {
+                senderPrefs.edit().putString("last_hu_ip", cleanIp).apply()
                 phoneScreenSender.startStreaming(
                     resultCode = result.resultCode,
                     resultData = data,
@@ -1196,7 +1203,7 @@ fun MainScreen(
                 }
 
                 // =========================================================
-                // КАРТОЧКА ТРАНСЛЯЦИИ ЭКРАНА: ДЛЯ ТЕЛЕФОНА (SENDER)
+                // КАРТОЧКА ТРАНСЛЯЦИИ ЭКРАНА: ДЛЯ ТЕЛЕФОНА (SENDER, PRO)
                 // Работает нативно через MediaProjection (Huawei, Xiaomi и др.)
                 // =========================================================
                 if (!HardwareInfo.isHeadUnit()) {
@@ -1261,6 +1268,19 @@ fun MainScreen(
 
                         Button(
                             onClick = {
+                                if (!SettingsStore.isProActive) {
+                                    Toast.makeText(
+                                        context,
+                                        AppStrings.tr(
+                                            "Трансляция экрана доступна только в PRO-версии",
+                                            "Screen casting is available in PRO version only"
+                                        ),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    selectedTab = 6
+                                    showSettingsDialog = true
+                                    return@Button
+                                }
                                 if (isScreenStreaming) {
                                     phoneScreenSender.stopStreaming()
                                 } else {
@@ -1268,25 +1288,33 @@ fun MainScreen(
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isScreenStreaming) accentRed else accentBlue
+                                containerColor = when {
+                                    !SettingsStore.isProActive -> accentAmber
+                                    isScreenStreaming -> accentRed
+                                    else -> accentBlue
+                                }
                             ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(
-                                imageVector = if (isScreenStreaming) Icons.Default.Close else Icons.Default.Cast,
+                                imageVector = when {
+                                    !SettingsStore.isProActive -> Icons.Default.Lock
+                                    isScreenStreaming -> Icons.Default.Close
+                                    else -> Icons.Default.Cast
+                                },
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = if (!SettingsStore.isProActive) Color.Black else Color.White,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = if (isScreenStreaming) {
-                                    AppStrings.tr("Остановить трансляцию", "Stop Casting")
-                                } else {
-                                    AppStrings.tr("Транслировать экран", "Start Screen Cast")
+                                text = when {
+                                    !SettingsStore.isProActive -> AppStrings.tr("Доступно в PRO", "PRO Feature")
+                                    isScreenStreaming -> AppStrings.tr("Остановить трансляцию", "Stop Casting")
+                                    else -> AppStrings.tr("Транслировать экран", "Start Screen Cast")
                                 },
-                                color = Color.White,
+                                color = if (!SettingsStore.isProActive) Color.Black else Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp
                             )
