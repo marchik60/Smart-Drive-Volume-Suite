@@ -236,10 +236,10 @@ object VolumeController {
 
         val now = SystemClock.elapsedRealtime()
         if (now < ignoreExternalUntilMs) {
-            if (lastBroadcastMcuVolume in 0..maxSteps) {
-                lastAppliedVolume = lastBroadcastMcuVolume
-                lastObservedVolume = lastBroadcastMcuVolume
-                SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else lastBroadcastMcuVolume
+            if (explicitMcuVol != null && explicitMcuVol in 0..maxSteps) {
+                lastAppliedVolume = explicitMcuVol
+                lastObservedVolume = explicitMcuVol
+                SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else explicitMcuVol
             }
             return
         }
@@ -486,18 +486,17 @@ object VolumeController {
         targetMax: Int,
         forceFresh: Boolean
     ): Int {
-        // 1. Сначала всегда доверяем живому значению из broadcast от com.syu.ms / com.fyt / com.dudu
-        if (lastBroadcastMcuVolume in 0..targetMax && (SystemClock.elapsedRealtime() - lastBroadcastMcuAtMs) < 30_000L) {
+        if (!forceFresh && lastBroadcastMcuVolume in 0..targetMax &&
+            (SystemClock.elapsedRealtime() - lastBroadcastMcuAtMs) < 30_000L
+        ) {
             return lastBroadcastMcuVolume
         }
 
-        // 2. Живые системные свойства FYT / SYU / DUDU (напрямую от MCU, без сверки со STREAM_MUSIC)
         readSystemPropertyInt(
             listOf("sys.fyt.volume", "persist.fyt.volume", "persist.syu.volume", "sys.syu.volume", "sys.dudu.volume"),
             targetMax
         )?.let { return it }
 
-        // 3. Параметры Audio HAL (приоритет выше STREAM_MUSIC, т.к. STREAM_MUSIC на FYT часто залочен на 36)
         for (k in listOf("av_volume", "fyt_volume", "syu_volume", "get_volume")) {
             val paramRaw = runCatching { am.getParameters(k) }.getOrNull().orEmpty()
             val parsed = paramRaw.substringAfter("=", "").trim().toIntOrNull()
@@ -506,14 +505,16 @@ object VolumeController {
             }
         }
 
-        // 4. Ключи в Settings.System / Settings.Global
         readKeysInRange(
             context,
             listOf("fyt_volume", "syu_volume", "dudu_volume", "av_volume", "fyt_volume_music", "music_volume", "car_volume", "tw_volume"),
             targetMax
         )?.let { return it }
 
-        // 5. Прямая 36-шаговая шкала STREAM_MUSIC — только как крайний резерв
+        if (lastBroadcastMcuVolume in 0..targetMax && (SystemClock.elapsedRealtime() - lastBroadcastMcuAtMs) < 30_000L) {
+            return lastBroadcastMcuVolume
+        }
+
         if (streamMax == targetMax) {
             return streamCur
         }
@@ -532,8 +533,6 @@ object VolumeController {
         val clamped = volume.coerceIn(0, maxSteps)
         lastAppliedVolume = clamped
         lastObservedVolume = clamped
-        lastBroadcastMcuVolume = clamped
-        lastBroadcastMcuAtMs = SystemClock.elapsedRealtime()
         SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else clamped
         ignoreExternalUntilMs = SystemClock.elapsedRealtime() + 650L
 
@@ -555,14 +554,6 @@ object VolumeController {
                     .coerceIn(0, streamMax)
 
                 runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, mappedStream, flags) }
-                runCatching {
-                    val dir = if (isUp) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-                    if (delta != 0) {
-                        repeat(steps) {
-                            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, if (showUi && it == steps - 1) flags else 0)
-                        }
-                    }
-                }
                 runCatching {
                     am.setParameters("av_volume=$scaled36")
                     am.setParameters("fyt_volume=$scaled36")
@@ -596,7 +587,7 @@ object VolumeController {
                         putExtra("val", clamped)
                     })
                 }
-                if (delta != 0) {
+                if (delta != 0 && streamMax != maxSteps) {
                     runCatching {
                         val now = SystemClock.uptimeMillis()
                         am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
