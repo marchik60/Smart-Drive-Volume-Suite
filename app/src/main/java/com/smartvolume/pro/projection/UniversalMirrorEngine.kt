@@ -24,9 +24,10 @@ import kotlin.math.min
 
 /**
  * Универсальный движок приёма изображения без сторонних библиотек и Google-сервисов:
- * 1. HTTP + WebSocket сервер (порт 8088) для Huawei / Honor (без GMS) и любых Android/iOS браузеров.
- * 2. Аппаратный H.264 MediaCodec декодер на SurfaceView (для прямого TCP-стрима и AirPlay Mirroring на порту 7100).
- * 3. Встроенный чистый Kotlin QR-генератор для подключения камерой за 2 секунды.
+ * 1. Аппаратный H.264 MediaCodec декодер на SurfaceView (для прямого TCP-стрима от приложения на порту 5278
+ *    и AirPlay Mirroring на порту 7100).
+ * 2. Информационная HTTP-страница (порт 8088) для QR-кода (IP магнитолы).
+ * 3. Встроенный чистый Kotlin QR-генератор.
  */
 class UniversalMirrorEngine(
     private val onStreamStateChanged: (active: Boolean, sourceLabel: String) -> Unit,
@@ -109,20 +110,20 @@ class UniversalMirrorEngine(
     }
 
     // =========================================================================
-    // 1. Встроенный HTTP + WebSocket сервер (порт 8088) для Huawei / Android
+    // 1. Информационный HTTP + WebSocket сервер (порт 8088)
     // =========================================================================
     private fun startHttpWebSocketMirrorServer(port: Int) {
         executor.execute {
             runCatching {
                 val server = ServerSocket(port)
                 serverSockets.add(server)
-                AppLog.i("MIRROR", "Универсальный Web-ресивер запущен на порту $port")
+                AppLog.i("MIRROR", "Web-сервер запущен на порту $port")
                 while (running.get() && !server.isClosed) {
                     val client = runCatching { server.accept() }.getOrNull() ?: break
                     executor.execute { handleHttpOrWsClient(client) }
                 }
             }.onFailure {
-                AppLog.w("MIRROR", "Web-ресивер ($port): ${it.message}")
+                AppLog.w("MIRROR", "Web-сервер ($port): ${it.message}")
             }
         }
     }
@@ -137,7 +138,6 @@ class UniversalMirrorEngine(
             val headerBytes = readHttpHeaders(inp) ?: return
             val headerText = String(headerBytes, StandardCharsets.UTF_8)
             val lines = headerText.split("\r\n")
-            val requestLine = lines.firstOrNull().orEmpty()
 
             val headers = mutableMapOf<String, String>()
             for (i in 1 until lines.size) {
@@ -152,8 +152,7 @@ class UniversalMirrorEngine(
                 val wsKey = headers["sec-websocket-key"] ?: return
                 performWebSocketHandshake(out, wsKey)
                 wsClients.add(out)
-                updateStreamState(true, "Huawei / Android ($remoteIp)")
-                AppLog.i("MIRROR", "WebSocket экран подключён: $remoteIp")
+                updateStreamState(true, "WebSocket ($remoteIp)")
                 try {
                     readWebSocketFrames(inp, remoteIp)
                 } finally {
@@ -229,7 +228,7 @@ class UniversalMirrorEngine(
                 payloadLen = dis.readLong()
             }
 
-            if (opcode == 8) break // Close frame
+            if (opcode == 8) break
             if (payloadLen < 0 || payloadLen > 8 * 1024 * 1024) break
 
             val maskKey = if (masked) ByteArray(4).also { dis.readFully(it) } else null
@@ -243,8 +242,7 @@ class UniversalMirrorEngine(
             }
 
             if (opcode == 2 && payload.size > 100) {
-                // Binary JPEG кадр экрана смартфона (Huawei / Android)
-                updateStreamState(true, "Huawei / Android ($remoteIp)")
+                updateStreamState(true, "WebSocket ($remoteIp)")
                 onWebFrameReceived(payload)
             }
         }
@@ -272,98 +270,30 @@ class UniversalMirrorEngine(
         return out.toByteArray()
     }
 
-    /**
-     * Самодостаточная веб-страница для браузера телефона (Huawei Browser, Chrome, Safari):
-     * захватывает экран телефона через стандартный navigator.mediaDevices.getDisplayMedia()
-     * и отправляет кадры на магнитолу в реальном времени без установки каких-либо приложений.
-     */
     private fun buildCaptureWebPage(): String = """
         <!DOCTYPE html>
         <html lang="ru">
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-        <title>Smart Drive Mirror</title>
+        <title>Smart Drive Suite</title>
         <style>
           body{margin:0;background:#070d19;color:#f8fafc;font-family:-apple-system,system-ui,sans-serif;
                display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;padding:20px;box-sizing:border-box;text-align:center}
           .card{background:#0f172a;border:1px solid #1e293b;border-radius:20px;padding:24px;max-width:420px;width:100%;box-shadow:0 20px 40px rgba(0,0,0,.4)}
           h1{font-size:20px;margin:0 0 8px}
-          p{color:#94a3b8;font-size:14px;line-height:1.5;margin:0 0 20px}
-          button{width:100%;padding:16px;border:0;border-radius:14px;background:linear-gradient(135deg,#2563eb,#06b6d4);
-                 color:#fff;font-size:16px;font-weight:700;cursor:pointer}
-          button.stop{background:#dc2626;margin-top:12px}
-          .badge{display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(52,211,153,.15);color:#34d399;font-size:12px;font-weight:700;margin-bottom:12px}
-          #status{margin-top:14px;font-size:13px;color:#38bdf8}
+          p{color:#94a3b8;font-size:14px;line-height:1.5;margin:0 0 16px}
+          .badge{display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(251,191,36,.15);color:#fbbf24;font-size:12px;font-weight:700;margin-bottom:12px}
+          .ip{font-family:monospace;font-size:18px;font-weight:700;color:#38bdf8;padding:10px;border-radius:12px;background:#020617;border:1px solid #1e293b}
         </style>
         </head>
         <body>
         <div class="card">
-          <div class="badge">SMART DRIVE PROJECTION</div>
-          <h1>Экран смартфона на магнитолу</h1>
-          <p>Работает на Huawei (без Google), Android и iPhone без установки приложений. Нажмите кнопку ниже и разрешите показ экрана.</p>
-          <button id="btnStart" onclick="startMirror()">Начать трансляцию экрана</button>
-          <button id="btnStop" class="stop" style="display:none" onclick="stopMirror()">Остановить трансляцию</button>
-          <div id="status">Готово к подключению</div>
+          <div class="badge">SMART DRIVE PRO</div>
+          <h1>Трансляция через приложение</h1>
+          <p>Для стабильной передачи экрана без ограничений браузера откройте приложение <b>Smart Drive Suite (PRO)</b> на смартфоне, введите IP магнитолы и нажмите «Транслировать экран».</p>
+          <div class="ip">Порт H.264: $DIRECT_H264_TCP_PORT</div>
         </div>
-        <video id="vid" autoplay playsinline muted style="display:none"></video>
-        <canvas id="cvs" style="display:none"></canvas>
-        <script>
-        let ws = null, stream = null, timer = null;
-        const st = document.getElementById('status');
-        async function startMirror() {
-          try {
-            st.textContent = 'Запрос доступа к экрану...';
-            stream = await navigator.mediaDevices.getDisplayMedia({
-              video: { frameRate: { ideal: 24, max: 30 } },
-              audio: false
-            });
-            const vid = document.getElementById('vid');
-            vid.srcObject = stream;
-            await vid.play();
-
-            const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-            ws = new WebSocket(proto + location.host + '/ws');
-            ws.binaryType = 'arraybuffer';
-
-            ws.onopen = () => {
-              st.textContent = 'Трансляция идёт на экран автомобиля';
-              document.getElementById('btnStart').style.display = 'none';
-              document.getElementById('btnStop').style.display = 'block';
-              const cvs = document.getElementById('cvs');
-              const ctx = cvs.getContext('2d');
-              timer = setInterval(() => {
-                if (!ws || ws.readyState !== 1 || vid.videoWidth === 0) return;
-                if (ws.bufferedAmount > 250000) return;
-                const scale = Math.min(1, 960 / Math.max(vid.videoWidth, vid.videoHeight));
-                cvs.width = Math.round(vid.videoWidth * scale);
-                cvs.height = Math.round(vid.videoHeight * scale);
-                ctx.drawImage(vid, 0, 0, cvs.width, cvs.height);
-                cvs.toBlob((blob) => {
-                  if (blob && ws && ws.readyState === 1) {
-                    blob.arrayBuffer().then(buf => ws.send(buf));
-                  }
-                }, 'image/jpeg', 0.68);
-              }, 45);
-            };
-            ws.onclose = () => stopMirror();
-            stream.getVideoTracks()[0].onended = () => stopMirror();
-          } catch (e) {
-            st.textContent = 'Ошибка: ' + (e.message || e);
-          }
-        }
-        function stopMirror() {
-          if (timer) clearInterval(timer);
-          timer = null;
-          if (stream) stream.getTracks().forEach(t => t.stop());
-          stream = null;
-          if (ws) try { ws.close(); } catch(e){}
-          ws = null;
-          document.getElementById('btnStart').style.display = 'block';
-          document.getElementById('btnStop').style.display = 'none';
-          st.textContent = 'Трансляция остановлена';
-        }
-        </script>
         </body>
         </html>
     """.trimIndent()
@@ -389,6 +319,7 @@ class UniversalMirrorEngine(
 
     private fun handleAirPlayVideoStream(client: Socket) {
         val remoteIp = client.inetAddress?.hostAddress ?: "iPhone"
+        releaseDecoder()
         updateStreamState(true, "Apple CarPlay / AirPlay ($remoteIp)")
         try {
             val dis = DataInputStream(BufferedInputStream(client.getInputStream()))
@@ -404,11 +335,9 @@ class UniversalMirrorEngine(
                 dis.readFully(payload)
 
                 if (payloadType == 1) {
-                    // AVCC extradata (SPS/PPS) -> преобразуем в Annex-B и запускаем декодер
                     val annexB = convertAvccConfigToAnnexB(payload)
                     feedH264ToDecoder(annexB, isConfig = true)
                 } else if (payloadType == 0) {
-                    // H.264 видеокадр в формате length-prefixed NAL -> конвертируем в Annex-B
                     val annexB = convertAvccFrameToAnnexB(payload)
                     feedH264ToDecoder(annexB, isConfig = false)
                 }
@@ -416,39 +345,47 @@ class UniversalMirrorEngine(
         } catch (_: Exception) {
         } finally {
             runCatching { client.close() }
+            releaseDecoder()
             updateStreamState(false, "")
         }
     }
 
     // =========================================================================
-    // 3. Прямой TCP H.264 поток (порт 5278) для USB/Wi-Fi Android-клиентов
+    // 3. Прямой TCP H.264 поток (порт 5278) для нативного PhoneScreenSender (PRO)
+    // Формат пакета: [1 byte: isConfig (1 или 0)] + [4 bytes: length] + [payload]
     // =========================================================================
     private fun startDirectH264Server(port: Int) {
         executor.execute {
             runCatching {
                 val server = ServerSocket(port)
                 serverSockets.add(server)
+                AppLog.i("MIRROR", "Direct H.264 сервер запущен на порту $port")
                 while (running.get() && !server.isClosed) {
                     val client = runCatching { server.accept() }.getOrNull() ?: break
                     executor.execute {
                         val ip = client.inetAddress?.hostAddress ?: "Android"
+                        releaseDecoder()
                         updateStreamState(true, "Direct H.264 ($ip)")
                         try {
                             val dis = DataInputStream(BufferedInputStream(client.getInputStream()))
                             while (running.get() && !client.isClosed) {
+                                val packetType = dis.readUnsignedByte() // 1 = SPS/PPS config, 0 = video frame
                                 val len = dis.readInt()
                                 if (len <= 0 || len > 4 * 1024 * 1024) break
                                 val nal = ByteArray(len)
                                 dis.readFully(nal)
-                                feedH264ToDecoder(nal, isConfig = false)
+                                feedH264ToDecoder(nal, isConfig = (packetType == 1))
                             }
                         } catch (_: Exception) {
                         } finally {
                             runCatching { client.close() }
+                            releaseDecoder()
                             updateStreamState(false, "")
                         }
                     }
                 }
+            }.onFailure {
+                AppLog.w("MIRROR", "Direct H.264 ($port): ${it.message}")
             }
         }
     }
@@ -551,7 +488,6 @@ class UniversalMirrorEngine(
 
 /**
  * Компактный чистый Kotlin генератор QR-кода (ISO/IEC 18004, Byte mode, ECC Level L)
- * для URL формата "http://192.168.43.1:8088" (до 53 байт — Version 3, 29x29 модулей).
  */
 object SimpleQrGenerator {
 
@@ -566,7 +502,7 @@ object SimpleQrGenerator {
                 else -> return null
             }
             val size = 17 + version * 4
-            val modules = Array(size) { IntArray(size) } // 0 = empty, 1 = white, 2 = black
+            val modules = Array(size) { IntArray(size) }
 
             fun setFunctionModule(x: Int, y: Int, black: Boolean) {
                 if (x in 0 until size && y in 0 until size) {
@@ -604,7 +540,6 @@ object SimpleQrGenerator {
             }
             setFunctionModule(8, size - 8, true)
 
-            // Резерв зон форматной информации
             for (i in 0..8) {
                 if (modules[8][i] == 0) modules[8][i] = 1
                 if (modules[i][8] == 0) modules[i][8] = 1
@@ -634,7 +569,7 @@ object SimpleQrGenerator {
                 }
             }
 
-            appendBits(0b0100, 4) // Byte mode
+            appendBits(0b0100, 4)
             appendBits(bytes.size, 8)
             for (b in bytes) appendBits(b.toInt() and 0xFF, 8)
             appendBits(0, min(4, dataCodewords * 8 - bits.size))
@@ -656,7 +591,6 @@ object SimpleQrGenerator {
             val eccBytes = computeReedSolomon(dataBytes, eccCodewords)
             val allCodewords = dataBytes + eccBytes
 
-            // Заполнение модулей змейкой + маска 0 ((x + y) % 2 == 0)
             var bitIndex = 0
             var upward = true
             var x = size - 1
@@ -680,7 +614,6 @@ object SimpleQrGenerator {
                 x -= 2
             }
 
-            // Форматная информация для ECC Level L (01) + Mask 0 (000) -> 0x77C4
             val fmtBits = 0x77C4
             for (i in 0..5) {
                 val b = ((fmtBits ushr i) and 1) == 1
