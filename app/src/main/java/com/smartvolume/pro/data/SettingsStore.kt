@@ -260,6 +260,7 @@ object SettingsStore {
     @Volatile var preferredProjectionMode: CarProjectionMode = CarProjectionMode.AUTO
     @Volatile var isCarProjectionConnected: Boolean = false
     @Volatile var carProjectionStatusText: String = ""
+    @Volatile var lastHuIp: String = "192.168.43.1"
 
     // Якоря навигации и гео-заметки
     val navAnchors: CopyOnWriteArrayList<NavAnchorPoint> = CopyOnWriteArrayList()
@@ -402,6 +403,9 @@ object SettingsStore {
 
         testerForceProMode = prefs.getBoolean("testerForceProMode", true)
         isProUnlocked = prefs.getBoolean("isProUnlocked", testerForceProMode)
+        licensedPlan = runCatching {
+            LicensePlan.valueOf(prefs.getString("licensedPlan", LicensePlan.FREE.name)!!)
+        }.getOrDefault(LicensePlan.FREE)
         proPromoUntilMs = prefs.getLong("proPromoUntilMs", 0L)
         savedLicenseKey = prefs.getString("savedLicenseKey", "") ?: ""
 
@@ -449,6 +453,7 @@ object SettingsStore {
         preferredProjectionMode = runCatching {
             CarProjectionMode.valueOf(prefs.getString("preferredProjectionMode", CarProjectionMode.AUTO.name)!!)
         }.getOrDefault(CarProjectionMode.AUTO)
+        lastHuIp = prefs.getString("lastHuIp", "192.168.43.1") ?: "192.168.43.1"
 
         if (prefs.contains("parkedLat") && prefs.contains("parkedLon")) {
             parkedLat = Double.fromBits(prefs.getLong("parkedLat", 0L))
@@ -521,6 +526,7 @@ object SettingsStore {
             .putBoolean("radarDuckingEnabled", radarDuckingEnabled)
             .putString("speedSourceMode", speedSourceMode.name)
             .putBoolean("isProUnlocked", isProUnlocked)
+            .putString("licensedPlan", licensedPlan.name)
             .putLong("proPromoUntilMs", proPromoUntilMs)
             .putBoolean("testerForceProMode", testerForceProMode)
             .putString("savedLicenseKey", savedLicenseKey)
@@ -557,6 +563,7 @@ object SettingsStore {
             .putBoolean("headUnitWatchdogEnabled", headUnitWatchdogEnabled)
             .putBoolean("autoConnectCarProjection", autoConnectCarProjection)
             .putString("preferredProjectionMode", preferredProjectionMode.name)
+            .putString("lastHuIp", lastHuIp)
             .putString("navAnchorsRaw", anchorsSerialized)
             .putString("appLanguage", appLanguage)
             .putString("themeScheduleMode", themeScheduleMode.name)
