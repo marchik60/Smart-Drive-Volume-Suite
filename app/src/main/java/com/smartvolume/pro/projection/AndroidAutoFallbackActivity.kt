@@ -38,12 +38,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -141,6 +141,8 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
     private val mirrorStreamingState = mutableStateOf(false)
     private val mirrorSourceLabelState = mutableStateOf("")
     private val latestWebFrameState = mutableStateOf<Bitmap?>(null)
+    private val videoWidthState = mutableIntStateOf(0)
+    private val videoHeightState = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -157,6 +159,8 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                     SettingsStore.isCarProjectionConnected = CarProjectionManager.isCarProjectionConnected
                     if (!active) {
                         latestWebFrameState.value = null
+                        videoWidthState.intValue = 0
+                        videoHeightState.intValue = 0
                     }
                 }
             },
@@ -165,7 +169,15 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                 if (bmp != null) {
                     runOnUiThread {
                         latestWebFrameState.value = bmp
+                        videoWidthState.intValue = bmp.width
+                        videoHeightState.intValue = bmp.height
                     }
+                }
+            },
+            onVideoSizeChanged = { w, h ->
+                runOnUiThread {
+                    videoWidthState.intValue = w
+                    videoHeightState.intValue = h
                 }
             }
         )
@@ -196,17 +208,23 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             val isMirrorActive by mirrorStreamingState
             val mirrorLabel by mirrorSourceLabelState
             val webFrame by latestWebFrameState
+            val vidW by videoWidthState
+            val vidH by videoHeightState
 
             if (isMirrorActive) {
                 LiveProjectionViewport(
                     sourceLabel = mirrorLabel,
                     webFrame = webFrame,
+                    videoWidth = vidW,
+                    videoHeight = vidH,
                     onSurfaceAvailable = { surface -> mirrorEngine?.attachSurface(surface) },
                     onStopStream = {
                         mirrorEngine?.stop()
                         mirrorEngine?.start()
                         mirrorStreamingState.value = false
                         latestWebFrameState.value = null
+                        videoWidthState.intValue = 0
+                        videoHeightState.intValue = 0
                     },
                     onBack = { finish() }
                 )
@@ -702,21 +720,62 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
 private fun LiveProjectionViewport(
     sourceLabel: String,
     webFrame: Bitmap?,
+    videoWidth: Int,
+    videoHeight: Int,
     onSurfaceAvailable: (android.view.Surface?) -> Unit,
     onStopStream: () -> Unit,
     onBack: () -> Unit
 ) {
-    Box(
+    // 0 = FIT (целиком), 1 = CROP (на весь экран с обрезкой), 2 = ПО ШИРИНЕ, 3 = ПО ВЫСОТЕ
+    var scaleMode by remember { mutableIntStateOf(0) }
+    val scaleLabel = when (scaleMode) {
+        0 -> AppStrings.tr("Целиком", "Fit")
+        1 -> AppStrings.tr("Весь экран (обрезка)", "Crop Fill")
+        2 -> AppStrings.tr("По ширине", "Fit Width")
+        else -> AppStrings.tr("По высоте", "Fit Height")
+    }
+
+    val safeW = if (videoWidth > 0) videoWidth.toFloat() else 16f
+    val safeH = if (videoHeight > 0) videoHeight.toFloat() else 9f
+    val videoAspect = safeW / safeH
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Color.Black),
+        contentAlignment = Alignment.Center
     ) {
+        val containerW = maxWidth
+        val containerH = maxHeight
+        val containerAspect = if (containerH.value > 0f) containerW.value / containerH.value else 16f / 9f
+
+        val (targetW, targetH) = when (scaleMode) {
+            1 -> { // CROP: заполняем весь экран с обрезкой лишнего
+                if (videoAspect > containerAspect) {
+                    (containerH * videoAspect) to containerH
+                } else {
+                    containerW to (containerW / videoAspect)
+                }
+            }
+            2 -> containerW to (containerW / videoAspect) // По ширине
+            3 -> (containerH * videoAspect) to containerH // По высоте
+            else -> { // FIT: целиком без обрезки
+                if (videoAspect > containerAspect) {
+                    containerW to (containerW / videoAspect)
+                } else {
+                    (containerH * videoAspect) to containerH
+                }
+            }
+        }
+
+        val contentModifier = Modifier.size(width = targetW, height = targetH)
+
         if (webFrame != null) {
             Image(
                 bitmap = webFrame.asImageBitmap(),
                 contentDescription = "Phone Mirror",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
+                contentScale = ContentScale.Crop,
+                modifier = contentModifier
             )
         } else {
             AndroidView(
@@ -737,7 +796,7 @@ private fun LiveProjectionViewport(
                         })
                     }
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = contentModifier
             )
         }
 
@@ -770,19 +829,37 @@ private fun LiveProjectionViewport(
                 )
             }
 
-            OutlinedButton(
-                onClick = onStopStream,
-                border = BorderStroke(1.dp, Color(0xFFEF4444)),
-                shape = RoundedCornerShape(10.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Default.Close, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = AppStrings.tr("Отключить", "Disconnect"),
-                    color = Color(0xFFEF4444),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                OutlinedButton(
+                    onClick = { scaleMode = (scaleMode + 1) % 4 },
+                    border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = scaleLabel,
+                        color = Color(0xFF38BDF8),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onStopStream,
+                    border = BorderStroke(1.dp, Color(0xFFEF4444)),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = AppStrings.tr("Отключить", "Disconnect"),
+                        color = Color(0xFFEF4444),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }
@@ -967,7 +1044,69 @@ private fun BuiltInCarProjectionScreen(
             )
         }
 
-        // Карточка быстрого подключения: QR-код (работает на Huawei без Google и любом смартфоне) + статус каналов
+        if (selectedTab == CarProjectionManager.TAB_CARPLAY) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = bgCard,
+                border = BorderStroke(1.5.dp, accentIndigo.copy(alpha = 0.7f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.PhoneIphone,
+                            contentDescription = null,
+                            tint = accentIndigo,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = AppStrings.tr(
+                                "Подключение iPhone по AirPlay (без приложений)",
+                                "Connect iPhone via AirPlay (No App Needed)"
+                            ),
+                            color = textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                    }
+                    Text(
+                        text = AppStrings.tr(
+                            "1. Подключите iPhone и магнитолу к одной Wi-Fi сети (или включите «Точку доступа Wi-Fi» на ГУ и подключитесь к ней с iPhone).\n" +
+                                "2. На iPhone смахните вниз из правого верхнего угла, чтобы открыть «Пункт управления».\n" +
+                                "3. Нажмите значок «Повтор экрана» (два прямоугольника).\n" +
+                                "4. Выберите в списке «Smart Drive CarPlay».\n" +
+                                "5. Если экран вытянулся — нажмите кнопку «Целиком / Весь экран (обрезка)» сверху.",
+                            "1. Connect iPhone and head unit to the same Wi-Fi network (or enable Wi-Fi Hotspot on the head unit).\n" +
+                                "2. Swipe down from the top-right corner of your iPhone to open Control Center.\n" +
+                                "3. Tap Screen Mirroring.\n" +
+                                "4. Select 'Smart Drive CarPlay'.\n" +
+                                "5. Use the Fit / Crop Fill button at the top to adjust the aspect ratio."
+                        ),
+                        color = textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(accentIndigo.copy(alpha = 0.14f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "AirPlay: Smart Drive CarPlay • RTSP: $AIRPLAY_TCP_PORT • H.264: ${UniversalMirrorEngine.AIRPLAY_MIRROR_VIDEO_PORT}",
+                            color = accentIndigo,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        // Карточка быстрого подключения: QR-код + статус каналов
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = bgCard,
@@ -1041,8 +1180,8 @@ private fun BuiltInCarProjectionScreen(
 
                         Text(
                             text = AppStrings.tr(
-                                "Подходит для Huawei (без Google), Honor, Xiaomi, Samsung и iPhone — приложения ставить не нужно.",
-                                "Works on Huawei (without Google), Honor, Xiaomi, Samsung & iPhone — no app install required."
+                                "Подходит для Huawei (без Google), Honor, Xiaomi, Samsung и iPhone.",
+                                "Works on Huawei (without Google), Honor, Xiaomi, Samsung & iPhone."
                             ),
                             color = textSecondary,
                             fontSize = 12.sp,
@@ -1180,8 +1319,8 @@ private fun BuiltInCarProjectionScreen(
                 )
                 Text(
                     text = AppStrings.tr(
-                        "1. Huawei / Honor (без Google) и любой Android: соедините телефон и ГУ по Wi-Fi (точка доступа ГУ или телефона), отсканируйте QR-код выше (или откройте $mirrorUrl в браузере) и нажмите «Начать трансляцию экрана».",
-                        "1. Huawei / Honor (no Google) & any Android: connect phone and HU via Wi-Fi (hotspot), scan the QR code above (or open $mirrorUrl in browser) and tap 'Start Screen Mirror'."
+                        "1. Huawei / Honor (без Google) и любой Android: соедините телефон и ГУ по Wi-Fi (точка доступа ГУ или телефона), откройте приложение Smart Drive Suite (PRO), введите ${env.localIpAddress} и нажмите «Транслировать экран».",
+                        "1. Huawei / Honor (no Google) & any Android: connect phone and HU via Wi-Fi (hotspot), open Smart Drive Suite (PRO), enter ${env.localIpAddress} and tap 'Start Screen Mirror'."
                     ),
                     color = textSecondary,
                     fontSize = 12.sp,
