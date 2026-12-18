@@ -6,7 +6,6 @@ import android.content.Intent
 import android.media.AudioManager
 import android.os.SystemClock
 import android.provider.Settings
-import android.view.KeyEvent
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.AudioControlMethod
@@ -148,7 +147,11 @@ object VolumeController {
     }
 
     private fun detectVendorMaxSteps(): Int? {
-        if (readSystemPropertyInt(listOf("sys.fyt.volume", "persist.fyt.volume", "persist.syu.volume", "sys.syu.volume", "sys.dudu.volume"), 36) != null) return 36
+        if (readSystemPropertyInt(
+                listOf("sys.fyt.volume", "persist.fyt.volume", "persist.syu.volume", "sys.syu.volume", "sys.dudu.volume"),
+                36
+            ) != null
+        ) return 36
         if (readSystemPropertyInt(listOf("sys.tw.volume", "persist.tw.volume", "sys.ts.volume"), 30) != null) return 30
         if (readSystemPropertyInt(listOf("sys.qf.volume", "persist.qf.volume"), 40) != null) return 40
         return null
@@ -205,6 +208,7 @@ object VolumeController {
         if (lastObservedVolume == -1) {
             lastObservedVolume = current
             lastAppliedVolume = current
+            lastWrittenTarget = current
             SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else current
             return
         }
@@ -248,12 +252,12 @@ object VolumeController {
             if (explicitMcuVol != null && explicitMcuVol in 0..maxSteps) {
                 lastAppliedVolume = explicitMcuVol
                 lastObservedVolume = explicitMcuVol
+                lastWrittenTarget = explicitMcuVol
                 SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else explicitMcuVol
             }
             return
         }
 
-        // Если intent не пришёл (например, из ContentObserver), не перезаписываем кэш без реального изменения STREAM
         val current = (explicitMcuVol ?: readCurrentSystemVolume(context, forceFresh = true)).coerceIn(0, maxSteps)
         if (current == lastObservedVolume && current == lastAppliedVolume) return
 
@@ -289,7 +293,7 @@ object VolumeController {
         if (!SettingsStore.isEnabled || SettingsStore.isMuted) return
         val now = SystemClock.elapsedRealtime()
         if (now < manualGraceUntilMs) return
-        // Не шлём авто-шаги чаще, чем раз в 900 мс — это полностью убирает залипание +
+        // Не шлём авто-шаги чаще, чем раз в 900 мс — защита от залипания +
         if (now - lastWriteAtMs < 900L) return
 
         val maxSteps = getMaxVolumeSteps(context)
@@ -323,7 +327,6 @@ object VolumeController {
         SettingsStore.maxVolumeSteps = maxSteps
         val effectiveMax = if (SettingsStore.isValetModeActive) min(5, maxSteps) else maxSteps
         val now = SystemClock.elapsedRealtime()
-        // Используем актуальное значение с учётом недавнего шага, чтобы не было скачков при быстром нажатии
         val current = if (lastWrittenTarget in 0..maxSteps && (now - lastWriteAtMs) < 1200L) {
             lastWrittenTarget
         } else {
@@ -511,12 +514,19 @@ object VolumeController {
         targetMax: Int,
         forceFresh: Boolean
     ): Int {
-        if (!forceFresh && lastBroadcastMcuVolume in 0..targetMax &&
-            (SystemClock.elapsedRealtime() - lastBroadcastMcuAtMs) < 30_000L
-        ) {
+        val now = SystemClock.elapsedRealtime()
+
+        // 1. Если недавно (до 60 сек) пришёл точный уровень от MCU по Broadcast или из нашего последнего Root-шага
+        if (lastBroadcastMcuVolume in 0..targetMax && (now - lastBroadcastMcuAtMs) < 60_000L) {
             return lastBroadcastMcuVolume
         }
 
+        // 2. Если система сама использует шкалу 0..36 — берём напрямую streamCur
+        if (streamMax == targetMax) {
+            return streamCur
+        }
+
+        // 3. Читаем системные свойства FYT / SYU / DUDU
         readSystemPropertyInt(
             listOf("sys.fyt.volume", "persist.fyt.volume", "persist.syu.volume", "sys.syu.volume", "sys.dudu.volume"),
             targetMax
@@ -536,13 +546,14 @@ object VolumeController {
             targetMax
         )?.let { return it }
 
-        if (lastBroadcastMcuVolume in 0..targetMax && (SystemClock.elapsedRealtime() - lastBroadcastMcuAtMs) < 30_000L) {
-            return lastBroadcastMcuVolume
+        // 4. Для FYT_ROOT_DIRECT: не откатываем цифру к устаревшему streamCur после недавнего шага
+        if (SettingsStore.resolvedAudioMethod == AudioControlMethod.FYT_ROOT_DIRECT &&
+            lastWrittenTarget in 0..targetMax &&
+            (forceFresh || (now - lastWriteAtMs) < 5_000L)
+        ) {
+            return lastWrittenTarget
         }
 
-        if (streamMax == targetMax) {
-            return streamCur
-        }
         return mapStreamToVirtualMax(am, targetMax, forceFresh)
     }
 
@@ -602,7 +613,6 @@ object VolumeController {
 
             AudioControlMethod.FYT_TEYES_MCU -> {
                 val mappedStream = ((clamped.toFloat() / 36f) * streamMax.toFloat()).roundToInt().coerceIn(0, streamMax)
-                // Только прямая установка точного значения без лавины VOL_UP / keyevent
                 runCatching {
                     am.setParameters("av_volume=$clamped")
                     am.setParameters("fyt_volume=$clamped")
@@ -645,7 +655,7 @@ object VolumeController {
 
             AudioControlMethod.FYT_ROOT_DIRECT -> {
                 val delta = clamped - prevVol
-                // Ограничиваем не более 2 шагов за один вызов, чтобы keyevent НИКОГДА не залипал до 36
+                // Строго не более 2 шагов за вызов — защита от бесконечного + до 36
                 val steps = abs(delta).coerceIn(0, 2)
                 val keyCode = if (delta >= 0) 24 else 25
                 val mappedStream = ((clamped.toFloat() / 36f) * streamMax.toFloat()).roundToInt().coerceIn(0, streamMax)
@@ -662,6 +672,11 @@ object VolumeController {
                     }
                     Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
                 }
+                // Синхронизируем внутренний кэш с тем, что реально отправили в MCU
+                lastBroadcastMcuVolume = clamped
+                lastBroadcastMcuAtMs = nowMs
+                SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else clamped
+
                 runCatching {
                     am.setParameters("av_volume=$clamped")
                     am.setParameters("fyt_volume=$clamped")
