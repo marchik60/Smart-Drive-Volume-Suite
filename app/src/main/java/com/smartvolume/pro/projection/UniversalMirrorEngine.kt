@@ -9,6 +9,7 @@ import com.smartvolume.pro.data.AppLog
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.ServerSocket
@@ -17,6 +18,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -26,8 +28,9 @@ import kotlin.math.min
  * Универсальный движок приёма изображения без сторонних библиотек и Google-сервисов:
  * 1. Аппаратный H.264 MediaCodec декодер на SurfaceView (TCP 5278 и AirPlay Mirroring 7100)
  *    с передачей реального разрешения кадра (onVideoSizeChanged) для сохранения пропорций.
- * 2. Информационная HTTP-страница (порт 8088) для QR-кода (IP магнитолы).
- * 3. Встроенный чистый Kotlin QR-генератор.
+ * 2. Двусторонний канал управления касаниями и кнопками (BACK / HOME / RECENTS)
+ *    напрямую по TCP 5278 (для Android / Huawei без Google) и WebSocket (порт 8088).
+ * 3. Информационная HTTP-страница (порт 8088) и встроенный чистый Kotlin QR-генератор.
  */
 class UniversalMirrorEngine(
     private val onStreamStateChanged: (active: Boolean, sourceLabel: String) -> Unit,
@@ -44,6 +47,7 @@ class UniversalMirrorEngine(
     private val executor = Executors.newCachedThreadPool()
     private val serverSockets = CopyOnWriteArrayList<ServerSocket>()
     private val wsClients = CopyOnWriteArrayList<OutputStream>()
+    private val directControlClients = CopyOnWriteArrayList<DataOutputStream>()
 
     @Volatile
     private var targetSurface: Surface? = null
@@ -78,6 +82,7 @@ class UniversalMirrorEngine(
         serverSockets.forEach { runCatching { it.close() } }
         serverSockets.clear()
         wsClients.clear()
+        directControlClients.clear()
         releaseDecoder()
         executor.shutdownNow()
         updateStreamState(false, "")
@@ -92,18 +97,61 @@ class UniversalMirrorEngine(
         }
     }
 
+    /**
+     * Отправка касания (DOWN / MOVE / UP) с нормализованными координатами 0.0..1.0
+     * на подключённый смартфон (Direct H.264 TCP 5278 и WebSocket).
+     */
     fun sendTouchToPhone(action: String, normX: Float, normY: Float) {
-        val json = """{"type":"touch","action":"$action","x":$normX,"y":$normY}"""
-        val frame = encodeWsTextFrame(json)
-        wsClients.forEach { out ->
+        val cx = normX.coerceIn(0f, 1f)
+        val cy = normY.coerceIn(0f, 1f)
+        val json = String.format(
+            Locale.US,
+            """{"type":"touch","action":"%s","x":%.4f,"y":%.4f}""",
+            action, cx, cy
+        )
+        sendControlJson(json)
+    }
+
+    /**
+     * Отправка системной кнопки на смартфон: "BACK", "HOME", "RECENTS".
+     */
+    fun sendKeyToPhone(key: String) {
+        val json = """{"type":"key","key":"$key"}"""
+        sendControlJson(json)
+    }
+
+    private fun sendControlJson(json: String) {
+        val payload = json.toByteArray(StandardCharsets.UTF_8)
+
+        if (directControlClients.isNotEmpty()) {
             executor.execute {
-                runCatching {
-                    synchronized(out) {
-                        out.write(frame)
-                        out.flush()
+                directControlClients.forEach { dos ->
+                    runCatching {
+                        synchronized(dos) {
+                            dos.writeByte(0x02) // Тип пакета 0x02 = JSON команда управления
+                            dos.writeInt(payload.size)
+                            dos.write(payload)
+                            dos.flush()
+                        }
+                    }.onFailure {
+                        directControlClients.remove(dos)
                     }
-                }.onFailure {
-                    wsClients.remove(out)
+                }
+            }
+        }
+
+        if (wsClients.isNotEmpty()) {
+            val frame = encodeWsTextFrame(json)
+            wsClients.forEach { out ->
+                executor.execute {
+                    runCatching {
+                        synchronized(out) {
+                            out.write(frame)
+                            out.flush()
+                        }
+                    }.onFailure {
+                        wsClients.remove(out)
+                    }
                 }
             }
         }
@@ -155,7 +203,7 @@ class UniversalMirrorEngine(
                     executor.execute { handleHttpOrWsClient(client) }
                 }
             }.onFailure {
-                AppLog.w("MIRROR", "Web-сервер ($port): ${it.message}")
+                AppLog.w("MIRROR", "Web-сервер ($port):${it.message}")
             }
         }
     }
@@ -345,7 +393,7 @@ class UniversalMirrorEngine(
                     executor.execute { handleAirPlayVideoStream(client) }
                 }
             }.onFailure {
-                AppLog.w("MIRROR", "AirPlay видео-порт ($port): ${it.message}")
+                AppLog.w("MIRROR", "AirPlay видео-порт ($port):${it.message}")
             }
         }
     }
@@ -384,7 +432,7 @@ class UniversalMirrorEngine(
     }
 
     // =========================================================================
-    // 3. Прямой TCP H.264 поток (порт 5278) для нативного PhoneScreenSender (PRO)
+    // 3. Прямой TCP H.264 поток + обратный канал управления (порт 5278)
     // =========================================================================
     private fun startDirectH264Server(port: Int) {
         executor.execute {
@@ -396,6 +444,10 @@ class UniversalMirrorEngine(
                     val client = runCatching { server.accept() }.getOrNull() ?: break
                     executor.execute {
                         val ip = client.inetAddress?.hostAddress ?: "Android"
+                        runCatching { client.tcpNoDelay = true }
+                        val dos = runCatching { DataOutputStream(client.getOutputStream()) }.getOrNull()
+                        if (dos != null) directControlClients.add(dos)
+
                         releaseDecoder()
                         updateStreamState(true, "Direct H.264 ($ip)")
                         try {
@@ -410,6 +462,7 @@ class UniversalMirrorEngine(
                             }
                         } catch (_: Exception) {
                         } finally {
+                            if (dos != null) directControlClients.remove(dos)
                             runCatching { client.close() }
                             releaseDecoder()
                             updateStreamState(false, "")
@@ -417,7 +470,7 @@ class UniversalMirrorEngine(
                     }
                 }
             }.onFailure {
-                AppLog.w("MIRROR", "Direct H.264 ($port): ${it.message}")
+                AppLog.w("MIRROR", "Direct H.264 ($port):${it.message}")
             }
         }
     }
