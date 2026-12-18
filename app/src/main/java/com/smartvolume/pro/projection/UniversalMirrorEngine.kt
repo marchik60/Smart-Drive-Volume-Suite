@@ -24,14 +24,15 @@ import kotlin.math.min
 
 /**
  * Универсальный движок приёма изображения без сторонних библиотек и Google-сервисов:
- * 1. Аппаратный H.264 MediaCodec декодер на SurfaceView (для прямого TCP-стрима от приложения на порту 5278
- *    и AirPlay Mirroring на порту 7100).
+ * 1. Аппаратный H.264 MediaCodec декодер на SurfaceView (TCP 5278 и AirPlay Mirroring 7100)
+ *    с передачей реального разрешения кадра (onVideoSizeChanged) для сохранения пропорций.
  * 2. Информационная HTTP-страница (порт 8088) для QR-кода (IP магнитолы).
  * 3. Встроенный чистый Kotlin QR-генератор.
  */
 class UniversalMirrorEngine(
     private val onStreamStateChanged: (active: Boolean, sourceLabel: String) -> Unit,
-    private val onWebFrameReceived: (jpegBytes: ByteArray) -> Unit
+    private val onWebFrameReceived: (jpegBytes: ByteArray) -> Unit,
+    private val onVideoSizeChanged: (width: Int, height: Int) -> Unit = { _, _ -> }
 ) {
     companion object {
         const val WEB_MIRROR_PORT = 8088
@@ -50,6 +51,12 @@ class UniversalMirrorEngine(
     @Volatile
     private var mediaCodec: MediaCodec? = null
     private val codecLock = Any()
+
+    @Volatile
+    private var lastVideoWidth = 0
+
+    @Volatile
+    private var lastVideoHeight = 0
 
     @Volatile
     var isStreaming: Boolean = false
@@ -106,7 +113,32 @@ class UniversalMirrorEngine(
         if (isStreaming == active && activeSourceName == source) return
         isStreaming = active
         activeSourceName = source
+        if (!active) {
+            lastVideoWidth = 0
+            lastVideoHeight = 0
+        }
         onStreamStateChanged(active, source)
+    }
+
+    private fun notifyVideoSize(format: MediaFormat) {
+        val w = if (format.containsKey("crop-right") && format.containsKey("crop-left")) {
+            format.getInteger("crop-right") - format.getInteger("crop-left") + 1
+        } else if (format.containsKey(MediaFormat.KEY_WIDTH)) {
+            format.getInteger(MediaFormat.KEY_WIDTH)
+        } else 0
+
+        val h = if (format.containsKey("crop-bottom") && format.containsKey("crop-top")) {
+            format.getInteger("crop-bottom") - format.getInteger("crop-top") + 1
+        } else if (format.containsKey(MediaFormat.KEY_HEIGHT)) {
+            format.getInteger(MediaFormat.KEY_HEIGHT)
+        } else 0
+
+        if (w > 0 && h > 0 && (w != lastVideoWidth || h != lastVideoHeight)) {
+            lastVideoWidth = w
+            lastVideoHeight = h
+            AppLog.i("MIRROR", "Размер видеопотока: ${w}x${h}")
+            onVideoSizeChanged(w, h)
+        }
     }
 
     // =========================================================================
@@ -290,9 +322,10 @@ class UniversalMirrorEngine(
         <body>
         <div class="card">
           <div class="badge">SMART DRIVE PRO</div>
-          <h1>Трансляция через приложение</h1>
-          <p>Для стабильной передачи экрана без ограничений браузера откройте приложение <b>Smart Drive Suite (PRO)</b> на смартфоне, введите IP магнитолы и нажмите «Транслировать экран».</p>
-          <div class="ip">Порт H.264: $DIRECT_H264_TCP_PORT</div>
+          <h1>Трансляция экрана</h1>
+          <p>Для Android: откройте <b>Smart Drive Suite (PRO)</b> на телефоне, введите IP магнитолы и нажмите «Транслировать экран».<br><br>
+          Для iPhone: откройте <b>Пункт управления → Повтор экрана</b> и выберите <b>Smart Drive CarPlay</b>.</p>
+          <div class="ip">H.264: $DIRECT_H264_TCP_PORT • AirPlay: $AIRPLAY_MIRROR_VIDEO_PORT</div>
         </div>
         </body>
         </html>
@@ -320,7 +353,7 @@ class UniversalMirrorEngine(
     private fun handleAirPlayVideoStream(client: Socket) {
         val remoteIp = client.inetAddress?.hostAddress ?: "iPhone"
         releaseDecoder()
-        updateStreamState(true, "Apple CarPlay / AirPlay ($remoteIp)")
+        updateStreamState(true, "AirPlay / iPhone ($remoteIp)")
         try {
             val dis = DataInputStream(BufferedInputStream(client.getInputStream()))
             val header = ByteArray(128)
@@ -352,7 +385,6 @@ class UniversalMirrorEngine(
 
     // =========================================================================
     // 3. Прямой TCP H.264 поток (порт 5278) для нативного PhoneScreenSender (PRO)
-    // Формат пакета: [1 byte: isConfig (1 или 0)] + [4 bytes: length] + [payload]
     // =========================================================================
     private fun startDirectH264Server(port: Int) {
         executor.execute {
@@ -369,7 +401,7 @@ class UniversalMirrorEngine(
                         try {
                             val dis = DataInputStream(BufferedInputStream(client.getInputStream()))
                             while (running.get() && !client.isClosed) {
-                                val packetType = dis.readUnsignedByte() // 1 = SPS/PPS config, 0 = video frame
+                                val packetType = dis.readUnsignedByte()
                                 val len = dis.readInt()
                                 if (len <= 0 || len > 4 * 1024 * 1024) break
                                 val nal = ByteArray(len)
@@ -390,13 +422,12 @@ class UniversalMirrorEngine(
         }
     }
 
-        private fun feedH264ToDecoder(data: ByteArray, isConfig: Boolean) {
+    private fun feedH264ToDecoder(data: ByteArray, isConfig: Boolean) {
         if (data.isEmpty()) return
         synchronized(codecLock) {
             val surface = targetSurface ?: return
             try {
                 if (mediaCodec == null) {
-                    // Не запускаем декодер без первого конфиг-пакета SPS/PPS — это устраняет мигание и сброс
                     if (!isConfig) return
                     val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1280, 720).apply {
                         setByteBuffer("csd-0", ByteBuffer.wrap(data))
@@ -418,8 +449,12 @@ class UniversalMirrorEngine(
                 }
                 val info = MediaCodec.BufferInfo()
                 var outIdx = codec.dequeueOutputBuffer(info, 0L)
-                while (outIdx >= 0) {
-                    codec.releaseOutputBuffer(outIdx, true)
+                while (outIdx != MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        notifyVideoSize(codec.outputFormat)
+                    } else if (outIdx >= 0) {
+                        codec.releaseOutputBuffer(outIdx, true)
+                    }
                     outIdx = codec.dequeueOutputBuffer(info, 0L)
                 }
             } catch (e: Exception) {
@@ -428,7 +463,6 @@ class UniversalMirrorEngine(
             }
         }
     }
-
 
     private fun convertAvccConfigToAnnexB(avcc: ByteArray): ByteArray {
         if (avcc.size < 7) return ByteArray(0)
