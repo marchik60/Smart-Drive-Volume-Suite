@@ -295,6 +295,7 @@ class SmartDriveService : Service() {
                 }
             }
 
+            VolumeController.pollExternalVolume(this@SmartDriveService)
             syncOverlayState(forceStyleUpdate = false)
             updateOverlayVolumeText()
             syncVoiceAssistantState()
