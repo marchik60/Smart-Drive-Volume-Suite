@@ -390,17 +390,22 @@ class UniversalMirrorEngine(
         }
     }
 
-    private fun feedH264ToDecoder(data: ByteArray, isConfig: Boolean) {
+        private fun feedH264ToDecoder(data: ByteArray, isConfig: Boolean) {
         if (data.isEmpty()) return
         synchronized(codecLock) {
             val surface = targetSurface ?: return
             try {
                 if (mediaCodec == null) {
-                    val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1280, 720)
+                    // Не запускаем декодер без первого конфиг-пакета SPS/PPS — это устраняет мигание и сброс
+                    if (!isConfig) return
+                    val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1280, 720).apply {
+                        setByteBuffer("csd-0", ByteBuffer.wrap(data))
+                    }
                     val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                     codec.configure(format, surface, null, 0)
                     codec.start()
                     mediaCodec = codec
+                    return
                 }
                 val codec = mediaCodec ?: return
                 val inIdx = codec.dequeueInputBuffer(10_000L)
@@ -423,6 +428,7 @@ class UniversalMirrorEngine(
             }
         }
     }
+
 
     private fun convertAvccConfigToAnnexB(avcc: ByteArray): ByteArray {
         if (avcc.size < 7) return ByteArray(0)
