@@ -21,11 +21,6 @@ import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Нативный отправитель экрана смартфона (работает на Huawei без Google и любом Android).
- * Доступен только в PRO-версии. Кодирует экран через аппаратный H.264 MediaCodec
- * и шлёт напрямую в UniversalMirrorEngine на магнитолу (TCP порт 5278).
- */
 class PhoneScreenSender(
     private val context: Context,
     private val onStateChanged: (running: Boolean, status: String) -> Unit
@@ -39,6 +34,13 @@ class PhoneScreenSender(
     private var mediaCodec: MediaCodec? = null
     private var socket: Socket? = null
     private var cachedConfigData: ByteArray? = null
+
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            AppLog.w("SENDER", "MediaProjection остановлен системой")
+            stopStreaming()
+        }
+    }
 
     fun createCaptureIntent(): Intent {
         val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -91,22 +93,27 @@ class PhoneScreenSender(
 
             val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val projection = mpm.getMediaProjection(resultCode, resultData)
+                ?: throw IllegalStateException("getMediaProjection вернул null")
             mediaProjection = projection
+            // Обязательно регистрируем Callback ДО createVirtualDisplay (Android 14+)
+            projection.registerCallback(projectionCallback, mainHandler)
 
             val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
             val metrics = DisplayMetrics()
             @Suppress("DEPRECATION")
             wm.defaultDisplay.getRealMetrics(metrics)
 
-            val width = 1280
-            val height = 720
+            val isPortrait = metrics.heightPixels > metrics.widthPixels
+            val width = if (isPortrait) 720 else 1280
+            val height = if (isPortrait) 1280 else 720
             val dpi = metrics.densityDpi
 
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, 2_500_000)
-                setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                setInteger(MediaFormat.KEY_BIT_RATE, 2_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 24)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
             }
 
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -126,13 +133,13 @@ class PhoneScreenSender(
                 mainHandler
             )
 
-            notifyState(true, "Трансляция экрана идёт на магнитолу")
-            AppLog.i("SENDER", "H.264 стрим запущен -> $targetHost:$targetPort")
+            notifyState(true, "Трансляция экрана идёт (${width}x${height})")
+            AppLog.i("SENDER", "H.264 стрим запущен -> $targetHost:$targetPort (${width}x${height})")
 
             val info = MediaCodec.BufferInfo()
             var configSent = false
             while (running.get() && !sock.isClosed) {
-                val outIdx = codec.dequeueOutputBuffer(info, 10_000L)
+                val outIdx = codec.dequeueOutputBuffer(info, 15_000L)
                 if (outIdx >= 0) {
                     val outBuf = codec.getOutputBuffer(outIdx)
                     if (outBuf != null && info.size > 0) {
@@ -144,7 +151,7 @@ class PhoneScreenSender(
                         val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                         if (isConfig) {
                             cachedConfigData = chunk
-                            dos.writeByte(1) // 1 = SPS/PPS config
+                            dos.writeByte(1)
                             dos.writeInt(chunk.size)
                             dos.write(chunk)
                             dos.flush()
@@ -158,7 +165,7 @@ class PhoneScreenSender(
                                     configSent = true
                                 }
                             }
-                            dos.writeByte(0) // 0 = H.264 video frame
+                            dos.writeByte(0)
                             dos.writeInt(chunk.size)
                             dos.write(chunk)
                             dos.flush()
@@ -182,6 +189,7 @@ class PhoneScreenSender(
         runCatching { mediaCodec?.stop() }
         runCatching { mediaCodec?.release() }
         mediaCodec = null
+        runCatching { mediaProjection?.unregisterCallback(projectionCallback) }
         runCatching { mediaProjection?.stop() }
         mediaProjection = null
         runCatching { socket?.close() }
