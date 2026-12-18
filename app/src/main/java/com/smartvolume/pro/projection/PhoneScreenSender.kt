@@ -16,8 +16,12 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.SettingsStore
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.Socket
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -26,7 +30,7 @@ class PhoneScreenSender(
     private val onStateChanged: (running: Boolean, status: String) -> Unit
 ) {
     private val running = AtomicBoolean(false)
-    private val executor = Executors.newSingleThreadExecutor()
+    private val executor = Executors.newCachedThreadPool()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var mediaProjection: MediaProjection? = null
@@ -90,6 +94,11 @@ class PhoneScreenSender(
             sock.tcpNoDelay = true
             socket = sock
             val dos = DataOutputStream(sock.getOutputStream())
+
+            // Запускаем фоновый поток приёма команд управления (тапы и системные кнопки)
+            executor.execute {
+                readControlCommandsLoop(sock)
+            }
 
             val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val projection = mpm.getMediaProjection(resultCode, resultData)
@@ -179,6 +188,46 @@ class PhoneScreenSender(
             notifyState(false, "Ошибка: ${e.message}")
         } finally {
             stopStreaming()
+        }
+    }
+
+    private fun readControlCommandsLoop(sock: Socket) {
+        try {
+            val dis = DataInputStream(BufferedInputStream(sock.getInputStream()))
+            while (running.get() && !sock.isClosed) {
+                val packetType = dis.readUnsignedByte()
+                val len = dis.readInt()
+                if (len <= 0 || len > 65535) continue
+                val payload = ByteArray(len)
+                dis.readFully(payload)
+
+                if (packetType == 0x02) {
+                    val jsonText = String(payload, StandardCharsets.UTF_8)
+                    handleControlJson(jsonText)
+                }
+            }
+        } catch (_: Exception) {
+            // Сокет закрыт — выходим из цикла
+        }
+    }
+
+    private fun handleControlJson(jsonText: String) {
+        runCatching {
+            val obj = JSONObject(jsonText)
+            when (obj.optString("type")) {
+                "touch" -> {
+                    val action = obj.optString("action")
+                    val x = obj.optDouble("x", 0.0).toFloat()
+                    val y = obj.optDouble("y", 0.0).toFloat()
+                    RemoteControlAccessibilityService.dispatchTouch(action, x, y)
+                }
+                "key" -> {
+                    val key = obj.optString("key")
+                    RemoteControlAccessibilityService.performSystemKey(key)
+                }
+            }
+        }.onFailure {
+            AppLog.w("SENDER", "Ошибка разбора команды управления: ${it.message}")
         }
     }
 
