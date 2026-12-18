@@ -531,16 +531,26 @@ class SmartDriveService : Service() {
             registerReceiver(projectionHardwareReceiver, projectionFilter)
         }
 
-        volumeObserver = object : ContentObserver(mainHandler) {
+                volumeObserver = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
                 VolumeController.onExternalVolumeChanged(this@SmartDriveService)
                 updateOverlayVolumeText()
             }
         }
+        // Слушаем ТОЛЬКО системную громкость музыки, а не все настройки системы!
         runCatching {
-            contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, volumeObserver!!)
+            contentResolver.registerContentObserver(
+                Settings.System.getUriFor("volume_music"),
+                false,
+                volumeObserver!!
+            )
+            contentResolver.registerContentObserver(
+                Settings.System.getUriFor("volume_music_speaker"),
+                false,
+                volumeObserver!!
+            )
         }
-    }
+
 
     private fun startGpsTracking() {
         val fineGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
