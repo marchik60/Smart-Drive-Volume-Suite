@@ -21,6 +21,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.Settings
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
@@ -57,7 +58,9 @@ import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhoneIphone
 import androidx.compose.material.icons.filled.QrCode2
@@ -80,14 +83,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -218,6 +224,12 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                     videoWidth = vidW,
                     videoHeight = vidH,
                     onSurfaceAvailable = { surface -> mirrorEngine?.attachSurface(surface) },
+                    onTouchEvent = { action, normX, normY ->
+                        mirrorEngine?.sendTouchToPhone(action, normX, normY)
+                    },
+                    onSystemKey = { key ->
+                        mirrorEngine?.sendKeyToPhone(key)
+                    },
                     onStopStream = {
                         mirrorEngine?.stop()
                         mirrorEngine?.start()
@@ -716,6 +728,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun LiveProjectionViewport(
     sourceLabel: String,
@@ -723,6 +736,8 @@ private fun LiveProjectionViewport(
     videoWidth: Int,
     videoHeight: Int,
     onSurfaceAvailable: (android.view.Surface?) -> Unit,
+    onTouchEvent: (action: String, normX: Float, normY: Float) -> Unit,
+    onSystemKey: (key: String) -> Unit,
     onStopStream: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -730,7 +745,7 @@ private fun LiveProjectionViewport(
     var scaleMode by remember { mutableIntStateOf(0) }
     val scaleLabel = when (scaleMode) {
         0 -> AppStrings.tr("Целиком", "Fit")
-        1 -> AppStrings.tr("Весь экран (обрезка)", "Crop Fill")
+        1 -> AppStrings.tr("Весь экран", "Crop Fill")
         2 -> AppStrings.tr("По ширине", "Fit Width")
         else -> AppStrings.tr("По высоте", "Fit Height")
     }
@@ -738,6 +753,7 @@ private fun LiveProjectionViewport(
     val safeW = if (videoWidth > 0) videoWidth.toFloat() else 16f
     val safeH = if (videoHeight > 0) videoHeight.toFloat() else 9f
     val videoAspect = safeW / safeH
+    val density = LocalDensity.current
 
     BoxWithConstraints(
         modifier = Modifier
@@ -768,7 +784,30 @@ private fun LiveProjectionViewport(
             }
         }
 
-        val contentModifier = Modifier.size(width = targetW, height = targetH)
+        val targetWPx = with(density) { targetW.toPx() }.coerceAtLeast(1f)
+        val targetHPx = with(density) { targetH.toPx() }.coerceAtLeast(1f)
+
+        val contentModifier = Modifier
+            .size(width = targetW, height = targetH)
+            .pointerInteropFilter { event ->
+                val normX = (event.x / targetWPx).coerceIn(0f, 1f)
+                val normY = (event.y / targetHPx).coerceIn(0f, 1f)
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        onTouchEvent("DOWN", normX, normY)
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        onTouchEvent("MOVE", normX, normY)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        onTouchEvent("UP", normX, normY)
+                        true
+                    }
+                    else -> false
+                }
+            }
 
         if (webFrame != null) {
             Image(
@@ -800,6 +839,7 @@ private fun LiveProjectionViewport(
             )
         }
 
+        // Верхняя панель: Назад (выход), статус, кнопки управления телефоном (Назад / Домой / Недавние), масштаб, отключить
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -811,9 +851,9 @@ private fun LiveProjectionViewport(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Exit", tint = Color.White)
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
                         .size(8.dp)
@@ -827,6 +867,40 @@ private fun LiveProjectionViewport(
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp
                 )
+            }
+
+            // Системные кнопки управления телефоном (как в Android Auto)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(
+                    onClick = { onSystemKey("BACK") },
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x33FFFFFF))
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Phone Back", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = { onSystemKey("HOME") },
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x33FFFFFF))
+                ) {
+                    Icon(Icons.Default.Home, contentDescription = "Phone Home", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = { onSystemKey("RECENTS") },
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x33FFFFFF))
+                ) {
+                    Icon(Icons.Default.CropSquare, contentDescription = "Phone Recents", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
             }
 
             Row(
@@ -1078,7 +1152,7 @@ private fun BuiltInCarProjectionScreen(
                                 "2. На iPhone смахните вниз из правого верхнего угла, чтобы открыть «Пункт управления».\n" +
                                 "3. Нажмите значок «Повтор экрана» (два прямоугольника).\n" +
                                 "4. Выберите в списке «Smart Drive CarPlay».\n" +
-                                "5. Если экран вытянулся — нажмите кнопку «Целиком / Весь экран (обрезка)» сверху.",
+                                "5. Если экран вытянулся — нажмите кнопку «Целиком / Весь экран» сверху.",
                             "1. Connect iPhone and head unit to the same Wi-Fi network (or enable Wi-Fi Hotspot on the head unit).\n" +
                                 "2. Swipe down from the top-right corner of your iPhone to open Control Center.\n" +
                                 "3. Tap Screen Mirroring.\n" +
