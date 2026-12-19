@@ -9,9 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -54,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.smartvolume.pro.data.AppStrings
+import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.VehicleBodyType
 import com.smartvolume.pro.data.VehicleGarageCatalog
@@ -68,6 +67,8 @@ fun VehicleFirstRunSetupDialog(
     if (splashVisible || SettingsStore.vehicleSetupCompleted) return
 
     val isPro = SettingsStore.isProActive
+    val isHeadUnit = remember { HardwareInfo.isHeadUnit() }
+
     val cardBg = if (isNight) Color(0xFF0D1526) else Color(0xFFFFFFFF)
     val cardBorder = if (isNight) Color(0xFF1D2C46) else Color(0xFFD8E1EB)
     val textPrimary = if (isNight) Color(0xFFF8FAFC) else Color(0xFF0F172A)
@@ -83,6 +84,7 @@ fun VehicleFirstRunSetupDialog(
     Dialog(
         onDismissRequest = {
             SettingsStore.vehicleSetupCompleted = true
+            SettingsStore.vehicleNeedsAssemblyAnimation = true
             SettingsStore.save(context)
             onCompleted()
         },
@@ -128,34 +130,58 @@ fun VehicleFirstRunSetupDialog(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = AppStrings.tr("Настройка вашего транспорта", "Configure Your Vehicle"),
+                            text = if (isHeadUnit) {
+                                AppStrings.tr("Настройка вашего автомобиля", "Configure Your Car")
+                            } else {
+                                AppStrings.tr("Выберите тип кузова", "Select Vehicle Body Style")
+                            },
                             color = textPrimary,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = AppStrings.tr(
-                                "1. Марка → 2. Модель → 3. Кузов (для 3D-голограммы)",
-                                "1. Brand → 2. Model → 3. Body style (for 3D hologram)"
-                            ),
+                            text = if (isHeadUnit) {
+                                AppStrings.tr(
+                                    "1. Марка → 2. Модель → 3. Кузов (для 3D-сборки на заставке)",
+                                    "1. Brand → 2. Model → 3. Body style (for 3D splash assembly)"
+                                )
+                            } else {
+                                AppStrings.tr(
+                                    "Марку и модель можно уточнить позже в настройках",
+                                    "Make & model can be specified later in settings"
+                                )
+                            },
                             color = textSecondary,
                             fontSize = 12.sp
                         )
                     }
                 }
 
-                VehicleStepByStepWizard(
-                    context = context,
-                    isPro = isPro,
-                    isNight = isNight,
-                    cardBorder = cardBorder,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary,
-                    accentBlue = accentBlue,
-                    accentGreen = accentGreen,
-                    accentAmber = accentAmber,
-                    onSelectionChanged = {}
-                )
+                if (isHeadUnit) {
+                    VehicleStepByStepWizard(
+                        context = context,
+                        isPro = isPro,
+                        isNight = isNight,
+                        cardBorder = cardBorder,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accentBlue = accentBlue,
+                        accentGreen = accentGreen,
+                        accentAmber = accentAmber,
+                        onSelectionChanged = {}
+                    )
+                } else {
+                    PhoneSimpleBodySelector(
+                        context = context,
+                        isPro = isPro,
+                        isNight = isNight,
+                        cardBorder = cardBorder,
+                        textPrimary = textPrimary,
+                        accentBlue = accentBlue,
+                        accentGreen = accentGreen,
+                        accentAmber = accentAmber
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -164,6 +190,7 @@ fun VehicleFirstRunSetupDialog(
                     OutlinedButton(
                         onClick = {
                             SettingsStore.vehicleSetupCompleted = true
+                            SettingsStore.vehicleNeedsAssemblyAnimation = true
                             SettingsStore.save(context)
                             onCompleted()
                         },
@@ -179,6 +206,7 @@ fun VehicleFirstRunSetupDialog(
                     Button(
                         onClick = {
                             SettingsStore.vehicleSetupCompleted = true
+                            SettingsStore.vehicleNeedsAssemblyAnimation = true
                             SettingsStore.save(context)
                             onCompleted()
                         },
@@ -200,6 +228,128 @@ fun VehicleFirstRunSetupDialog(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhoneSimpleBodySelector(
+    context: Context,
+    isPro: Boolean,
+    isNight: Boolean,
+    cardBorder: Color,
+    textPrimary: Color,
+    accentBlue: Color,
+    accentGreen: Color,
+    accentAmber: Color
+) {
+    var selectedBody by remember(SettingsStore.vehicleBodyType) {
+        mutableStateOf(SettingsStore.vehicleBodyType)
+    }
+    var proHint by remember { mutableStateOf("") }
+
+    val availableBodies = if (isPro) VehicleBodyType.entries else VehicleGarageCatalog.freeGeneralBodies
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = if (isNight) Color(0xFF132038) else Color(0xFFE2E8F0),
+        labelColor = textPrimary,
+        selectedContainerColor = accentBlue,
+        selectedLabelColor = Color.White
+    )
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = cardBorder.copy(alpha = 0.22f),
+        border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = AppStrings.tr("Тип кузова", "Body Style"),
+                    color = textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = VehicleGarageCatalog.bodyDisplayName(selectedBody),
+                    color = accentGreen,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                availableBodies.forEach { body ->
+                    val selected = selectedBody == body
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            proHint = ""
+                            selectedBody = body
+                            SettingsStore.vehicleIsCustomRare = false
+                            SettingsStore.vehicleBrandId = ""
+                            SettingsStore.vehicleModelId = ""
+                            SettingsStore.vehicleBodyType = body
+                            SettingsStore.vehicleNeedsAssemblyAnimation = true
+                            SettingsStore.save(context)
+                        },
+                        colors = chipColors,
+                        label = {
+                            Text(
+                                text = VehicleGarageCatalog.bodyDisplayName(body),
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    )
+                }
+            }
+
+            if (!isPro) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.clickable {
+                        proHint = AppStrings.tr(
+                            "В PRO доступны все 13 кузовов (Купе, 3-дв. хэтчбек, Пикап, Минивэн, Автодом, Тягач, Грузовик и Мотоцикл).",
+                            "PRO unlocks all 13 body styles (Coupe, 3D Hatch, Pickup, Minivan, Camper, Tractor Truck, Cargo Truck & Motorcycle)."
+                        )
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = accentAmber,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = AppStrings.tr("Ещё 8 типов кузова — в PRO", "8 more body styles in PRO"),
+                        color = accentAmber,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            if (proHint.isNotBlank()) {
+                Text(
+                    text = proHint,
+                    color = textPrimary,
+                    fontSize = 11.sp
+                )
             }
         }
     }
@@ -399,7 +549,9 @@ private fun VehicleStepByStepWizard(
             currentModel != null && currentModel.allowedBodies.isNotEmpty() -> {
                 currentModel.allowedBodies
             }
-            else -> emptyList()
+            else -> {
+                if (isPro) VehicleBodyType.entries else VehicleGarageCatalog.freeGeneralBodies
+            }
         }
     }
 
@@ -407,9 +559,7 @@ private fun VehicleStepByStepWizard(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // ==========================================================
-        // ШАГ 1: ВЫБОР МАРКИ
-        // ==========================================================
+        // ШАГ 1: ВЫБОР МАРКИ (по алфавиту)
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = cardBorder.copy(alpha = 0.22f),
@@ -457,8 +607,8 @@ private fun VehicleStepByStepWizard(
                     placeholder = {
                         Text(
                             text = AppStrings.tr(
-                                "Поиск марки (например: Chevrolet, Kia, LADA, BMW...)",
-                                "Search brand (e.g. Chevrolet, Kia, Toyota, BMW...)"
+                                "Поиск марки (Audi, BMW, Chevrolet, Kia, LADA...)",
+                                "Search brand (Audi, BMW, Chevrolet, Kia, Toyota...)"
                             ),
                             fontSize = 12.sp
                         )
@@ -504,7 +654,6 @@ private fun VehicleStepByStepWizard(
                                 selectedBrandId = brand.id
                                 modelSearchQuery = ""
 
-                                // Автовыбор первой модели и её первого кузова, чтобы сразу работала 3D-сцена
                                 val firstModel = brand.models.firstOrNull()
                                 selectedModelId = firstModel?.id ?: ""
                                 val firstBody = firstModel?.allowedBodies?.firstOrNull() ?: VehicleBodyType.SEDAN
@@ -514,6 +663,7 @@ private fun VehicleStepByStepWizard(
                                 SettingsStore.vehicleBrandId = brand.id
                                 SettingsStore.vehicleModelId = selectedModelId
                                 SettingsStore.vehicleBodyType = firstBody
+                                SettingsStore.vehicleNeedsAssemblyAnimation = true
                                 SettingsStore.save(context)
                                 onSelectionChanged()
                             },
@@ -528,7 +678,6 @@ private fun VehicleStepByStepWizard(
                         )
                     }
 
-                    // Пункт в конце списка марок: Другая / Редкая марка
                     FilterChip(
                         selected = isCustomRare,
                         onClick = {
@@ -543,6 +692,7 @@ private fun VehicleStepByStepWizard(
                             SettingsStore.vehicleBrandId = ""
                             SettingsStore.vehicleModelId = ""
                             SettingsStore.vehicleBodyType = selectedBody
+                            SettingsStore.vehicleNeedsAssemblyAnimation = true
                             SettingsStore.save(context)
                             onSelectionChanged()
                         },
@@ -559,9 +709,7 @@ private fun VehicleStepByStepWizard(
             }
         }
 
-        // ==========================================================
-        // ШАГ 2: ВЫБОР МОДЕЛИ (или ввод редкого авто)
-        // ==========================================================
+        // ШАГ 2: ВЫБОР МОДЕЛИ (по алфавиту)
         if (isCustomRare) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -604,6 +752,7 @@ private fun VehicleStepByStepWizard(
                             } else {
                                 customLabelInput = raw
                                 SettingsStore.vehicleCustomLabel = raw
+                                SettingsStore.vehicleNeedsAssemblyAnimation = true
                                 SettingsStore.save(context)
                                 onSelectionChanged()
                             }
@@ -731,6 +880,7 @@ private fun VehicleStepByStepWizard(
 
                                     SettingsStore.vehicleModelId = model.id
                                     SettingsStore.vehicleBodyType = nextBody
+                                    SettingsStore.vehicleNeedsAssemblyAnimation = true
                                     SettingsStore.save(context)
                                     onSelectionChanged()
                                 },
@@ -749,9 +899,7 @@ private fun VehicleStepByStepWizard(
             }
         }
 
-        // ==========================================================
-        // ШАГ 3: ВЫБОР КУЗОВА (только совместимые с выбранной моделью!)
-        // ==========================================================
+        // ШАГ 3: ВЫБОР КУЗОВА
         if (allowedBodies.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -796,6 +944,7 @@ private fun VehicleStepByStepWizard(
                                     proHintText = ""
                                     selectedBody = body
                                     SettingsStore.vehicleBodyType = body
+                                    SettingsStore.vehicleNeedsAssemblyAnimation = true
                                     SettingsStore.save(context)
                                     onSelectionChanged()
                                 },
@@ -811,53 +960,10 @@ private fun VehicleStepByStepWizard(
                         }
                     }
 
-                    if (isCustomRare && !isPro) {
+                    if ((isCustomRare || currentBrand == null) && !isPro) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.clickable {
                                 proHintText = AppStrings.tr(
-                                    "В PRO открываются все 13 типов кузова для редких авто: Купе, 3-дв. хэтчбек, Пикап, Минивэн, Автодом, Тягач, Грузовик и Мотоцикл.",
-                                    "PRO unlocks all 13 body styles for rare vehicles: Coupe, 3D Hatchback, Pickup, Minivan, Camper, Tractor Truck, Cargo Truck & Motorcycle."
-                                )
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = null,
-                                tint = accentAmber,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = AppStrings.tr(
-                                    "Ещё 8 редких кузовов (Купе, Пикап, Автодом, Тягач, Мото...) — в PRO",
-                                    "8 more rare body styles (Coupe, Pickup, Camper, Truck, Moto...) in PRO"
-                                ),
-                                color = accentAmber,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (proHintText.isNotBlank()) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = accentAmber.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = proHintText,
-                    color = textPrimary,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    modifier = Modifier.padding(10.dp)
-                )
-            }
-        }
-    }
-}
+                                    "В PRO открываются все 
