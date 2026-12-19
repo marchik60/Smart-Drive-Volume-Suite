@@ -5,12 +5,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
-import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.AutomaticGainControl
-import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
@@ -28,7 +29,6 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -44,8 +44,12 @@ class OfflineVoiceEngine(private val context: Context) {
     )
 
     private val appCtx = context.applicationContext
+    private val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private val isRunning = AtomicBoolean(false)
     private val isPaused = AtomicBoolean(false)
+    private val isYieldedToExternalApp = AtomicBoolean(false)
     private val isPreparingModel = AtomicBoolean(false)
 
     @Volatile
@@ -58,16 +62,10 @@ class OfflineVoiceEngine(private val context: Context) {
     private var audioRecord: AudioRecord? = null
 
     @Volatile
-    private var agcEffect: AutomaticGainControl? = null
-
-    @Volatile
-    private var nsEffect: NoiseSuppressor? = null
-
-    @Volatile
-    private var aecEffect: AcousticEchoCanceler? = null
-
-    @Volatile
     private var workerThread: Thread? = null
+
+    @Volatile
+    private var recordingCallback: AudioManager.AudioRecordingCallback? = null
 
     // Каскадный полосовой фильтр 2-го порядка (280 Гц – 3500 Гц)
     private var hp1PrevIn = 0f
@@ -94,7 +92,7 @@ class OfflineVoiceEngine(private val context: Context) {
     private val fftReal = FloatArray(fftSize)
     private val fftImag = FloatArray(fftSize)
 
-    // Динамическая АРУ (AGC) для вытягивания тихой речи на расстоянии от телефона/ГУ
+    // Динамическая АРУ (AGC)
     private var agcEnvelope = 1.0f
     private var speechHangoverFrames = 0
 
@@ -127,8 +125,10 @@ class OfflineVoiceEngine(private val context: Context) {
         }
 
         isPaused.set(false)
+        isYieldedToExternalApp.set(false)
         VoiceSessionBridge.arbiter = arbiter
         arbiter.start()
+        registerExternalMicWatcher()
 
         val targetLang = resolveTargetLangKey()
         val currentThread = workerThread
@@ -160,7 +160,9 @@ class OfflineVoiceEngine(private val context: Context) {
     fun stop() {
         isRunning.set(false)
         isPaused.set(true)
+        isYieldedToExternalApp.set(false)
         SettingsStore.currentMicLevel = 0f
+        unregisterExternalMicWatcher()
         stopWorkerOnly()
         if (SettingsStore.isInspectorRecordingNow) {
             ProDriveFeaturesManager.stopInspectorRecording()
@@ -172,13 +174,18 @@ class OfflineVoiceEngine(private val context: Context) {
 
     fun setPaused(paused: Boolean) {
         isPaused.set(paused)
-        if (paused) {
+        applyHardwareRecordState()
+    }
+
+    private fun applyHardwareRecordState() {
+        val shouldPause = isPaused.get() || isYieldedToExternalApp.get()
+        if (shouldPause) {
             SettingsStore.currentMicLevel = 0f
         }
         if (!isRunning.get()) return
         val rec = audioRecord ?: return
         try {
-            if (paused) {
+            if (shouldPause) {
                 if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                     rec.stop()
                 }
@@ -192,22 +199,63 @@ class OfflineVoiceEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Отслеживает запись микрофона другими приложениями (Telegram, WhatsApp, звонки).
+     * Как только другое приложение начинает запись — мгновенно уступает микрофон, чтобы не было искажений,
+     * и автоматически возвращает прослушивание после завершения записи в мессенджере.
+     */
+    private fun registerExternalMicWatcher() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        if (recordingCallback != null) return
+
+        val cb = object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
+                val ownSessionId = audioRecord?.audioSessionId ?: -1
+                val otherAppRecording = configs.any { cfg ->
+                    cfg.clientAudioSessionId != ownSessionId
+                }
+
+                if (otherAppRecording && !isYieldedToExternalApp.get()) {
+                    isYieldedToExternalApp.set(true)
+                    applyHardwareRecordState()
+                    SettingsStore.voiceEngineStatus = AppStrings.tr(
+                        "Микрофон занят другим приложением...",
+                        "Microphone in use by another app..."
+                    )
+                    AppLog.i("VOICE", "Уступил микрофон стороннему приложению (Telegram / звонок)")
+                } else if (!otherAppRecording && isYieldedToExternalApp.get()) {
+                    isYieldedToExternalApp.set(false)
+                    applyHardwareRecordState()
+                    if (isRunning.get() && !isPaused.get()) {
+                        SettingsStore.voiceEngineStatus = AppStrings.tr(
+                            "Микрофон активен — жду «${SettingsStore.voiceWakeWord}»",
+                            "Mic active — waiting for \"${SettingsStore.voiceWakeWord}\""
+                        )
+                    }
+                    AppLog.i("VOICE", "Стороннее приложение освободило микрофон — возобновляю прослушивание")
+                }
+            }
+        }
+        recordingCallback = cb
+        runCatching {
+            audioManager.registerAudioRecordingCallback(cb, mainHandler)
+        }
+    }
+
+    private fun unregisterExternalMicWatcher() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        recordingCallback?.let { cb ->
+            runCatching { audioManager.unregisterAudioRecordingCallback(cb) }
+        }
+        recordingCallback = null
+    }
+
     private fun resolveTargetLangKey(): String {
         val tag = SettingsStore.resolveVoiceLocaleTag()
         return if (tag.startsWith("ru", ignoreCase = true)) "ru" else "en"
     }
 
-    private fun releaseAudioEffects() {
-        runCatching { agcEffect?.release() }
-        agcEffect = null
-        runCatching { nsEffect?.release() }
-        nsEffect = null
-        runCatching { aecEffect?.release() }
-        aecEffect = null
-    }
-
     private fun stopWorkerOnly() {
-        releaseAudioEffects()
         try {
             audioRecord?.let { rec ->
                 if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
@@ -316,21 +364,20 @@ class OfflineVoiceEngine(private val context: Context) {
                 runCatching { setWords(true) }
             }
 
-            if (!isPaused.get()) {
+            if (!isPaused.get() && !isYieldedToExternalApp.get()) {
                 rec.startRecording()
             }
 
             val gainPct = (SettingsStore.micGain * 100f).roundToInt()
             SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Микрофон активен ($gainPct\%) — жду «${SettingsStore.voiceWakeWord}»",
+                "Микрофон активен ($gainPct%) — жду «${SettingsStore.voiceWakeWord}»",
                 "Mic active ($gainPct%) — waiting for \"${SettingsStore.voiceWakeWord}\""
             )
-            AppLog.i("VOICE", "Микрофон запущен (16 kHz, gain=$gainPct\%, wakeWord='${SettingsStore.voiceWakeWord}')")
+            AppLog.i("VOICE", "Микрофон запущен (16 kHz, gain=$gainPct%, wakeWord='${SettingsStore.voiceWakeWord}')")
 
-            // Кратно halfFft (128): 1024 сэмпла = 64 мс для минимальной задержки
             val buffer = ShortArray(1024)
             while (isRunning.get() && !Thread.currentThread().isInterrupted) {
-                if (isPaused.get()) {
+                if (isPaused.get() || isYieldedToExternalApp.get()) {
                     SettingsStore.currentMicLevel = 0f
                     Thread.sleep(60L)
                     continue
@@ -385,8 +432,8 @@ class OfflineVoiceEngine(private val context: Context) {
             isPreparingModel.set(false)
             isRunning.set(false)
             SettingsStore.currentMicLevel = 0f
+            unregisterExternalMicWatcher()
             runCatching { recognizer?.close() }
-            releaseAudioEffects()
             runCatching {
                 audioRecord?.let {
                     if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) it.stop()
@@ -397,13 +444,6 @@ class OfflineVoiceEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Профессиональный DSP-конвейер для выделения речи из шума льющейся воды и фоновой музыки:
-     * 1. Каскадный полосовой фильтр 280–3500 Гц (срез гула труб/басов и ВЧ-шипения брызг воды).
-     * 2. Спектральное вычитание (FFT 256 точек, overlap-add 50%) с оценкой шумовой полки по каждому частотному бину
-     *    и решением Эфраима–Малаха (Decision-Directed Wiener Gain), которое сохраняет глухие согласные («к», «ч», «ш»).
-     * 3. Предыскажение формант (Pre-emphasis) + мягкая АРУ (AGC) с пиковым лимитером.
-     */
     private fun processSpeechDsp(samples: ShortArray, count: Int, rawGain: Float): Float {
         if (count <= 0) return 0f
         val userGain = rawGain.coerceIn(1.0f, 3.5f)
@@ -413,17 +453,14 @@ class OfflineVoiceEngine(private val context: Context) {
         for (i in 0 until count) {
             val x = samples[i].toFloat()
 
-            // HPF #1 (~260 Hz @ 16 kHz)
             val hp1 = 0.902f * (hp1PrevOut + x - hp1PrevIn)
             hp1PrevIn = x
             hp1PrevOut = hp1
 
-            // HPF #2 (~280 Hz @ 16 kHz) — крутой срез басов музыки и низкочастотного гула воды
             val hp2 = 0.895f * (hp2PrevOut + hp1 - hp2PrevIn)
             hp2PrevIn = hp1
             hp2PrevOut = hp2
 
-            // LPF #1 + LPF #2 (~3500 Hz @ 16 kHz) — подавление шипения струй душа
             val lp1 = lp1Prev + 0.54f * (hp2 - lp1Prev)
             lp1Prev = lp1
             val lp2 = lp2Prev + 0.54f * (lp1 - lp2Prev)
@@ -432,15 +469,13 @@ class OfflineVoiceEngine(private val context: Context) {
             filtered[i] = lp2
         }
 
-        // Шаг 2: Пофреймовое спектральное шумоподавление (каждые 128 отсчётов = 8 мс)
+        // Шаг 2: Пофреймовое спектральное шумоподавление (FFT 256 точек, Эфраим–Малах)
         val numHops = count / halfFft
-        val processedCount = numHops * halfFft
         var speechDetectedInChunk = false
 
         for (hop in 0 until numHops) {
             val offset = hop * halfFft
 
-            // Собираем окно 256 отсчётов (прошлые 128 + текущие 128) с окном Ханна
             for (i in 0 until halfFft) {
                 fftReal[i] = prevInputHalf[i] * hannWindow[i]
                 fftImag[i] = 0f
@@ -454,7 +489,6 @@ class OfflineVoiceEngine(private val context: Context) {
 
             fft(fftReal, fftImag, inverse = false)
 
-            // Оцениваем энергию в речевом диапазоне (бины 5..48 => 312..3000 Гц) vs шум
             var speechBandEnergy = 0f
             var noiseBandEnergy = 0f
             for (k in 5..48) {
@@ -466,17 +500,16 @@ class OfflineVoiceEngine(private val context: Context) {
             val snrRatio = speechBandEnergy / max(noiseBandEnergy, 1f)
             val isLikelySpeech = snrRatio > 1.48f
             if (isLikelySpeech) {
-                speechHangoverFrames = 18 // ~144 мс удержания для глухих согласных на концах слов
+                speechHangoverFrames = 18
                 speechDetectedInChunk = true
             } else if (speechHangoverFrames > 0) {
                 speechHangoverFrames--
             }
 
-            // Обновление спектрального профиля шума (быстро вниз, медленно вверх только в паузах)
             val noiseAdaptUp = if (speechHangoverFrames == 0) 0.045f else 0.002f
             val noiseAdaptDown = 0.22f
             val overSubtraction = if (SettingsStore.isTrackPlaying) 1.55f else 1.35f
-            val spectralFloor = 0.09f // Не вырезаем в ноль, чтобы не ломать акустическую модель Vosk
+            val spectralFloor = 0.09f
 
             for (k in 0..halfFft) {
                 val re = fftReal[k]
@@ -491,8 +524,6 @@ class OfflineVoiceEngine(private val context: Context) {
                 }.coerceAtLeast(15f)
 
                 val updatedNoise = noiseProfileMag[k]
-
-                // Decision-Directed Wiener Gain (Эфраим–Малах): сохраняет форманты голоса
                 val postSnr = max((mag * mag) / max(updatedNoise * updatedNoise * overSubtraction, 1f) - 1f, 0f)
                 val priorSnr = 0.82f * ((prevCleanMag[k] * prevCleanMag[k]) / max(updatedNoise * updatedNoise, 1f)) +
                     0.18f * postSnr
@@ -512,19 +543,17 @@ class OfflineVoiceEngine(private val context: Context) {
 
             fft(fftReal, fftImag, inverse = true)
 
-            // Overlap-Add синтез обратно во временную область
             for (i in 0 until halfFft) {
                 filtered[offset + i] = overlapTail[i] + fftReal[i]
                 overlapTail[i] = fftReal[halfFft + i]
             }
         }
 
-        // Если в шуме начался голос — мгновенно просим арбитр приглушить музыку ещё до ответа Vosk
         if (speechDetectedInChunk && SettingsStore.isTrackPlaying) {
             arbiter.onFastVoiceActivityHint()
         }
 
-        // Шаг 3: Вычисление RMS очищенной речи и мягкая АРУ (AGC) + Pre-emphasis + лимитер
+        // Шаг 3: Мягкая АРУ (AGC) + Pre-emphasis + лимитер
         var cleanSumSq = 0.0
         for (i in 0 until count) {
             val v = filtered[i]
@@ -532,7 +561,6 @@ class OfflineVoiceEngine(private val context: Context) {
         }
         val cleanRms = sqrt(cleanSumSq / count.toDouble()).toFloat()
 
-        // Целевой RMS для Vosk ~4200..6500 при наличии голоса
         val targetSpeechRms = 4800f
         val desiredAgc = if (speechHangoverFrames > 0 && cleanRms > 120f) {
             (targetSpeechRms / cleanRms).coerceIn(0.85f, 3.2f)
@@ -553,7 +581,6 @@ class OfflineVoiceEngine(private val context: Context) {
         var outSumSq = 0.0
         for (i in 0 until count) {
             val s = filtered[i]
-            // Лёгкий подъём высоких речевых формант (1.5–3.2 кГц) для чёткости согласных
             val emphasized = s - 0.24f * preEmphPrev
             preEmphPrev = s
 
@@ -574,9 +601,6 @@ class OfflineVoiceEngine(private val context: Context) {
         return (outRms / 11000f).coerceIn(0f, 1f)
     }
 
-    /**
-     * Быстрое преобразование Фурье на месте (Radix-2 Cooley-Tukey, N = 256).
-     */
     private fun fft(real: FloatArray, imag: FloatArray, inverse: Boolean) {
         val n = fftSize
         var j = 0
@@ -685,10 +709,11 @@ class OfflineVoiceEngine(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun createBestAudioRecord(sampleRate: Int, bufferSize: Int): AudioRecord? {
-        // Всегда ставим VOICE_COMMUNICATION первым, чтобы работал аппаратный эхоподавитель (AEC)
-        // и вычитал музыку устройства из микрофона ещё до программного DSP.
+        // Используем VOICE_RECOGNITION вместо VOICE_COMMUNICATION:
+        // 1) Не переводит аудиокарту в моно-режим звонка (музыка играет в чистом стерео без искажений).
+        // 2) Не вешает системные телефонные эффекты на микрофон (голосовые в Telegram пишутся чисто).
+        // 3) Очистка от воды и музыки выполняется нашим программным спектральным FFT-фильтром.
         val sources = buildList {
-            add(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
             add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 add(MediaRecorder.AudioSource.UNPROCESSED)
@@ -707,32 +732,7 @@ class OfflineVoiceEngine(private val context: Context) {
                     bufferSize
                 )
                 if (candidate.state == AudioRecord.STATE_INITIALIZED) {
-                    val sessionId = candidate.audioSessionId
-                    if (AutomaticGainControl.isAvailable()) {
-                        runCatching {
-                            agcEffect = AutomaticGainControl.create(sessionId)?.apply {
-                                enabled = true
-                            }
-                        }
-                    }
-                    if (NoiseSuppressor.isAvailable()) {
-                        runCatching {
-                            nsEffect = NoiseSuppressor.create(sessionId)?.apply {
-                                enabled = true
-                            }
-                        }
-                    }
-                    if (AcousticEchoCanceler.isAvailable()) {
-                        runCatching {
-                            aecEffect = AcousticEchoCanceler.create(sessionId)?.apply {
-                                enabled = true
-                            }
-                        }
-                    }
-                    AppLog.i(
-                        "VOICE",
-                        "Выбран аудиовход AudioSource=$src (AGC=${agcEffect?.enabled}, NS=${nsEffect?.enabled}, AEC=${aecEffect?.enabled})"
-                    )
+                    AppLog.i("VOICE", "Выбран чистый аудиовход AudioSource=$src (без системного VoIP-искажения)")
                     return candidate
                 }
                 candidate.release()
