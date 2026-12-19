@@ -9,16 +9,10 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -52,9 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -82,6 +74,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 @Composable
 fun SplashOverlayScreen(
@@ -135,13 +128,11 @@ fun SplashOverlayScreen(
                     indication = null
                 ) { onDismiss() }
         ) {
-            // Настоящий 3D-рендер OpenGL ES 2.0 с облётом камеры и перспективой
             CinematicOpenGL3DView(
                 bodyType = bodyType,
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Мягкая верхняя и нижняя виньетка для идеальной читаемости HUD поверх 3D-сцены
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -150,7 +141,7 @@ fun SplashOverlayScreen(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0xFF01040B).copy(alpha = 0.86f),
+                                Color(0xFF01040B).copy(alpha = 0.88f),
                                 Color(0xFF01040B).copy(alpha = 0.45f),
                                 Color.Transparent
                             )
@@ -166,13 +157,12 @@ fun SplashOverlayScreen(
                         Brush.verticalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color(0xFF01040B).copy(alpha = 0.82f)
+                                Color(0xFF01040B).copy(alpha = 0.85f)
                             )
                         )
                     )
             )
 
-            // Верхний HUD с логотипом, горизонтальным бейджем версии и статусом лимитатора
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -421,7 +411,7 @@ private fun CinematicOpenGL3DView(
 }
 
 // =========================================================================================
-// НАТИВНЫЙ 3D-ДВИЖОК НА OPENGL ES 2.0 (ПРОЦЕДУРНЫЕ 3D-МЕШИ, ШЕЙДЕРЫ, ОБЛЁТ КАМЕРЫ, ОТРАЖЕНИЯ)
+// ПРОДВИНУТЫЙ 3D-ДВИЖОК OPENGL ES 2.0 (СОВМЕСТИМ С ANDROID 7.0 - 16, ВКЛЮЧАЯ ГУ БЕЗ GOOGLE)
 // =========================================================================================
 
 private class Autobahn3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.Renderer {
@@ -437,6 +427,7 @@ private class Autobahn3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
     private var uCameraPosLoc = 0
     private var uMaterialTypeLoc = 0
     private var uAlphaMultLoc = 0
+    private var uTimeLoc = 0
     private var aPositionLoc = 0
     private var aNormalLoc = 0
     private var aColorLoc = 0
@@ -465,7 +456,7 @@ private class Autobahn3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        GLES20.glClearColor(0.008f, 0.018f, 0.048f, 1.0f)
+        GLES20.glClearColor(0.006f, 0.014f, 0.038f, 1.0f)
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
         GLES20.glDepthFunc(GLES20.GL_LEQUAL)
         GLES20.glEnable(GLES20.GL_BLEND)
@@ -489,16 +480,27 @@ private class Autobahn3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
             }
         """.trimIndent()
 
-        // PBR-подобный шейдер с френелем, отражением неба/асфальта и неоновыми бликами
+        // Студийный GLSL ES 2.0 шейдер:
+        // materialType 0 = автоэмаль Liquid Pearl / Clearcoat + френель + переливы фонарей
+        // materialType 1 = HDR-подобная самосветящаяся LED-оптика и конусы света
+        // materialType 2 = мокрый зернистый асфальт с отражением фар
+        // materialType 3 = небоскрёбы мегаполиса с процедурными светящимися окнами
         val fragmentShaderCode = """
             precision mediump float;
             uniform vec3 uLightDir;
             uniform vec3 uCameraPos;
-            uniform int uMaterialType; // 0 = car paint/metal, 1 = emissive/neon, 2 = road/env
+            uniform int uMaterialType;
             uniform float uAlphaMult;
+            uniform float uTime;
             varying vec3 vWorldPos;
             varying vec3 vWorldNormal;
             varying vec4 vColor;
+
+            float hash12(vec2 p) {
+                vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+                p3 += dot(p3, p3.yzx + 33.33);
+                return fract((p3.x + p3.y) * p3.z);
+            }
 
             void main() {
                 vec3 N = normalize(vWorldNormal);
@@ -506,53 +508,83 @@ private class Autobahn3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
                 vec3 L = normalize(uLightDir);
 
                 if (uMaterialType == 1) {
-                    // Самосветящиеся LED-фары, неон, стоп-сигналы и конусы света
-                    gl_FragColor = vec4(vColor.rgb * 1.35, vColor.a * uAlphaMult);
+                    // Яркая LED-оптика с лёгким пульсирующим ореолом
+                    gl_FragColor = vec4(vColor.rgb * 1.45, vColor.a * uAlphaMult);
                     return;
                 }
 
                 float NdotL = max(dot(N, L), 0.0);
                 vec3 H = normalize(L + V);
                 float NdotH = max(dot(N, H), 0.0);
-
-                // Отражение среды: сверху холодное неоново-голубое небо, снизу тёмный асфальт
-                vec3 R = reflect(-V, N);
-                float envMix = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
-                vec3 groundCol = vec3(0.03, 0.06, 0.12);
-                vec3 horizonCol = vec3(0.22, 0.65, 0.95);
-                vec3 skyCol = vec3(0.06, 0.16, 0.34);
-                vec3 envColor = mix(groundCol, horizonCol, smoothstep(0.35, 0.52, envMix));
-                envColor = mix(envColor, skyCol, smoothstep(0.52, 0.95, envMix));
-
-                // Френелевский блик на скользящих углах кузова
-                float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2);
+                float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.4);
 
                 if (uMaterialType == 2) {
-                    // Мокрый асфальт и ночной город с затуханием в туман горизонта
+                    // Мокрый зернистый асфальт с отражением фар и фонарей автобана
                     float dist = length(vWorldPos.xz);
-                    float fog = clamp(1.0 - (dist - 12.0) / 38.0, 0.0, 1.0);
-                    float roadSpec = pow(NdotH, 32.0) * 0.45;
-                    vec3 roadCol = vColor.rgb * (0.45 + 0.65 * NdotL) + vec3(0.15, 0.45, 0.75) * roadSpec;
-                    vec3 fogColor = vec3(0.02, 0.07, 0.16);
-                    vec3 finalEnv = mix(fogColor, roadCol, fog);
-                    gl_FragColor = vec4(finalEnv, vColor.a * uAlphaMult);
+                    float fog = clamp(1.0 - (dist - 14.0) / 42.0, 0.0, 1.0);
+                    float grain = hash12(floor(vWorldPos.xz * 26.0)) * 0.035;
+                    float puddle = smoothstep(0.45, 0.85, sin(vWorldPos.x * 0.45) * cos(vWorldPos.z * 0.85) * 0.5 + 0.5);
+
+                    // Световая дорожка от фар на мокрой дороге
+                    float headGlow = exp(-pow((vWorldPos.z) * 0.85, 2.0)) * smoothstep(1.2, 6.5, vWorldPos.x) * exp(-max(vWorldPos.x - 3.5, 0.0) * 0.22);
+                    // Красный отблеск задних фонарей
+                    float tailGlow = exp(-pow((vWorldPos.z) * 0.95, 2.0)) * smoothstep(-1.4, -5.5, vWorldPos.x) * exp(-max(-vWorldPos.x - 2.8, 0.0) * 0.28);
+
+                    float roadSpec = pow(NdotH, 42.0) * (0.35 + puddle * 0.55);
+                    vec3 baseRoad = vColor.rgb * (0.42 + 0.65 * NdotL) + vec3(grain);
+                    baseRoad += vec3(0.24, 0.68, 0.98) * (roadSpec + headGlow * 0.55);
+                    baseRoad += vec3(0.95, 0.16, 0.22) * (tailGlow * 0.42);
+
+                    vec3 fogColor = vec3(0.015, 0.055, 0.135);
+                    vec3 finalRoad = mix(fogColor, baseRoad, fog);
+                    gl_FragColor = vec4(finalRoad, vColor.a * uAlphaMult);
                     return;
                 }
 
-                // Многослойный автомобильный перламутр / кованый металл / тонированное стекло
-                float specPower = (vColor.a < 0.96) ? 96.0 : 54.0;
-                float specIntensity = (vColor.a < 0.96) ? 1.25 : 0.85;
+                if (uMaterialType == 3) {
+                    // Небоскрёбы ночного мегаполиса с светящимися окнами
+                    vec2 winGrid = vec2(vWorldPos.x * 2.2 + vWorldPos.z * 1.4, vWorldPos.y * 2.8);
+                    vec2 cell = fract(winGrid);
+                    vec2 id = floor(winGrid);
+                    float isWin = step(0.24, cell.x) * step(cell.x, 0.76) * step(0.28, cell.y) * step(cell.y, 0.72);
+                    float rnd = hash12(id);
+                    float lit = step(0.48, rnd) * isWin * step(0.4, vWorldPos.y);
+                    vec3 winCol = mix(vec3(0.25, 0.75, 1.0), vec3(1.0, 0.86, 0.55), step(0.84, rnd));
+                    vec3 bldg = vColor.rgb * (0.55 + 0.45 * NdotL) + winCol * lit * 0.75;
+                    float dist = length(vWorldPos.xz);
+                    float fog = clamp(1.0 - (dist - 16.0) / 44.0, 0.0, 1.0);
+                    vec3 fogColor = vec3(0.015, 0.055, 0.135);
+                    gl_FragColor = vec4(mix(fogColor, bldg, fog), 1.0);
+                    return;
+                }
+
+                // Многослойный лак Clearcoat + металлическое зерно + отражение неба и асфальта
+                vec3 R = reflect(-V, N);
+                float envMix = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+                vec3 groundCol = vec3(0.02, 0.05, 0.11);
+                vec3 horizonCol = vec3(0.32, 0.78, 1.0);
+                vec3 skyCol = vec3(0.06, 0.18, 0.40);
+                vec3 envColor = mix(groundCol, horizonCol, smoothstep(0.36, 0.51, envMix));
+                envColor = mix(envColor, skyCol, smoothstep(0.51, 0.94, envMix));
+
+                // Пролетающий по кузову световой блик от уличных фонарей автобана
+                float sweepPos = mod(uTime * 11.0, 12.0) - 6.0;
+                float streetLampSweep = exp(-pow((vWorldPos.x - sweepPos) * 1.15, 2.0)) * max(N.y * 0.7 + abs(N.z) * 0.5, 0.0);
+
+                float specPower = (vColor.a < 0.96) ? 110.0 : 64.0;
+                float specIntensity = (vColor.a < 0.96) ? 1.40 : 0.95;
                 float specular = pow(NdotH, specPower) * specIntensity;
 
-                // Второй боковой неоновый источник от фонарей автобана
-                vec3 L2 = normalize(vec3(-0.4, 0.65, -0.7));
+                // Контровой неоновый свет (Rim Light)
+                vec3 L2 = normalize(vec3(-0.45, 0.70, -0.75));
                 vec3 H2 = normalize(L2 + V);
-                float rimSpec = pow(max(dot(N, H2), 0.0), 40.0) * 0.55;
+                float rimSpec = pow(max(dot(N, H2), 0.0), 44.0) * 0.65;
 
-                vec3 ambient = vColor.rgb * 0.42;
-                vec3 diffuse = vColor.rgb * NdotL * 0.68;
-                vec3 reflection = envColor * (0.28 + 0.55 * fresnel);
-                vec3 highlights = vec3(0.92, 0.97, 1.0) * specular + vec3(0.22, 0.74, 0.97) * rimSpec;
+                vec3 ambient = vColor.rgb * 0.44;
+                vec3 diffuse = vColor.rgb * NdotL * 0.66;
+                vec3 reflection = envColor * (0.28 + 0.58 * fresnel);
+                vec3 highlights = vec3(0.95, 0.98, 1.0) * (specular + streetLampSweep * 0.48)
+                                + vec3(0.22, 0.76, 0.98) * rimSpec;
 
                 vec3 finalColor = ambient + diffuse + reflection + highlights;
                 gl_FragColor = vec4(finalColor, vColor.a * uAlphaMult);
@@ -573,6 +605,7 @@ private class Autobahn3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
         uCameraPosLoc = GLES20.glGetUniformLocation(programId, "uCameraPos")
         uMaterialTypeLoc = GLES20.glGetUniformLocation(programId, "uMaterialType")
         uAlphaMultLoc = GLES20.glGetUniformLocation(programId, "uAlphaMult")
+        uTimeLoc = GLES20.glGetUniformLocation(programId, "uTime")
 
         aPositionLoc = GLES20.glGetAttribLocation(programId, "aPosition")
         aNormalLoc = GLES20.glGetAttribLocation(programId, "aNormal")
@@ -586,7 +619,7 @@ private class Autobahn3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES20.glViewport(0, 0, width, height)
         val aspect = width.toFloat() / height.coerceAtLeast(1).toFloat()
-        Matrix.perspectiveM(projectionMatrix, 0, 42f, aspect, 0.2f, 90f)
+        Matrix.perspectiveM(projectionMatrix, 0, 40f, aspect, 0.2f, 95f)
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -596,47 +629,47 @@ private class Autobahn3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
         GLES20.glUseProgram(programId)
 
         val elapsedSec = (SystemClock.elapsedRealtime() - startTimeMs) / 1000f
+        GLES20.glUniform1f(uTimeLoc, elapsedSec)
 
-        // Кинематографический облёт камеры: старт с низкого ракурса 3/4 спереди и плавный переход в динамический профиль
-        val orbitProgress = (elapsedSec / 2.6f).coerceIn(0f, 1f)
+        // Кинематографический облёт камеры с низкого ракурса 3/4 спереди
+        val orbitProgress = (elapsedSec / 2.5f).coerceIn(0f, 1f)
         val smoothOrbit = orbitProgress * orbitProgress * (3f - 2f * orbitProgress)
-        val camAngleDeg = 38f - smoothOrbit * 26f + sin(elapsedSec * 1.4f) * 3.5f
+        val camAngleDeg = 42f - smoothOrbit * 28f + sin(elapsedSec * 1.5f) * 3.2f
         val camAngleRad = Math.toRadians(camAngleDeg.toDouble())
-        val camDist = 5.6f + smoothOrbit * 0.45f
+        val camDist = 5.45f + smoothOrbit * 0.45f
         val camX = (sin(camAngleRad) * camDist).toFloat()
         val camZ = (cos(camAngleRad) * camDist).toFloat()
-        val camY = 1.28f + sin(elapsedSec * 2.1f) * 0.04f
+        val camY = 1.22f + sin(elapsedSec * 2.2f) * 0.035f
 
         Matrix.setLookAtM(
             viewMatrix, 0,
             camX, camY, camZ,
-            0.15f, 0.62f, 0f,
+            0.18f, 0.60f, 0f,
             0f, 1f, 0f
         )
         Matrix.multiplyMM(vpMatrix, 0, projectionMatrix, 0, viewMatrix, 0)
 
-        GLES20.glUniform3f(uLightDirLoc, 0.55f, 0.85f, 0.65f)
+        GLES20.glUniform3f(uLightDirLoc, 0.52f, 0.86f, 0.68f)
         GLES20.glUniform3f(uCameraPosLoc, camX, camY, camZ)
 
-        // 1. Ночной автобан, отбойники, фонарные мачты и небоскрёбы мегаполиса
-        val roadScrollX = -((elapsedSec * 18.0f) % 6.0f)
+        // 1. Ночной автобан, отбойники, мачты освещения и небоскрёбы со светящимися окнами
+        val roadScrollX = -((elapsedSec * 19.0f) % 6.0f)
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, roadScrollX, 0f, 0f)
         drawMesh(roadMesh, materialType = 2, alpha = 1.0f)
-        drawMesh(roadStripesMesh, materialType = 1, alpha = 0.88f)
+        drawMesh(roadStripesMesh, materialType = 1, alpha = 0.90f)
         drawMesh(lightPolesMesh, materialType = 2, alpha = 1.0f)
 
-        val cityScrollX = -((elapsedSec * 3.2f) % 24.0f)
+        val cityScrollX = -((elapsedSec * 3.4f) % 30.0f)
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, cityScrollX, 0f, 0f)
-        drawMesh(cityBuildingsMesh, materialType = 2, alpha = 1.0f)
+        drawMesh(cityBuildingsMesh, materialType = 3, alpha = 1.0f)
 
-        // Высокочастотная вибрация подвески на скорости
-        val bounceY = sin(elapsedSec * 14f) * 0.012f
-        val pitchDeg = cos(elapsedSec * 7f) * 0.35f
-        val wheelSpinDeg = -(elapsedSec * 920f) % 360f
+        val bounceY = sin(elapsedSec * 15f) * 0.011f
+        val pitchDeg = cos(elapsedSec * 7.5f) * 0.32f
+        val wheelSpinDeg = -(elapsedSec * 980f) % 360f
 
-        // 2. Зеркальное отражение автомобиля и колёс в мокром асфальте (Y инвертирован)
+        // 2. Зеркальное отражение в мокром асфальте
         drawVehicleAssembly(
             bounceY = -bounceY - 0.01f,
             pitchDeg = -pitchDeg,
@@ -644,7 +677,7 @@ private class Autobahn3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
             isReflection = true
         )
 
-        // 3. Основной 3D-автомобиль, кованые диски, тормозные суппорты и LED-оптика
+        // 3. Основной скульптурный 3D-автомобиль
         drawVehicleAssembly(
             bounceY = bounceY,
             pitchDeg = pitchDeg,
@@ -659,7 +692,7 @@ private class Autobahn3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
         wheelSpinDeg: Float,
         isReflection: Boolean
     ) {
-        val alpha = if (isReflection) 0.22f else 1.0f
+        val alpha = if (isReflection) 0.24f else 1.0f
 
         Matrix.setIdentityM(modelMatrix, 0)
         if (isReflection) {
@@ -668,15 +701,10 @@ private class Autobahn3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
         Matrix.translateM(modelMatrix, 0, 0f, bounceY, 0f)
         Matrix.rotateM(modelMatrix, 0, pitchDeg, 0f, 0f, 1f)
 
-        // Основной 3D-кузов (перламутр + тонированные стёкла + салон + арки)
         drawMesh(vehicleStaticMesh, materialType = 0, alpha = alpha)
+        drawMesh(vehicleGlowMesh, materialType = 1, alpha = if (isReflection) 0.30f else 0.94f)
 
-        // Самосветящиеся 3D LED-фары, задние фонари и лучи света на дороге
-        drawMesh(vehicleGlowMesh, materialType = 1, alpha = if (isReflection) 0.28f else 0.92f)
-
-        // 3D-колёса с вращающимися Y-спицами и фиксированными суппортами
         for (mount in wheelPositions) {
-            // Неподвижные шина, обод, тормозной ротор и суппорт
             Matrix.setIdentityM(modelMatrix, 0)
             if (isReflection) {
                 Matrix.scaleM(modelMatrix, 0, 1f, -1f, 1f)
@@ -688,7 +716,6 @@ private class Autobahn3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
             Matrix.scaleM(modelMatrix, 0, mount.radius, mount.radius, mount.width)
             drawMesh(wheelTireRimMesh, materialType = 0, alpha = alpha)
 
-            // Вращающиеся сдвоенные Y-спицы и ступичные болты
             Matrix.rotateM(modelMatrix, 0, wheelSpinDeg, 0f, 0f, 1f)
             drawMesh(wheelSpokesMesh, materialType = 0, alpha = alpha)
         }
@@ -704,7 +731,7 @@ private class Autobahn3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
         GLES20.glUniform1i(uMaterialTypeLoc, materialType)
         GLES20.glUniform1f(uAlphaMultLoc, alpha)
 
-        val stride = 10 * 4 // 3 pos + 3 normal + 4 color
+        val stride = 10 * 4
         m.buffer.position(0)
         GLES20.glEnableVertexAttribArray(aPositionLoc)
         GLES20.glVertexAttribPointer(aPositionLoc, 3, GLES20.GL_FLOAT, false, stride, m.buffer)
@@ -737,87 +764,45 @@ private class Autobahn3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
     }
 
     private fun buildEnvironmentGeometry() {
-        // 1. Полотно ночного автобана и отбойники
         val roadBuilder = MeshBuilder()
-        // Асфальт
-        roadBuilder.addBox(
-            cx = 0f, cy = -0.05f, cz = 0f,
-            sx = 90f, sy = 0.10f, sz = 14f,
-            r = 0.04f, g = 0.08f, b = 0.15f, a = 1f
-        )
-        // Центральный и дальний отбойники
-        roadBuilder.addBox(
-            cx = 0f, cy = 0.28f, cz = -4.2f,
-            sx = 90f, sy = 0.56f, sz = 0.25f,
-            r = 0.14f, g = 0.24f, b = 0.38f, a = 1f
-        )
-        roadBuilder.addBox(
-            cx = 0f, cy = 0.28f, cz = 4.2f,
-            sx = 90f, sy = 0.56f, sz = 0.25f,
-            r = 0.10f, g = 0.18f, b = 0.30f, a = 1f
-        )
+        roadBuilder.addBox(0f, -0.05f, 0f, 96f, 0.10f, 15f, 0.045f, 0.085f, 0.16f, 1f)
+        roadBuilder.addBox(0f, 0.28f, -4.3f, 96f, 0.56f, 0.26f, 0.14f, 0.24f, 0.38f, 1f)
+        roadBuilder.addBox(0f, 0.28f, 4.3f, 96f, 0.56f, 0.26f, 0.10f, 0.18f, 0.30f, 1f)
         roadMesh = roadBuilder.build()
 
-        // 2. Светящаяся дорожная разметка и неоновая полоса отбойника
         val stripeBuilder = MeshBuilder()
-        for (i in -8..8) {
+        for (i in -9..9) {
             val sx = i * 6.0f
-            stripeBuilder.addBox(
-                cx = sx, cy = 0.006f, cz = -1.75f,
-                sx = 2.6f, sy = 0.01f, sz = 0.12f,
-                r = 0.75f, g = 0.90f, b = 1.0f, a = 0.75f
-            )
-            stripeBuilder.addBox(
-                cx = sx, cy = 0.006f, cz = 1.75f,
-                sx = 2.8f, sy = 0.01f, sz = 0.14f,
-                r = 0.85f, g = 0.95f, b = 1.0f, a = 0.85f
-            )
+            stripeBuilder.addBox(sx, 0.006f, -1.75f, 2.7f, 0.01f, 0.12f, 0.78f, 0.92f, 1.0f, 0.78f)
+            stripeBuilder.addBox(sx, 0.006f, 1.75f, 2.9f, 0.01f, 0.14f, 0.88f, 0.96f, 1.0f, 0.88f)
         }
-        // Неоновая линия вдоль отбойника
-        stripeBuilder.addBox(
-            cx = 0f, cy = 0.45f, cz = -4.05f,
-            sx = 90f, sy = 0.05f, sz = 0.05f,
-            r = 0.22f, g = 0.74f, b = 0.97f, a = 0.85f
-        )
+        stripeBuilder.addBox(0f, 0.45f, -4.15f, 96f, 0.05f, 0.05f, 0.22f, 0.74f, 0.97f, 0.88f)
         roadStripesMesh = stripeBuilder.build()
 
-        // 3. Фонарные мачты вдоль автобана
         val poleBuilder = MeshBuilder()
         for (i in -5..5) {
             val px = i * 12.0f
-            poleBuilder.addBox(
-                cx = px, cy = 2.3f, cz = -4.5f,
-                sx = 0.14f, sy = 4.6f, sz = 0.14f,
-                r = 0.15f, g = 0.22f, b = 0.34f, a = 1f
-            )
-            poleBuilder.addBox(
-                cx = px, cy = 4.55f, cz = -3.6f,
-                sx = 0.12f, sy = 0.10f, sz = 1.9f,
-                r = 0.20f, g = 0.30f, b = 0.45f, a = 1f
-            )
+            poleBuilder.addBox(px, 2.3f, -4.6f, 0.14f, 4.6f, 0.14f, 0.15f, 0.22f, 0.34f, 1f)
+            poleBuilder.addBox(px, 4.55f, -3.7f, 0.12f, 0.10f, 1.9f, 0.22f, 0.32f, 0.48f, 1f)
         }
         lightPolesMesh = poleBuilder.build()
 
-        // 4. Небоскрёбы ночного мегаполиса на заднем плане
         val cityBuilder = MeshBuilder()
         val specs = listOf(
-            Triple(-22f, 2.6f, 6.5f),
-            Triple(-16f, 3.2f, 9.8f),
-            Triple(-10f, 2.4f, 5.8f),
-            Triple(-4f, 3.6f, 11.5f),
-            Triple(2f, 2.8f, 7.6f),
-            Triple(8f, 3.8f, 12.8f),
-            Triple(14f, 2.5f, 6.4f),
-            Triple(20f, 3.4f, 10.2f),
-            Triple(26f, 2.9f, 8.0f)
+            Triple(-26f, 2.8f, 7.2f),
+            Triple(-20f, 3.4f, 10.6f),
+            Triple(-14f, 2.5f, 6.2f),
+            Triple(-8f, 3.8f, 12.4f),
+            Triple(-2f, 2.9f, 8.2f),
+            Triple(4f, 4.0f, 13.5f),
+            Triple(10f, 2.7f, 6.8f),
+            Triple(16f, 3.6f, 11.2f),
+            Triple(22f, 3.1f, 8.8f),
+            Triple(28f, 3.7f, 12.0f)
         )
         specs.forEachIndexed { idx, (bx, bw, bh) ->
-            val zOff = -11f - (idx % 3) * 2.4f
-            cityBuilder.addBox(
-                cx = bx, cy = bh * 0.5f, cz = zOff,
-                sx = bw, sy = bh, sz = 2.6f,
-                r = 0.04f, g = 0.09f, b = 0.18f, a = 1f
-            )
+            val zOff = -11.5f - (idx % 3) * 2.5f
+            cityBuilder.addBox(bx, bh * 0.5f, zOff, bw, bh, 2.8f, 0.045f, 0.095f, 0.19f, 1f)
         }
         cityBuildingsMesh = cityBuilder.build()
     }
@@ -850,7 +835,7 @@ private class MeshBuffer(
 )
 
 private class MeshBuilder {
-    private val data = ArrayList<Float>(4096)
+    private val data = ArrayList<Float>(6144)
 
     fun addTriangle(
         p1: FloatArray, p2: FloatArray, p3: FloatArray,
@@ -866,7 +851,7 @@ private class MeshBuilder {
         var nx = uy * vz - uz * vy
         var ny = uz * vx - ux * vz
         var nz = ux * vy - uy * vx
-        val len = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-5f)
+        val len = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-5f)
         nx /= len
         ny /= len
         nz /= len
@@ -903,43 +888,41 @@ private class MeshBuilder {
         val p111 = floatArrayOf(cx + hx, cy + hy, cz + hz)
         val p011 = floatArrayOf(cx - hx, cy + hy, cz + hz)
 
-        // +Z (правый борт)
         addQuad(p001, p101, p111, p011, r, g, b, a)
-        // -Z (левый борт)
         addQuad(p100, p000, p010, p110, r, g, b, a)
-        // +Y (верх)
         addQuad(p011, p111, p110, p010, r, g, b, a)
-        // -Y (низ)
         addQuad(p000, p100, p101, p001, r, g, b, a)
-        // +X (перед)
         addQuad(p101, p100, p110, p111, r, g, b, a)
-        // -X (зад)
         addQuad(p000, p001, p011, p010, r, g, b, a)
     }
 
     /**
-     * Выдавливает 2D-профиль (список точек XY по часовой или против часовой стрелки) в объёмный 3D-меш по оси Z
-     * с фаской на боковинах для реалистичных световых переломов кузова.
+     * Скульптурная 3D-экструзия с реальным завалом бортов (Tumblehome), сужением ширины по высоте
+     * и выштампованной плечевой линией — формирует настоящую автомобильную пластику.
      */
-    fun addExtrudedProfile(
+    fun addSculptedExtrusion(
         pointsXY: List<Pair<Float, Float>>,
-        zHalf: Float,
-        bevelZ: Float = 0.06f,
-        bevelInset: Float = 0.03f,
+        zBottomHalf: Float,
+        zTopHalf: Float,
+        shoulderBoost: Float = 0.04f,
         r: Float, g: Float, b: Float, a: Float
     ) {
         if (pointsXY.size < 3) return
         val n = pointsXY.size
         var cx = 0f
         var cy = 0f
+        var minY = Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
         pointsXY.forEach { (x, y) ->
             cx += x
             cy += y
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
         }
         cx /= n
         cy /= n
+        val spanY = (maxY - minY).coerceAtLeast(0.01f)
 
-        // Убеждаемся, что обход против часовой стрелки (CCW) в плоскости XY
         var signedArea = 0f
         for (i in 0 until n) {
             val (x1, y1) = pointsXY[i]
@@ -948,63 +931,43 @@ private class MeshBuilder {
         }
         val pts = if (signedArea < 0f) pointsXY.asReversed() else pointsXY
 
-        val innerZ = (zHalf - bevelZ).coerceAtLeast(0.01f)
-        val outerPts = pts.map { (x, y) ->
-            val dx = cx - x
-            val dy = cy - y
-            val d = kotlin.math.sqrt(dx * dx + dy * dy).coerceAtLeast(1e-4f)
-            (x + (dx / d) * bevelInset) to (y + (dy / d) * bevelInset)
+        fun zHalfAt(y: Float): Float {
+            val t = ((y - minY) / spanY).coerceIn(0f, 1f)
+            val baseZ = zBottomHalf + (zTopHalf - zBottomHalf) * t
+            val archCurve = sin(t * PI).toFloat() * shoulderBoost
+            return (baseZ + archCurve).coerceAtLeast(0.02f)
         }
 
-        // Передняя (+Z) и задняя (-Z) крышки с фаской
-        val centerFront = floatArrayOf(cx, cy, zHalf)
-        val centerBack = floatArrayOf(cx, cy, -zHalf)
+        val centerFront = floatArrayOf(cx, cy, zHalfAt(cy))
+        val centerBack = floatArrayOf(cx, cy, -zHalfAt(cy))
 
         for (i in 0 until n) {
             val next = (i + 1) % n
             val (x1, y1) = pts[i]
             val (x2, y2) = pts[next]
-            val (ox1, oy1) = outerPts[i]
-            val (ox2, oy2) = outerPts[next]
+            val z1 = zHalfAt(y1)
+            val z2 = zHalfAt(y2)
 
-            // Крышка +Z
+            // Правый борт (+Z)
             addTriangle(
                 centerFront,
-                floatArrayOf(ox1, oy1, zHalf),
-                floatArrayOf(ox2, oy2, zHalf),
+                floatArrayOf(x1, y1, z1),
+                floatArrayOf(x2, y2, z2),
                 r, g, b, a
             )
-            // Скос фаски +Z
-            addQuad(
-                floatArrayOf(x1, y1, innerZ),
-                floatArrayOf(x2, y2, innerZ),
-                floatArrayOf(ox2, oy2, zHalf),
-                floatArrayOf(ox1, oy1, zHalf),
-                r, g, b, a
-            )
-
-            // Крышка -Z
+            // Левый борт (-Z)
             addTriangle(
                 centerBack,
-                floatArrayOf(ox2, oy2, -zHalf),
-                floatArrayOf(ox1, oy1, -zHalf),
+                floatArrayOf(x2, y2, -z2),
+                floatArrayOf(x1, y1, -z1),
                 r, g, b, a
             )
-            // Скос фаски -Z
+            // Верхняя / передняя / задняя оболочка (капот, крыша, бамперы)
             addQuad(
-                floatArrayOf(x2, y2, -innerZ),
-                floatArrayOf(x1, y1, -innerZ),
-                floatArrayOf(ox1, oy1, -zHalf),
-                floatArrayOf(ox2, oy2, -zHalf),
-                r, g, b, a
-            )
-
-            // Центральный торец (крыша / капот / бампер)
-            addQuad(
-                floatArrayOf(x1, y1, -innerZ),
-                floatArrayOf(x2, y2, -innerZ),
-                floatArrayOf(x2, y2, innerZ),
-                floatArrayOf(x1, y1, innerZ),
+                floatArrayOf(x1, y1, -z1),
+                floatArrayOf(x2, y2, -z2),
+                floatArrayOf(x2, y2, z2),
+                floatArrayOf(x1, y1, z1),
                 r, g, b, a
             )
         }
@@ -1044,9 +1007,8 @@ private object Vehicle3DMeshBuilder {
     fun buildWheelMeshes(): Pair<MeshBuffer, MeshBuffer> {
         val tireRim = MeshBuilder()
         val spokes = MeshBuilder()
-        val segs = 28
+        val segs = 32
 
-        // 1. Объёмная низкопрофильная шина (радиус 1.0, ширина по Z от -0.5 до +0.5)
         for (i in 0 until segs) {
             val a1 = (i * 2.0 * PI / segs).toFloat()
             val a2 = ((i + 1) * 2.0 * PI / segs).toFloat()
@@ -1056,59 +1018,62 @@ private object Vehicle3DMeshBuilder {
             val s2 = sin(a2)
 
             val rOuter = 1.0f
+            val rShoulder = 0.93f
             val rInner = 0.72f
             val zHalf = 0.48f
+            val zShoulder = 0.43f
 
-            // Беговая дорожка шины
+            // Беговая дорожка шины со скруглённым плечом
             tireRim.addQuad(
-                floatArrayOf(c1 * rOuter, s1 * rOuter, -zHalf),
-                floatArrayOf(c2 * rOuter, s2 * rOuter, -zHalf),
-                floatArrayOf(c2 * rOuter, s2 * rOuter, zHalf),
-                floatArrayOf(c1 * rOuter, s1 * rOuter, zHalf),
-                0.06f, 0.08f, 0.11f, 1f
+                floatArrayOf(c1 * rOuter, s1 * rOuter, -zShoulder),
+                floatArrayOf(c2 * rOuter, s2 * rOuter, -zShoulder),
+                floatArrayOf(c2 * rOuter, s2 * rOuter, zShoulder),
+                floatArrayOf(c1 * rOuter, s1 * rOuter, zShoulder),
+                0.055f, 0.075f, 0.11f, 1f
             )
-            // Внешняя боковина шины (+Z)
+            tireRim.addQuad(
+                floatArrayOf(c1 * rOuter, s1 * rOuter, zShoulder),
+                floatArrayOf(c2 * rOuter, s2 * rOuter, zShoulder),
+                floatArrayOf(c2 * rShoulder, s2 * rShoulder, zHalf),
+                floatArrayOf(c1 * rShoulder, s1 * rShoulder, zHalf),
+                0.08f, 0.10f, 0.15f, 1f
+            )
             tireRim.addQuad(
                 floatArrayOf(c1 * rInner, s1 * rInner, zHalf),
                 floatArrayOf(c2 * rInner, s2 * rInner, zHalf),
-                floatArrayOf(c2 * rOuter, s2 * rOuter, zHalf),
-                floatArrayOf(c1 * rOuter, s1 * rOuter, zHalf),
-                0.09f, 0.11f, 0.16f, 1f
+                floatArrayOf(c2 * rShoulder, s2 * rShoulder, zHalf),
+                floatArrayOf(c1 * rShoulder, s1 * rShoulder, zHalf),
+                0.095f, 0.12f, 0.17f, 1f
             )
-            // Внутренняя боковина шины (-Z)
             tireRim.addQuad(
                 floatArrayOf(c2 * rInner, s2 * rInner, -zHalf),
                 floatArrayOf(c1 * rInner, s1 * rInner, -zHalf),
-                floatArrayOf(c1 * rOuter, s1 * rOuter, -zHalf),
-                floatArrayOf(c2 * rOuter, s2 * rOuter, -zHalf),
-                0.06f, 0.08f, 0.11f, 1f
+                floatArrayOf(c1 * rOuter, s1 * rOuter, -zShoulder),
+                floatArrayOf(c2 * rOuter, s2 * rOuter, -zShoulder),
+                0.055f, 0.075f, 0.11f, 1f
             )
-            // Внутренняя чаша диска и полированный обод
+            // Вогнутый полированный обод (Concave Rim)
             tireRim.addQuad(
-                floatArrayOf(c1 * rInner, s1 * rInner, 0.18f),
-                floatArrayOf(c2 * rInner, s2 * rInner, 0.18f),
+                floatArrayOf(c1 * rInner, s1 * rInner, 0.16f),
+                floatArrayOf(c2 * rInner, s2 * rInner, 0.16f),
                 floatArrayOf(c2 * rInner, s2 * rInner, zHalf),
                 floatArrayOf(c1 * rInner, s1 * rInner, zHalf),
-                0.85f, 0.90f, 0.96f, 1f
+                0.86f, 0.91f, 0.97f, 1f
             )
-            // Тормозной диск (вентилируемый ротор)
-            val rRotor = 0.56f
+            // Вентилируемый тормозной диск
+            val rRotor = 0.57f
             tireRim.addTriangle(
-                floatArrayOf(0f, 0f, 0.24f),
-                floatArrayOf(c1 * rRotor, s1 * rRotor, 0.24f),
-                floatArrayOf(c2 * rRotor, s2 * rRotor, 0.24f),
-                0.42f, 0.48f, 0.56f, 1f
+                floatArrayOf(0f, 0f, 0.22f),
+                floatArrayOf(c1 * rRotor, s1 * rRotor, 0.22f),
+                floatArrayOf(c2 * rRotor, s2 * rRotor, 0.22f),
+                0.44f, 0.50f, 0.58f, 1f
             )
         }
 
-        // 2. Гоночный тормозной суппорт (Caliper)
-        tireRim.addBox(
-            cx = -0.38f, cy = 0.26f, cz = 0.30f,
-            sx = 0.24f, sy = 0.34f, sz = 0.16f,
-            r = 0.12f, g = 0.68f, b = 0.96f, a = 1f
-        )
+        // Многопоршневой тормозной суппорт
+        tireRim.addBox(-0.38f, 0.26f, 0.29f, 0.25f, 0.36f, 0.16f, 0.12f, 0.68f, 0.96f, 1f)
 
-        // 3. 5 сдвоенных 3D Y-образных спиц (вращаются)
+        // 5 сдвоенных 3D Y-образных спиц
         for (p in 0 until 5) {
             val baseAng = Math.toRadians((p * 72.0)).toFloat()
             val leftAng = Math.toRadians((p * 72.0 - 13.0)).toFloat()
@@ -1121,29 +1086,22 @@ private object Vehicle3DMeshBuilder {
             val rx = cos(rightAng) * 0.70f
             val ry = sin(rightAng) * 0.70f
 
-            // Левая ветвь Y-спицы
             spokes.addQuad(
-                floatArrayOf(sx - 0.03f, sy - 0.03f, 0.36f),
+                floatArrayOf(sx - 0.03f, sy - 0.03f, 0.34f),
                 floatArrayOf(lx - 0.025f, ly - 0.025f, 0.46f),
                 floatArrayOf(lx + 0.025f, ly + 0.025f, 0.46f),
-                floatArrayOf(sx + 0.03f, sy + 0.03f, 0.36f),
+                floatArrayOf(sx + 0.03f, sy + 0.03f, 0.34f),
                 0.96f, 0.98f, 1.0f, 1f
             )
-            // Правая ветвь Y-спицы
             spokes.addQuad(
-                floatArrayOf(sx - 0.03f, sy - 0.03f, 0.36f),
+                floatArrayOf(sx - 0.03f, sy - 0.03f, 0.34f),
                 floatArrayOf(rx - 0.025f, ry - 0.025f, 0.46f),
                 floatArrayOf(rx + 0.025f, ry + 0.025f, 0.46f),
-                floatArrayOf(sx + 0.03f, sy + 0.03f, 0.36f),
+                floatArrayOf(sx + 0.03f, sy + 0.03f, 0.34f),
                 0.92f, 0.96f, 1.0f, 1f
             )
         }
-        // Центральный колпачок ступицы
-        spokes.addBox(
-            cx = 0f, cy = 0f, cz = 0.38f,
-            sx = 0.26f, sy = 0.26f, sz = 0.14f,
-            r = 0.08f, g = 0.12f, b = 0.20f, a = 1f
-        )
+        spokes.addBox(0f, 0f, 0.36f, 0.27f, 0.27f, 0.14f, 0.08f, 0.12f, 0.20f, 1f)
 
         return tireRim.build() to spokes.build()
     }
@@ -1152,85 +1110,92 @@ private object Vehicle3DMeshBuilder {
         val body = MeshBuilder()
         val glow = MeshBuilder()
 
-        // Перламутрово-белый студийный цвет кузова
         val pr = 0.95f
         val pg = 0.97f
         val pb = 1.00f
 
-        // Тонированное стекло с глубоким сине-графитовым оттенком
-        val gr = 0.08f
-        val gg = 0.16f
-        val gb = 0.28f
-        val ga = 0.84f
+        val gr = 0.07f
+        val gg = 0.15f
+        val gb = 0.26f
+        val ga = 0.85f
 
-        fun addArchAndLights(
+        fun addFrontAndRearDetails(
             rearWheelX: Float,
             frontWheelX: Float,
             wheelY: Float,
             wheelR: Float,
             zHalf: Float,
-            headX: Float,
+            frontX: Float,
+            frontLowY: Float,
             headY: Float,
-            tailX: Float,
+            rearX: Float,
             tailY: Float,
             mirrorX: Float,
             mirrorY: Float
         ) {
-            // Тёмные внутренние ниши колёсных арок (Wheel Wells)
-            body.addBox(rearWheelX, wheelY + wheelR * 0.25f, 0f, wheelR * 2.25f, wheelR * 1.3f, zHalf * 1.94f, 0.02f, 0.03f, 0.05f, 1f)
-            body.addBox(frontWheelX, wheelY + wheelR * 0.25f, 0f, wheelR * 2.25f, wheelR * 1.3f, zHalf * 1.94f, 0.02f, 0.03f, 0.05f, 1f)
+            // Глубокие тёмные ниши колёсных арок + выштампованные расширители крыльев
+            body.addBox(rearWheelX, wheelY + wheelR * 0.24f, 0f, wheelR * 2.26f, wheelR * 1.32f, zHalf * 1.92f, 0.02f, 0.03f, 0.05f, 1f)
+            body.addBox(frontWheelX, wheelY + wheelR * 0.24f, 0f, wheelR * 2.26f, wheelR * 1.32f, zHalf * 1.92f, 0.02f, 0.03f, 0.05f, 1f)
 
-            // Чёрный аэродинамический сплиттер и пороги
-            body.addBox((rearWheelX + frontWheelX) * 0.5f, wheelY - wheelR * 0.18f, 0f, (frontWheelX - rearWheelX) * 1.45f, 0.08f, zHalf * 1.98f, 0.04f, 0.06f, 0.10f, 1f)
+            // Карбоновый передний сплиттер, боковые юбки и задний диффузор
+            body.addBox((rearWheelX + frontWheelX) * 0.5f, wheelY - wheelR * 0.20f, 0f, (frontX - rearX) * 0.98f, 0.075f, zHalf * 1.98f, 0.04f, 0.06f, 0.10f, 1f)
 
-            // Боковые 3D-зеркала на стойках
-            body.addBox(mirrorX, mirrorY, zHalf + 0.10f, 0.18f, 0.09f, 0.18f, pr, pg, pb, 1f)
-            body.addBox(mirrorX, mirrorY, -zHalf - 0.10f, 0.18f, 0.09f, 0.18f, pr, pg, pb, 1f)
+            // Решётка радиатора с хромированной рамкой
+            body.addBox(frontX + 0.01f, frontLowY + 0.12f, 0f, 0.04f, 0.18f, zHalf * 1.02f, 0.82f, 0.88f, 0.95f, 1f)
+            body.addBox(frontX + 0.02f, frontLowY + 0.12f, 0f, 0.04f, 0.14f, zHalf * 0.94f, 0.04f, 0.06f, 0.10f, 1f)
 
-            // Передние матричные LED-фары (левая и правая) + 3D-конусы света на асфальте
-            glow.addBox(headX, headY, zHalf * 0.68f, 0.12f, 0.08f, 0.34f, 0.85f, 0.96f, 1.0f, 1f)
-            glow.addBox(headX, headY, -zHalf * 0.68f, 0.12f, 0.08f, 0.34f, 0.85f, 0.96f, 1.0f, 1f)
+            // Боковые воздухозаборники в переднем бампере
+            body.addBox(frontX - 0.02f, frontLowY + 0.10f, zHalf * 0.72f, 0.08f, 0.13f, zHalf * 0.34f, 0.03f, 0.05f, 0.09f, 1f)
+            body.addBox(frontX - 0.02f, frontLowY + 0.10f, -zHalf * 0.72f, 0.08f, 0.13f, zHalf * 0.34f, 0.03f, 0.05f, 0.09f, 1f)
 
-            // Объёмные конусы ближнего света на дороге
+            // Двойные хромированные патрубки выхлопа сзади
+            body.addBox(rearX - 0.02f, wheelY - wheelR * 0.14f, zHalf * 0.56f, 0.10f, 0.065f, 0.16f, 0.85f, 0.90f, 0.96f, 1f)
+            body.addBox(rearX - 0.02f, wheelY - wheelR * 0.14f, -zHalf * 0.56f, 0.10f, 0.065f, 0.16f, 0.85f, 0.90f, 0.96f, 1f)
+
+            // Аэродинамические боковые зеркала
+            body.addBox(mirrorX, mirrorY, zHalf + 0.08f, 0.19f, 0.085f, 0.18f, pr, pg, pb, 1f)
+            body.addBox(mirrorX, mirrorY, -zHalf - 0.08f, 0.19f, 0.085f, 0.18f, pr, pg, pb, 1f)
+
+            // Матричные LED-фары + световод ДХО + конусы света на дороге
+            glow.addBox(frontX - 0.02f, headY, zHalf * 0.68f, 0.12f, 0.075f, 0.36f, 0.85f, 0.96f, 1.0f, 1f)
+            glow.addBox(frontX - 0.02f, headY, -zHalf * 0.68f, 0.12f, 0.075f, 0.36f, 0.85f, 0.96f, 1.0f, 1f)
+
             glow.addQuad(
-                floatArrayOf(headX + 0.05f, headY - 0.02f, zHalf * 0.55f),
-                floatArrayOf(headX + 4.8f, 0.02f, zHalf * 1.35f),
-                floatArrayOf(headX + 4.8f, 0.02f, -zHalf * 1.35f),
-                floatArrayOf(headX + 0.05f, headY - 0.02f, -zHalf * 0.55f),
-                0.45f, 0.82f, 1.0f, 0.22f
+                floatArrayOf(frontX + 0.04f, headY - 0.02f, zHalf * 0.56f),
+                floatArrayOf(frontX + 5.2f, 0.02f, zHalf * 1.42f),
+                floatArrayOf(frontX + 5.2f, 0.02f, -zHalf * 1.42f),
+                floatArrayOf(frontX + 0.04f, headY - 0.02f, -zHalf * 0.56f),
+                0.45f, 0.84f, 1.0f, 0.24f
             )
 
-            // Задние неоново-красные LED-фонари
-            glow.addBox(tailX, tailY, zHalf * 0.66f, 0.10f, 0.09f, 0.36f, 1.0f, 0.16f, 0.20f, 1f)
-            glow.addBox(tailX, tailY, -zHalf * 0.66f, 0.10f, 0.09f, 0.36f, 1.0f, 0.16f, 0.20f, 1f)
+            // Задние неоново-рубиновые LED-фонари
+            glow.addBox(rearX + 0.01f, tailY, zHalf * 0.66f, 0.10f, 0.085f, 0.38f, 1.0f, 0.15f, 0.20f, 1f)
+            glow.addBox(rearX + 0.01f, tailY, -zHalf * 0.66f, 0.10f, 0.085f, 0.38f, 1.0f, 0.15f, 0.20f, 1f)
         }
 
         val wheels = when (bodyType) {
             VehicleBodyType.MOTORCYCLE -> {
                 val r = 0.34f
-                // Рама и двигатель спортбайка
                 body.addBox(0.0f, 0.52f, 0f, 0.95f, 0.36f, 0.34f, 0.08f, 0.10f, 0.15f, 1f)
-                // Обтекатель
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(
-                        -0.85f to 0.72f,
+                        -0.86f to 0.72f,
                         -0.30f to 0.64f,
-                        0.05f to 0.88f,
-                        0.45f to 0.86f,
-                        0.82f to 0.68f,
+                        0.05f to 0.89f,
+                        0.46f to 0.87f,
+                        0.84f to 0.68f,
                         0.56f to 0.38f,
                         -0.12f to 0.38f
                     ),
-                    zHalf = 0.22f, bevelZ = 0.06f, bevelInset = 0.03f,
+                    zBottomHalf = 0.14f, zTopHalf = 0.22f, shoulderBoost = 0.05f,
                     r = pr, g = pg, b = pb, a = 1f
                 )
-                // Ветровой щиток и шлем пилота
-                body.addExtrudedProfile(
-                    listOf(0.38f to 0.86f, 0.62f to 1.06f, 0.74f to 0.76f),
-                    zHalf = 0.16f, r = gr, g = gg, b = gb, a = ga
+                body.addSculptedExtrusion(
+                    listOf(0.38f to 0.86f, 0.62f to 1.07f, 0.75f to 0.76f),
+                    zBottomHalf = 0.16f, zTopHalf = 0.10f, shoulderBoost = 0.02f,
+                    r = gr, g = gg, b = gb, a = ga
                 )
                 body.addBox(0.08f, 1.08f, 0f, 0.28f, 0.26f, 0.24f, 0.06f, 0.09f, 0.14f, 1f)
-                // Вилка и глушитель
                 body.addBox(0.64f, 0.56f, 0f, 0.10f, 0.52f, 0.24f, 0.95f, 0.75f, 0.20f, 1f)
                 body.addBox(-0.58f, 0.48f, 0.20f, 0.65f, 0.10f, 0.10f, 0.78f, 0.84f, 0.92f, 1f)
 
@@ -1245,42 +1210,43 @@ private object Vehicle3DMeshBuilder {
 
             VehicleBodyType.SEDAN -> {
                 val r = 0.34f
-                val zH = 0.88f
-                // Нижний силовой корпус седана
-                body.addExtrudedProfile(
+                val zH = 0.90f
+                // Скульптурный нижний пояс с завалом и плечевой выштамповкой
+                body.addSculptedExtrusion(
                     listOf(
-                        -2.05f to 0.32f,
+                        -2.06f to 0.32f,
                         -2.02f to 0.74f,
-                        -1.45f to 0.78f,
-                        0.92f to 0.78f,
+                        -1.45f to 0.79f,
+                        0.92f to 0.79f,
                         1.98f to 0.66f,
-                        2.05f to 0.44f,
+                        2.06f to 0.44f,
                         1.98f to 0.28f
                     ),
-                    zHalf = zH, r = pr, g = pg, b = pb, a = 1f
+                    zBottomHalf = zH * 0.96f, zTopHalf = zH * 0.90f, shoulderBoost = 0.05f,
+                    r = pr, g = pg, b = pb, a = 1f
                 )
-                // Стойки и крыша
-                body.addExtrudedProfile(
+                // Сужающаяся кверху кабина (Tumblehome)
+                body.addSculptedExtrusion(
                     listOf(
                         -1.42f to 0.78f,
                         -0.84f to 1.24f,
                         0.16f to 1.24f,
                         0.90f to 0.78f
                     ),
-                    zHalf = zH * 0.84f, r = pr, g = pg, b = pb, a = 1f
+                    zBottomHalf = zH * 0.86f, zTopHalf = zH * 0.68f, shoulderBoost = 0.02f,
+                    r = pr, g = pg, b = pb, a = 1f
                 )
-                // Панорамное остекление
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(
                         -1.36f to 0.79f,
                         -0.81f to 1.20f,
                         0.14f to 1.20f,
                         0.85f to 0.79f
                     ),
-                    zHalf = zH * 0.86f, bevelZ = 0.03f, bevelInset = 0.01f,
+                    zBottomHalf = zH * 0.88f, zTopHalf = zH * 0.70f, shoulderBoost = 0.02f,
                     r = gr, g = gg, b = gb, a = ga
                 )
-                addArchAndLights(-1.26f, 1.30f, r, r, zH, 2.02f, 0.58f, -2.04f, 0.68f, 0.66f, 0.82f)
+                addFrontAndRearDetails(-1.26f, 1.30f, r, r, zH, 2.04f, 0.32f, 0.58f, -2.05f, 0.68f, 0.66f, 0.82f)
                 listOf(
                     WheelMount(-1.26f, r, zH * 0.94f, r, 0.28f),
                     WheelMount(-1.26f, r, -zH * 0.94f, r, 0.28f),
@@ -1291,28 +1257,27 @@ private object Vehicle3DMeshBuilder {
 
             VehicleBodyType.COUPE -> {
                 val r = 0.35f
-                val zH = 0.92f
-                // Низкий широкий супер-родстер / кабриолет
-                body.addExtrudedProfile(
+                val zH = 0.94f
+                body.addSculptedExtrusion(
                     listOf(
-                        -2.02f to 0.30f,
-                        -1.95f to 0.74f,
-                        0.88f to 0.76f,
+                        -2.04f to 0.30f,
+                        -1.96f to 0.75f,
+                        0.88f to 0.77f,
                         2.02f to 0.58f,
-                        2.08f to 0.38f,
+                        2.10f to 0.38f,
                         2.00f to 0.26f
                     ),
-                    zHalf = zH, r = pr, g = pg, b = pb, a = 1f
+                    zBottomHalf = zH * 0.98f, zTopHalf = zH * 0.90f, shoulderBoost = 0.06f,
+                    r = pr, g = pg, b = pb, a = 1f
                 )
-                // Спортивные ковши и дуги безопасности в открытом кокпите
                 body.addBox(-0.35f, 0.92f, 0.38f, 0.24f, 0.32f, 0.26f, 0.08f, 0.11f, 0.18f, 1f)
                 body.addBox(-0.35f, 0.92f, -0.38f, 0.24f, 0.32f, 0.26f, 0.08f, 0.11f, 0.18f, 1f)
-                // Наклонное лобовое стекло
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(0.24f to 0.76f, 0.34f to 1.14f, 0.86f to 0.76f),
-                    zHalf = zH * 0.82f, r = gr, g = gg, b = gb, a = ga
+                    zBottomHalf = zH * 0.84f, zTopHalf = zH * 0.68f, shoulderBoost = 0.02f,
+                    r = gr, g = gg, b = gb, a = ga
                 )
-                addArchAndLights(-1.24f, 1.32f, r, r, zH, 2.04f, 0.52f, -1.98f, 0.68f, 0.62f, 0.80f)
+                addFrontAndRearDetails(-1.24f, 1.32f, r, r, zH, 2.08f, 0.28f, 0.52f, -2.02f, 0.68f, 0.62f, 0.80f)
                 listOf(
                     WheelMount(-1.24f, r, zH * 0.95f, r, 0.32f),
                     WheelMount(-1.24f, r, -zH * 0.95f, r, 0.32f),
@@ -1323,10 +1288,10 @@ private object Vehicle3DMeshBuilder {
 
             VehicleBodyType.HATCHBACK_5D -> {
                 val r = 0.33f
-                val zH = 0.86f
-                body.addExtrudedProfile(
+                val zH = 0.88f
+                body.addSculptedExtrusion(
                     listOf(
-                        -1.82f to 0.32f,
+                        -1.84f to 0.32f,
                         -1.64f to 1.22f,
                         0.12f to 1.24f,
                         0.88f to 0.78f,
@@ -1334,18 +1299,20 @@ private object Vehicle3DMeshBuilder {
                         1.94f to 0.42f,
                         1.86f to 0.28f
                     ),
-                    zHalf = zH, r = pr, g = pg, b = pb, a = 1f
+                    zBottomHalf = zH * 0.96f, zTopHalf = zH * 0.72f, shoulderBoost = 0.06f,
+                    r = pr, g = pg, b = pb, a = 1f
                 )
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(
                         -1.48f to 0.80f,
                         -1.40f to 1.18f,
                         0.08f to 1.19f,
                         0.82f to 0.80f
                     ),
-                    zHalf = zH * 0.88f, r = gr, g = gg, b = gb, a = ga
+                    zBottomHalf = zH * 0.88f, zTopHalf = zH * 0.74f, shoulderBoost = 0.02f,
+                    r = gr, g = gg, b = gb, a = ga
                 )
-                addArchAndLights(-1.14f, 1.22f, r, r, zH, 1.90f, 0.56f, -1.76f, 0.78f, 0.62f, 0.82f)
+                addFrontAndRearDetails(-1.14f, 1.22f, r, r, zH, 1.92f, 0.30f, 0.56f, -1.80f, 0.78f, 0.62f, 0.82f)
                 listOf(
                     WheelMount(-1.14f, r, zH * 0.94f, r, 0.27f),
                     WheelMount(-1.14f, r, -zH * 0.94f, r, 0.27f),
@@ -1356,10 +1323,10 @@ private object Vehicle3DMeshBuilder {
 
             VehicleBodyType.HATCHBACK_3D -> {
                 val r = 0.34f
-                val zH = 0.88f
-                body.addExtrudedProfile(
+                val zH = 0.90f
+                body.addSculptedExtrusion(
                     listOf(
-                        -1.74f to 0.32f,
+                        -1.76f to 0.32f,
                         -1.50f to 1.20f,
                         0.18f to 1.22f,
                         0.92f to 0.76f,
@@ -1367,20 +1334,21 @@ private object Vehicle3DMeshBuilder {
                         1.94f to 0.40f,
                         1.86f to 0.28f
                     ),
-                    zHalf = zH, r = pr, g = pg, b = pb, a = 1f
+                    zBottomHalf = zH * 0.98f, zTopHalf = zH * 0.72f, shoulderBoost = 0.06f,
+                    r = pr, g = pg, b = pb, a = 1f
                 )
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(
                         -1.32f to 0.79f,
                         -1.15f to 1.16f,
                         0.14f to 1.18f,
                         0.86f to 0.79f
                     ),
-                    zHalf = zH * 0.88f, r = gr, g = gg, b = gb, a = ga
+                    zBottomHalf = zH * 0.88f, zTopHalf = zH * 0.74f, shoulderBoost = 0.02f,
+                    r = gr, g = gg, b = gb, a = ga
                 )
-                // Спойлер над задней дверью
-                body.addBox(-1.54f, 1.22f, 0f, 0.24f, 0.05f, zH * 1.65f, 0.05f, 0.08f, 0.14f, 1f)
-                addArchAndLights(-1.08f, 1.22f, r, r, zH, 1.90f, 0.55f, -1.68f, 0.78f, 0.66f, 0.82f)
+                body.addBox(-1.54f, 1.22f, 0f, 0.24f, 0.05f, zH * 1.45f, 0.05f, 0.08f, 0.14f, 1f)
+                addFrontAndRearDetails(-1.08f, 1.22f, r, r, zH, 1.92f, 0.30f, 0.55f, -1.72f, 0.78f, 0.66f, 0.82f)
                 listOf(
                     WheelMount(-1.08f, r, zH * 0.95f, r, 0.29f),
                     WheelMount(-1.08f, r, -zH * 0.95f, r, 0.29f),
@@ -1391,8 +1359,8 @@ private object Vehicle3DMeshBuilder {
 
             VehicleBodyType.WAGON -> {
                 val r = 0.34f
-                val zH = 0.88f
-                body.addExtrudedProfile(
+                val zH = 0.90f
+                body.addSculptedExtrusion(
                     listOf(
                         -2.06f to 0.32f,
                         -1.92f to 1.22f,
@@ -1402,22 +1370,23 @@ private object Vehicle3DMeshBuilder {
                         2.04f to 0.44f,
                         1.96f to 0.28f
                     ),
-                    zHalf = zH, r = pr, g = pg, b = pb, a = 1f
+                    zBottomHalf = zH * 0.96f, zTopHalf = zH * 0.72f, shoulderBoost = 0.06f,
+                    r = pr, g = pg, b = pb, a = 1f
                 )
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(
                         -1.80f to 0.80f,
                         -1.72f to 1.18f,
                         0.14f to 1.19f,
                         0.86f to 0.80f
                     ),
-                    zHalf = zH * 0.88f, r = gr, g = gg, b = gb, a = ga
+                    zBottomHalf = zH * 0.88f, zTopHalf = zH * 0.74f, shoulderBoost = 0.02f,
+                    r = gr, g = gg, b = gb, a = ga
                 )
-                // Рейлинги
-                body.addBox(-0.85f, 1.27f, zH * 0.68f, 1.85f, 0.04f, 0.05f, 0.85f, 0.90f, 0.96f, 1f)
-                body.addBox(-0.85f, 1.27f, -zH * 0.68f, 1.85f, 0.04f, 0.05f, 0.85f, 0.90f, 0.96f, 1f)
+                body.addBox(-0.85f, 1.26f, zH * 0.62f, 1.85f, 0.04f, 0.05f, 0.85f, 0.90f, 0.96f, 1f)
+                body.addBox(-0.85f, 1.26f, -zH * 0.62f, 1.85f, 0.04f, 0.05f, 0.85f, 0.90f, 0.96f, 1f)
 
-                addArchAndLights(-1.28f, 1.30f, r, r, zH, 2.00f, 0.58f, -2.02f, 0.76f, 0.68f, 0.82f)
+                addFrontAndRearDetails(-1.28f, 1.30f, r, r, zH, 2.02f, 0.32f, 0.58f, -2.04f, 0.76f, 0.68f, 0.82f)
                 listOf(
                     WheelMount(-1.28f, r, zH * 0.94f, r, 0.28f),
                     WheelMount(-1.28f, r, -zH * 0.94f, r, 0.28f),
@@ -1428,8 +1397,8 @@ private object Vehicle3DMeshBuilder {
 
             VehicleBodyType.CROSSOVER -> {
                 val r = 0.38f
-                val zH = 0.92f
-                body.addExtrudedProfile(
+                val zH = 0.94f
+                body.addSculptedExtrusion(
                     listOf(
                         -1.96f to 0.38f,
                         -1.78f to 1.34f,
@@ -1439,18 +1408,20 @@ private object Vehicle3DMeshBuilder {
                         2.02f to 0.50f,
                         1.94f to 0.34f
                     ),
-                    zHalf = zH, r = pr, g = pg, b = pb, a = 1f
+                    zBottomHalf = zH * 0.98f, zTopHalf = zH * 0.74f, shoulderBoost = 0.06f,
+                    r = pr, g = pg, b = pb, a = 1f
                 )
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(
                         -1.64f to 0.90f,
                         -1.56f to 1.29f,
                         0.14f to 1.30f,
                         0.88f to 0.90f
                     ),
-                    zHalf = zH * 0.88f, r = gr, g = gg, b = gb, a = ga
+                    zBottomHalf = zH * 0.88f, zTopHalf = zH * 0.75f, shoulderBoost = 0.02f,
+                    r = gr, g = gg, b = gb, a = ga
                 )
-                addArchAndLights(-1.22f, 1.28f, r, r, zH, 1.98f, 0.66f, -1.92f, 0.84f, 0.68f, 0.92f)
+                addFrontAndRearDetails(-1.22f, 1.28f, r, r, zH, 2.00f, 0.38f, 0.66f, -1.94f, 0.84f, 0.68f, 0.92f)
                 listOf(
                     WheelMount(-1.22f, r, zH * 0.95f, r, 0.30f),
                     WheelMount(-1.22f, r, -zH * 0.95f, r, 0.30f),
@@ -1461,8 +1432,8 @@ private object Vehicle3DMeshBuilder {
 
             VehicleBodyType.SUV -> {
                 val r = 0.42f
-                val zH = 0.96f
-                body.addExtrudedProfile(
+                val zH = 0.98f
+                body.addSculptedExtrusion(
                     listOf(
                         -1.96f to 0.42f,
                         -1.88f to 1.48f,
@@ -1471,20 +1442,21 @@ private object Vehicle3DMeshBuilder {
                         2.00f to 0.90f,
                         2.04f to 0.44f
                     ),
-                    zHalf = zH, r = pr, g = pg, b = pb, a = 1f
+                    zBottomHalf = zH * 0.98f, zTopHalf = zH * 0.80f, shoulderBoost = 0.05f,
+                    r = pr, g = pg, b = pb, a = 1f
                 )
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(
                         -1.74f to 0.98f,
                         -1.70f to 1.40f,
                         0.22f to 1.40f,
                         0.86f to 0.98f
                     ),
-                    zHalf = zH * 0.88f, r = gr, g = gg, b = gb, a = ga
+                    zBottomHalf = zH * 0.90f, zTopHalf = zH * 0.81f, shoulderBoost = 0.02f,
+                    r = gr, g = gg, b = gb, a = ga
                 )
-                // Кофр запасного колеса сзади
                 body.addBox(-2.06f, 0.96f, 0f, 0.22f, 0.68f, 0.68f, pr, pg, pb, 1f)
-                addArchAndLights(-1.22f, 1.32f, r, r, zH, 2.02f, 0.78f, -1.94f, 0.92f, 0.68f, 1.00f)
+                addFrontAndRearDetails(-1.22f, 1.32f, r, r, zH, 2.02f, 0.46f, 0.78f, -1.94f, 0.92f, 0.68f, 1.00f)
                 listOf(
                     WheelMount(-1.22f, r, zH * 0.96f, r, 0.33f),
                     WheelMount(-1.22f, r, -zH * 0.96f, r, 0.33f),
@@ -1495,8 +1467,8 @@ private object Vehicle3DMeshBuilder {
 
             VehicleBodyType.PICKUP -> {
                 val r = 0.41f
-                val zH = 0.95f
-                body.addExtrudedProfile(
+                val zH = 0.96f
+                body.addSculptedExtrusion(
                     listOf(
                         -2.08f to 0.42f,
                         -2.04f to 0.96f,
@@ -1507,22 +1479,23 @@ private object Vehicle3DMeshBuilder {
                         2.04f to 0.90f,
                         2.06f to 0.44f
                     ),
-                    zHalf = zH, r = pr, g = pg, b = pb, a = 1f
+                    zBottomHalf = zH * 0.98f, zTopHalf = zH * 0.82f, shoulderBoost = 0.05f,
+                    r = pr, g = pg, b = pb, a = 1f
                 )
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(
                         -0.46f to 0.98f,
                         -0.44f to 1.38f,
                         0.42f to 1.38f,
                         0.96f to 0.98f
                     ),
-                    zHalf = zH * 0.88f, r = gr, g = gg, b = gb, a = ga
+                    zBottomHalf = zH * 0.90f, zTopHalf = zH * 0.82f, shoulderBoost = 0.02f,
+                    r = gr, g = gg, b = gb, a = ga
                 )
-                // Дуга безопасности
-                body.addBox(-0.68f, 1.22f, zH * 0.82f, 0.14f, 0.52f, 0.10f, 0.85f, 0.90f, 0.96f, 1f)
-                body.addBox(-0.68f, 1.22f, -zH * 0.82f, 0.14f, 0.52f, 0.10f, 0.85f, 0.90f, 0.96f, 1f)
+                body.addBox(-0.68f, 1.22f, zH * 0.80f, 0.14f, 0.52f, 0.10f, 0.85f, 0.90f, 0.96f, 1f)
+                body.addBox(-0.68f, 1.22f, -zH * 0.80f, 0.14f, 0.52f, 0.10f, 0.85f, 0.90f, 0.96f, 1f)
 
-                addArchAndLights(-1.32f, 1.36f, r, r, zH, 2.04f, 0.78f, -2.06f, 0.84f, 0.78f, 1.00f)
+                addFrontAndRearDetails(-1.32f, 1.36f, r, r, zH, 2.04f, 0.46f, 0.78f, -2.06f, 0.84f, 0.78f, 1.00f)
                 listOf(
                     WheelMount(-1.32f, r, zH * 0.96f, r, 0.32f),
                     WheelMount(-1.32f, r, -zH * 0.96f, r, 0.32f),
@@ -1533,8 +1506,8 @@ private object Vehicle3DMeshBuilder {
 
             VehicleBodyType.MINIVAN -> {
                 val r = 0.35f
-                val zH = 0.92f
-                body.addExtrudedProfile(
+                val zH = 0.94f
+                body.addSculptedExtrusion(
                     listOf(
                         -2.02f to 0.34f,
                         -1.92f to 1.38f,
@@ -1544,18 +1517,20 @@ private object Vehicle3DMeshBuilder {
                         2.02f to 0.44f,
                         1.96f to 0.30f
                     ),
-                    zHalf = zH, r = pr, g = pg, b = pb, a = 1f
+                    zBottomHalf = zH * 0.98f, zTopHalf = zH * 0.78f, shoulderBoost = 0.05f,
+                    r = pr, g = pg, b = pb, a = 1f
                 )
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(
                         -1.78f to 0.88f,
                         -1.74f to 1.32f,
                         0.44f to 1.33f,
                         1.34f to 0.88f
                     ),
-                    zHalf = zH * 0.88f, r = gr, g = gg, b = gb, a = ga
+                    zBottomHalf = zH * 0.90f, zTopHalf = zH * 0.79f, shoulderBoost = 0.02f,
+                    r = gr, g = gg, b = gb, a = ga
                 )
-                addArchAndLights(-1.26f, 1.32f, r, r, zH, 2.00f, 0.62f, -1.98f, 0.84f, 1.06f, 0.90f)
+                addFrontAndRearDetails(-1.26f, 1.32f, r, r, zH, 2.00f, 0.34f, 0.62f, -1.98f, 0.84f, 1.06f, 0.90f)
                 listOf(
                     WheelMount(-1.26f, r, zH * 0.94f, r, 0.28f),
                     WheelMount(-1.26f, r, -zH * 0.94f, r, 0.28f),
@@ -1567,7 +1542,7 @@ private object Vehicle3DMeshBuilder {
             VehicleBodyType.CAMPER -> {
                 val r = 0.36f
                 val zH = 0.98f
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(
                         -2.08f to 0.36f,
                         -2.08f to 1.72f,
@@ -1578,18 +1553,19 @@ private object Vehicle3DMeshBuilder {
                         2.04f to 0.78f,
                         2.06f to 0.36f
                     ),
-                    zHalf = zH, r = pr, g = pg, b = pb, a = 1f
+                    zBottomHalf = zH, zTopHalf = zH * 0.90f, shoulderBoost = 0.03f,
+                    r = pr, g = pg, b = pb, a = 1f
                 )
-                // Жилые окна и кабина
-                body.addBox(-1.25f, 1.24f, zH + 0.01f, 0.72f, 0.36f, 0.04f, gr, gg, gb, ga)
-                body.addBox(-0.25f, 1.24f, zH + 0.01f, 0.68f, 0.36f, 0.04f, gr, gg, gb, ga)
-                body.addBox(-1.25f, 1.24f, -zH - 0.01f, 0.72f, 0.36f, 0.04f, gr, gg, gb, ga)
-                body.addBox(-0.25f, 1.24f, -zH - 0.01f, 0.68f, 0.36f, 0.04f, gr, gg, gb, ga)
-                body.addExtrudedProfile(
+                body.addBox(-1.25f, 1.24f, zH * 0.96f, 0.72f, 0.36f, 0.04f, gr, gg, gb, ga)
+                body.addBox(-0.25f, 1.24f, zH * 0.96f, 0.68f, 0.36f, 0.04f, gr, gg, gb, ga)
+                body.addBox(-1.25f, 1.24f, -zH * 0.96f, 0.72f, 0.36f, 0.04f, gr, gg, gb, ga)
+                body.addBox(-0.25f, 1.24f, -zH * 0.96f, 0.68f, 0.36f, 0.04f, gr, gg, gb, ga)
+                body.addSculptedExtrusion(
                     listOf(0.84f to 0.92f, 0.84f to 1.34f, 1.12f to 1.34f, 1.46f to 0.92f),
-                    zHalf = zH * 0.88f, r = gr, g = gg, b = gb, a = ga
+                    zBottomHalf = zH * 0.92f, zTopHalf = zH * 0.84f, shoulderBoost = 0.01f,
+                    r = gr, g = gg, b = gb, a = ga
                 )
-                addArchAndLights(-1.28f, 1.36f, r, r, zH, 2.04f, 0.66f, -2.08f, 0.76f, 1.24f, 0.96f)
+                addFrontAndRearDetails(-1.28f, 1.36f, r, r, zH, 2.04f, 0.38f, 0.66f, -2.08f, 0.76f, 1.24f, 0.96f)
                 listOf(
                     WheelMount(-1.28f, r, zH * 0.94f, r, 0.29f),
                     WheelMount(-1.28f, r, -zH * 0.94f, r, 0.29f),
@@ -1601,14 +1577,11 @@ private object Vehicle3DMeshBuilder {
             VehicleBodyType.TRACTOR_TRUCK -> {
                 val r = 0.38f
                 val zH = 0.98f
-                // Рама и седло
                 body.addBox(-0.85f, 0.54f, 0f, 2.25f, 0.22f, 0.86f, 0.06f, 0.09f, 0.15f, 1f)
                 body.addBox(-1.12f, 0.70f, 0f, 0.62f, 0.12f, 0.72f, 0.65f, 0.72f, 0.82f, 1f)
-                // Топливные баки
                 body.addBox(0.10f, 0.52f, zH * 0.84f, 0.74f, 0.32f, 0.32f, 0.88f, 0.92f, 0.98f, 1f)
                 body.addBox(0.10f, 0.52f, -zH * 0.84f, 0.74f, 0.32f, 0.32f, 0.88f, 0.92f, 0.98f, 1f)
-                // Кабина тягача
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(
                         0.12f to 0.44f,
                         0.12f to 1.84f,
@@ -1617,18 +1590,20 @@ private object Vehicle3DMeshBuilder {
                         1.98f to 0.92f,
                         1.98f to 0.42f
                     ),
-                    zHalf = zH, r = pr, g = pg, b = pb, a = 1f
+                    zBottomHalf = zH, zTopHalf = zH * 0.86f, shoulderBoost = 0.04f,
+                    r = pr, g = pg, b = pb, a = 1f
                 )
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(
                         0.76f to 1.00f,
                         0.76f to 1.48f,
                         1.64f to 1.48f,
                         1.90f to 1.00f
                     ),
-                    zHalf = zH * 0.92f, r = gr, g = gg, b = gb, a = ga
+                    zBottomHalf = zH * 0.94f, zTopHalf = zH * 0.88f, shoulderBoost = 0.02f,
+                    r = gr, g = gg, b = gb, a = ga
                 )
-                addArchAndLights(-1.45f, 1.42f, r, r, zH, 1.98f, 0.64f, -1.96f, 0.56f, 1.52f, 1.18f)
+                addFrontAndRearDetails(-1.45f, 1.42f, r, r, zH, 1.98f, 0.42f, 0.64f, -1.96f, 0.56f, 1.52f, 1.18f)
                 listOf(
                     WheelMount(-1.55f, r, zH * 0.94f, r, 0.32f),
                     WheelMount(-1.55f, r, -zH * 0.94f, r, 0.32f),
@@ -1642,10 +1617,8 @@ private object Vehicle3DMeshBuilder {
             VehicleBodyType.CARGO_TRUCK -> {
                 val r = 0.38f
                 val zH = 0.98f
-                // Фургон
                 body.addBox(-0.68f, 1.16f, 0f, 2.75f, 1.32f, zH * 2.02f, pr, pg, pb, 1f)
-                // Кабина
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(
                         0.74f to 0.44f,
                         0.74f to 1.62f,
@@ -1653,18 +1626,20 @@ private object Vehicle3DMeshBuilder {
                         1.98f to 0.96f,
                         2.00f to 0.44f
                     ),
-                    zHalf = zH * 0.96f, r = pr, g = pg, b = pb, a = 1f
+                    zBottomHalf = zH * 0.96f, zTopHalf = zH * 0.84f, shoulderBoost = 0.04f,
+                    r = pr, g = pg, b = pb, a = 1f
                 )
-                body.addExtrudedProfile(
+                body.addSculptedExtrusion(
                     listOf(
                         0.98f to 1.00f,
                         0.98f to 1.48f,
                         1.44f to 1.48f,
                         1.88f to 1.00f
                     ),
-                    zHalf = zH * 0.90f, r = gr, g = gg, b = gb, a = ga
+                    zBottomHalf = zH * 0.92f, zTopHalf = zH * 0.86f, shoulderBoost = 0.02f,
+                    r = gr, g = gg, b = gb, a = ga
                 )
-                addArchAndLights(-1.42f, 1.42f, r, r, zH, 1.98f, 0.66f, -2.04f, 0.66f, 1.54f, 1.16f)
+                addFrontAndRearDetails(-1.42f, 1.42f, r, r, zH, 1.98f, 0.42f, 0.66f, -2.04f, 0.66f, 1.54f, 1.16f)
                 listOf(
                     WheelMount(-1.48f, r, zH * 0.94f, r, 0.32f),
                     WheelMount(-1.48f, r, -zH * 0.94f, r, 0.32f),
