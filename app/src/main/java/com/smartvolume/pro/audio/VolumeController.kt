@@ -235,7 +235,7 @@ object VolumeController {
 
         val maxSteps = getMaxVolumeSteps(context)
         SettingsStore.maxVolumeSteps = maxSteps
-        val current = readCurrentSystemVolume(context, forceFresh = true).coerceIn(0, maxSteps)
+        val current = readCurrentSystemVolume(context, forceFresh = false).coerceIn(0, maxSteps)
 
         if (lastObservedVolume == -1) {
             lastObservedVolume = current
@@ -335,10 +335,10 @@ object VolumeController {
         SettingsStore.currentVolumeBoost = speedBoost
 
         val target = (SettingsStore.baseVolume + speedBoost).coerceIn(0, maxSteps)
-        val current = if (lastWrittenTarget in 0..maxSteps && (now - lastWriteAtMs) < 1200L) {
+        val current = if (lastWrittenTarget in 0..maxSteps && (now - lastWriteAtMs) < 1500L) {
             lastWrittenTarget
         } else {
-            readCurrentSystemVolume(context, forceFresh = true)
+            readCurrentSystemVolume(context, forceFresh = false)
         }
 
         if (current == target) {
@@ -361,16 +361,16 @@ object VolumeController {
         SettingsStore.maxVolumeSteps = maxSteps
         val effectiveMax = if (SettingsStore.isValetModeActive) min(5, maxSteps) else maxSteps
         val now = SystemClock.elapsedRealtime()
-        val current = if (lastWrittenTarget in 0..maxSteps && (now - lastWriteAtMs) < 900L) {
+        val current = if (lastWrittenTarget in 0..maxSteps && (now - lastWriteAtMs) < 2500L) {
             lastWrittenTarget
         } else {
-            readCurrentSystemVolume(context, forceFresh = true)
+            readCurrentSystemVolume(context, forceFresh = false)
         }
         val target = (current + delta).coerceIn(0, effectiveMax)
 
         SettingsStore.isMuted = (target == 0)
         SettingsStore.baseVolume = (target - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
-        manualGraceUntilMs = now + 4000L
+        manualGraceUntilMs = now + 4500L
         writeSystemVolume(context, current, target, showUi = showUi)
         SettingsStore.save(context)
     }
@@ -378,11 +378,11 @@ object VolumeController {
     fun setExactVolume(context: Context, volume: Int, showUi: Boolean = false) {
         val maxSteps = getMaxVolumeSteps(context)
         SettingsStore.maxVolumeSteps = maxSteps
-        val current = readCurrentSystemVolume(context, forceFresh = true)
+        val current = readCurrentSystemVolume(context, forceFresh = false)
         val clamped = volume.coerceIn(0, maxSteps)
         SettingsStore.isMuted = (clamped == 0)
         SettingsStore.baseVolume = (clamped - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
-        manualGraceUntilMs = SystemClock.elapsedRealtime() + 4000L
+        manualGraceUntilMs = SystemClock.elapsedRealtime() + 4500L
         writeSystemVolume(context, current, clamped, showUi = showUi)
         SettingsStore.save(context)
     }
@@ -391,18 +391,18 @@ object VolumeController {
         val maxSteps = getMaxVolumeSteps(context)
         SettingsStore.maxVolumeSteps = maxSteps
         val effectiveMax = if (SettingsStore.isValetModeActive) min(5, maxSteps) else maxSteps
-        val current = readCurrentSystemVolume(context, forceFresh = true)
+        val current = readCurrentSystemVolume(context, forceFresh = false)
         if (!SettingsStore.isMuted) {
             if (current > 0) {
                 SettingsStore.baseVolume = (current - SettingsStore.currentVolumeBoost).coerceIn(1, maxSteps)
             }
             SettingsStore.isMuted = true
-            manualGraceUntilMs = SystemClock.elapsedRealtime() + 4000L
+            manualGraceUntilMs = SystemClock.elapsedRealtime() + 4500L
             writeSystemVolume(context, current, 0, showUi = true)
         } else {
             SettingsStore.isMuted = false
             val restore = (SettingsStore.baseVolume + SettingsStore.currentVolumeBoost).coerceIn(1, effectiveMax)
-            manualGraceUntilMs = SystemClock.elapsedRealtime() + 4000L
+            manualGraceUntilMs = SystemClock.elapsedRealtime() + 4500L
             writeSystemVolume(context, current, restore, showUi = true)
         }
         SettingsStore.save(context)
@@ -561,38 +561,42 @@ object VolumeController {
     ): Int {
         val now = SystemClock.elapsedRealtime()
 
-        // 1. В течение 900 мс после нашей собственной отправки команды держим целевое значение,
-        // пока асинхронный su input keyevent завершается в системе
-        if (lastWrittenTarget in 0..targetMax && (now - lastWriteAtMs) < 900L) {
+        // 1. В течение 1400 мс после нашей записи держим целевое значение,
+        // чтобы опрос не откатывал цифру назад на устаревший ключ прошивки
+        if (lastWrittenTarget in 0..targetMax && (now - lastWriteAtMs) < 1_400L) {
             return lastWrittenTarget
         }
 
-        // 2. Реальный свежий Broadcast от самого MCU (приходит при кручении руля или шторки ГУ)
-        if (lastBroadcastMcuVolume in 0..targetMax && (now - lastBroadcastMcuAtMs) < 3_500L) {
+        // 2. Свежий Broadcast от самого MCU (при кручении руля или шторки ГУ)
+        if (lastBroadcastMcuVolume in 0..targetMax && (now - lastBroadcastMcuAtMs) < 4_000L) {
             return lastBroadcastMcuVolume
         }
 
-        // 3. Прямое чтение настроек и параметров MCU FYT / SYU / DUDU (истинное значение 0..36)
-        readKeysInRange(context, fytSettingsKeys, targetMax)?.let { return it }
-        readSystemPropertyInt(fytPropKeys, targetMax)?.let { return it }
-        readAudioManagerParamsInRange(am, fytAudioParamKeys, targetMax)?.let { return it }
-
-        // 4. Если прошивка отдаёт в STREAM_MUSIC саму шкалу 0..36
+        // 3. Если прошивка отдаёт полную шкалу 0..36 напрямую в STREAM_MUSIC
         if (streamMax == targetMax) {
             return streamCur
         }
 
-        // 5. Fallback: на многих Teyes/DUDU STREAM_MUSIC (0..15) держится на 15, а громкость регулирует MCU,
-        // либо STREAM_MUSIC равен реальной цифре 0..15 без умножения на 36/15
-        if (streamCur in 0..targetMax && streamMax <= 16) {
-            return streamCur
+        // 4. Читаем ключи MCU / SystemProperties / AudioManager, НО только если они
+        // согласованы с реальным уровнем STREAM_MUSIC (защита от зависшей константы типа "8" в Settings.System!)
+        readSystemPropertyInt(fytPropKeys, targetMax)?.let { propVal ->
+            if (isConsistentWithStream(propVal, targetMax, streamCur, streamMax)) return propVal
+        }
+        readAudioManagerParamsInRange(am, fytAudioParamKeys, targetMax)?.let { paramVal ->
+            if (isConsistentWithStream(paramVal, targetMax, streamCur, streamMax)) return paramVal
+        }
+        readKeysInRange(context, fytSettingsKeys, targetMax)?.let { sysVal ->
+            if (isConsistentWithStream(sysVal, targetMax, streamCur, streamMax)) return sysVal
         }
 
+        // 5. Основной надёжный источник истины: пропорциональный перевод STREAM_MUSIC (0..15) <-> (0..36)
         return mapStreamToVirtualMax(am, targetMax, forceFresh)
     }
 
     private fun isConsistentWithStream(mcuVol: Int, mcuMax: Int, streamCur: Int, streamMax: Int): Boolean {
         if (streamMax <= 0 || mcuMax <= 0) return true
+        // Если STREAM_MUSIC прижат к 0, а mcuVol показывает > 3 — значит ключ в Settings устарел
+        if (streamCur == 0 && mcuVol > 3) return false
         val expectedStream = ((mcuVol.toFloat() / mcuMax.toFloat()) * streamMax.toFloat()).roundToInt()
         return abs(expectedStream - streamCur) <= 1
     }
@@ -606,11 +610,14 @@ object VolumeController {
         lastWrittenTarget = clamped
         lastWriteAtMs = nowMs
         SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else clamped
-        ignoreExternalUntilMs = nowMs + 950L
+        ignoreExternalUntilMs = nowMs + 1_100L
 
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val flags = if (showUi) AudioManager.FLAG_SHOW_UI else 0
         val streamMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        lastKnownStreamVolume = ((clamped.toFloat() / maxSteps.coerceAtLeast(1).toFloat()) * streamMax.toFloat())
+            .roundToInt()
+            .coerceIn(0, streamMax)
 
         when (SettingsStore.resolvedAudioMethod) {
             AudioControlMethod.UNIVERSAL_MULTI_PROBE -> {
@@ -689,7 +696,7 @@ object VolumeController {
 
             AudioControlMethod.FYT_ROOT_DIRECT -> {
                 val delta = clamped - prevVol
-                val steps = abs(delta).coerceIn(0, 2)
+                val steps = abs(delta).coerceIn(0, 3)
                 val keyCode = if (delta >= 0) 24 else 25
                 val mappedStream = ((clamped.toFloat() / 36f) * streamMax.toFloat()).roundToInt().coerceIn(0, streamMax)
 
@@ -706,13 +713,11 @@ object VolumeController {
                     Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
                 }
 
-                // Не перезаписываем lastBroadcastMcuVolume, чтобы не блокировать чтение реального ответа от MCU
-                SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else clamped
-
                 runCatching {
                     am.setParameters("av_volume=$clamped")
                     am.setParameters("fyt_volume=$clamped")
                     am.setParameters("syu_volume=$clamped")
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, mappedStream, 0)
                 }
             }
 
