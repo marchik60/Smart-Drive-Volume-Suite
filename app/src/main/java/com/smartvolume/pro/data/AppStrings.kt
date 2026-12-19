@@ -49,6 +49,24 @@ object AppStrings {
         }
     }
 
+    fun vehicleBodyName(type: VehicleBodyType): String {
+        return when (type) {
+            VehicleBodyType.MOTORCYCLE -> tr("Мотоцикл", "Motorcycle")
+            VehicleBodyType.SEDAN -> tr("Седан", "Sedan")
+            VehicleBodyType.COUPE -> tr("Купе", "Coupe")
+            VehicleBodyType.HATCHBACK_5D -> tr("Хэтчбек", "Hatchback")
+            VehicleBodyType.HATCHBACK_3D -> tr("Хэтчбек 3дв.", "Hatchback 3-Door")
+            VehicleBodyType.WAGON -> tr("Универсал", "Station Wagon")
+            VehicleBodyType.CROSSOVER -> tr("Кроссовер", "Crossover")
+            VehicleBodyType.SUV -> tr("Внедорожник", "SUV / 4x4")
+            VehicleBodyType.PICKUP -> tr("Пикап", "Pickup")
+            VehicleBodyType.MINIVAN -> tr("Минивэн", "Minivan")
+            VehicleBodyType.CAMPER -> tr("Кемпер", "Camper / RV")
+            VehicleBodyType.TRACTOR_TRUCK -> tr("Тягач", "Semi-Tractor")
+            VehicleBodyType.CARGO_TRUCK -> tr("Грузовик", "Cargo Truck")
+        }
+    }
+
     fun getWakeWordVariants(rawWakeWord: String): List<String> {
         val cleaned = rawWakeWord.trim().lowercase(Locale.getDefault())
         if (cleaned.isEmpty()) return listOf("марчик", "marchik")
