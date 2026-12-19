@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.text.Html
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
@@ -15,10 +16,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 class OnlineAssistantHelper(
     private val context: Context,
@@ -38,9 +39,6 @@ class OnlineAssistantHelper(
     @Volatile
     private var pendingClarificationCallback: ((Long) -> Unit)? = null
 
-    @Volatile
-    private var pendingClarificationDurationMs: Long = 0L
-
     private val safetyReleaseRunnable = Runnable {
         VoiceSessionBridge.setSpeaking(false)
         VoiceSessionBridge.setBusy(false)
@@ -57,7 +55,7 @@ class OnlineAssistantHelper(
                     val fallbackRes = tts?.setLanguage(Locale.getDefault())
                     ttsReady = fallbackRes != TextToSpeech.LANG_MISSING_DATA && fallbackRes != TextToSpeech.LANG_NOT_SUPPORTED
                 }
-                tts?.setSpeechRate(1.03f)
+                tts?.setSpeechRate(1.04f)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         VoiceSessionBridge.setSpeaking(true)
@@ -122,8 +120,6 @@ class OnlineAssistantHelper(
     fun speakClarificationPrompt(questionText: String, onPromptSpoken: (Long) -> Unit) {
         VoiceSessionBridge.setBusy(true)
         onBeforeSpeak()
-        val estSpeechMs = (questionText.length * 70L).coerceIn(1_400L, 5_500L)
-        pendingClarificationDurationMs = estSpeechMs
         pendingClarificationCallback = onPromptSpoken
         speakReply(questionText, openFollowUpAfter = false)
     }
@@ -206,7 +202,10 @@ class OnlineAssistantHelper(
             }
         }
 
-        val hasNet = ProDriveFeaturesManager.isNetworkAvailable(appCtx)
+        // 2. Встроенный голосовой калькулятор (работает офлайн и онлайн)
+        evaluateMathQuery(lower)?.let { return it }
+
+        val hasNet = isInternetAvailable(appCtx) || ProDriveFeaturesManager.isNetworkAvailable(appCtx)
         if (!hasNet) {
             return AppStrings.tr(
                 "Нет подключения к интернету. Включите точку доступа для онлайн-ответов.",
@@ -214,30 +213,73 @@ class OnlineAssistantHelper(
             )
         }
 
-        // 2. Погода (в текущей локации или в указанном городе + поддержка "завтра" / "выходные")
+        // 3. Погода (в текущей локации или в указанном городе + поддержка "завтра")
         if (lower.contains("погод") || lower.contains("прогноз") || lower.contains("градус") ||
             lower.contains("дождь") || lower.contains("снег") || lower.contains("холодно") || lower.contains("тепло")
         ) {
             fetchWeatherAnswer(lower)?.let { return it }
         }
 
-        // 3. Курсы валют и криптовалют (ЦБ РФ + CoinGecko)
+        // 4. Курсы валют и криптовалют (ЦБ РФ + CoinGecko)
         if (lower.contains("курс") || lower.contains("доллар") || lower.contains("евро") ||
             lower.contains("юан") || lower.contains("биткоин") || lower.contains("bitcoin")
         ) {
             fetchCurrencyAnswer(lower)?.let { return it }
         }
 
-        // 4. Энциклопедия и быстрые факты (Wikipedia REST + MediaWiki Search)
+        // 5. Энциклопедия: точный заголовок + полнотекстовый поиск по фрагментам (RU + EN)
         fetchWikipediaAnswer(query)?.let { return it }
 
-        // 5. Fallback через DuckDuckGo Instant Answer
+        // 6. Fallback через DuckDuckGo Instant Answer
         fetchDuckDuckGoAnswer(query)?.let { return it }
 
         return AppStrings.tr(
             "Точного ответа не нашлось. Попробуйте сформулировать вопрос иначе.",
             "No exact answer found. Please try rephrasing your question."
         )
+    }
+
+    private fun evaluateMathQuery(lower: String): String? {
+        return runCatching {
+            val sqrtMatch = Regex("корень\\s+(?:из\\s+)?(\\d+(?:[.,]\\d+)?)").find(lower)
+            if (sqrtMatch != null) {
+                val n = sqrtMatch.groupValues[1].replace(',', '.').toDouble()
+                if (n >= 0) {
+                    val res = sqrt(n)
+                    val formatted = if (res % 1.0 == 0.0) res.toLong().toString() else String.format(Locale("ru"), "%.2f", res)
+                    return@runCatching "Квадратный корень из ${sqrtMatch.groupValues[1]} равен $formatted."
+                }
+            }
+
+            val pctMatch = Regex("(\\d+(?:[.,]\\d+)?)\\s*(?:%|процент\\w*)\\s+от\\s+(\\d+(?:[.,]\\d+)?)").find(lower)
+            if (pctMatch != null) {
+                val pct = pctMatch.groupValues[1].replace(',', '.').toDouble()
+                val base = pctMatch.groupValues[2].replace(',', '.').toDouble()
+                val res = (base * pct) / 100.0
+                val formatted = if (res % 1.0 == 0.0) res.toLong().toString() else String.format(Locale("ru"), "%.2f", res)
+                return@runCatching "${pctMatch.groupValues[1]} процентов от ${pctMatch.groupValues[2]} — это $formatted."
+            }
+
+            val opMatch = Regex("(\\d+(?:[.,]\\d+)?)\\s*(плюс|\\+|минус|-|умножить на|умножить|х|x|\\*|разделить на|поделить на|делить на|/)\\s*(\\d+(?:[.,]\\d+)?)").find(lower)
+            if (opMatch != null) {
+                val a = opMatch.groupValues[1].replace(',', '.').toDouble()
+                val op = opMatch.groupValues[2].trim()
+                val b = opMatch.groupValues[3].replace(',', '.').toDouble()
+                val res = when {
+                    op == "+" || op == "плюс" -> a + b
+                    op == "-" || op == "минус" -> a - b
+                    op == "*" || op == "х" || op == "x" || op.startsWith("умнож") -> a * b
+                    op == "/" || op.contains("дел") -> {
+                        if (b == 0.0) return@runCatching "На ноль делить нельзя."
+                        a / b
+                    }
+                    else -> return@runCatching null
+                }
+                val formatted = if (res % 1.0 == 0.0) res.toLong().toString() else String.format(Locale("ru"), "%.2f", res)
+                return@runCatching "Будет $formatted."
+            }
+            null
+        }.getOrNull()
     }
 
     private fun extractWeatherCity(lower: String): String? {
@@ -424,7 +466,7 @@ class OnlineAssistantHelper(
         return runCatching {
             val cleanedTopic = rawQuery.lowercase(Locale.ROOT)
                 .replace(
-                    Regex("^(что такое|кто такой|кто такая|кто такие|расскажи про|расскажи о|что значит|найди|погугли|подскажи|скажи)\\s+"),
+                    Regex("^(что такое|кто такой|кто такая|кто такие|расскажи про|расскажи о|расскажи|объясни|что значит|почему|зачем|как работает|чем отличается|найди|погугли|подскажи|скажи|ответь)\\s+"),
                     ""
                 )
                 .replace("?", "")
@@ -432,24 +474,50 @@ class OnlineAssistantHelper(
             if (cleanedTopic.length < 2) return@runCatching null
 
             val encoded = URLEncoder.encode(cleanedTopic, "UTF-8")
+
+            // Попытка 1: Поиск по заголовкам русской Википедии
             val searchUrl = "https://ru.wikipedia.org/w/api.php?action=opensearch&search=$encoded&limit=3&namespace=0&format=json"
             val arr = JSONArray(httpGet(searchUrl))
-            val titles = arr.optJSONArray(1) ?: return@runCatching null
-            if (titles.length() == 0) return@runCatching null
-
-            val bestTitle = titles.getString(0)
-            val titleEncoded = URLEncoder.encode(bestTitle.replace(" ", "_"), "UTF-8")
-            val summaryJson = JSONObject(httpGet("https://ru.wikipedia.org/api/rest_v1/page/summary/$titleEncoded"))
-            val extract = summaryJson.optString("extract", "").trim()
-            if (extract.isBlank()) return@runCatching null
-
-            if (summaryJson.optString("type") == "disambiguation" && titles.length() > 1) {
-                val second = titles.getString(1)
-                return@runCatching "Уточните, пожалуйста: вас интересует $bestTitle или $second?"
+            val titles = arr.optJSONArray(1)
+            if (titles != null && titles.length() > 0) {
+                val bestTitle = titles.getString(0)
+                val titleEncoded = URLEncoder.encode(bestTitle.replace(" ", "_"), "UTF-8")
+                val summaryJson = JSONObject(httpGet("https://ru.wikipedia.org/api/rest_v1/page/summary/$titleEncoded"))
+                val extract = summaryJson.optString("extract", "").trim()
+                if (extract.isNotBlank() && summaryJson.optString("type") != "disambiguation") {
+                    return@runCatching shortenForSpeech(extract, maxSentences = 2, maxChars = 250)
+                }
             }
 
-            shortenForSpeech(extract, maxSentences = 2, maxChars = 240)
+            // Попытка 2: Полнотекстовый поиск внутри статей Википедии (находит ответы на произвольные вопросы)
+            val fullSearchUrl = "https://ru.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&srlimit=2&utf8=&format=json"
+            val fullJson = JSONObject(httpGet(fullSearchUrl))
+            val hits = fullJson.optJSONObject("query")?.optJSONArray("search")
+            if (hits != null && hits.length() > 0) {
+                val firstHit = hits.getJSONObject(0)
+                val hitTitle = firstHit.optString("title", "")
+                if (hitTitle.isNotBlank()) {
+                    val titleEncoded = URLEncoder.encode(hitTitle.replace(" ", "_"), "UTF-8")
+                    val summaryJson = JSONObject(httpGet("https://ru.wikipedia.org/api/rest_v1/page/summary/$titleEncoded"))
+                    val extract = summaryJson.optString("extract", "").trim()
+                    if (extract.isNotBlank() && summaryJson.optString("type") != "disambiguation") {
+                        return@runCatching shortenForSpeech(extract, maxSentences = 2, maxChars = 250)
+                    }
+                }
+                val rawSnippet = firstHit.optString("snippet", "")
+                val cleanSnippet = stripHtml(rawSnippet)
+                if (cleanSnippet.length >= 25) {
+                    return@runCatching shortenForSpeech(cleanSnippet, maxSentences = 2, maxChars = 240)
+                }
+            }
+
+            null
         }.getOrNull()
+    }
+
+    private fun stripHtml(html: String): String {
+        val plain = Html.fromHtml(html, Html.FROM_HTML_MODE_LEGACY).toString()
+        return plain.replace(Regex("\\s+"), " ").trim()
     }
 
     private fun fetchDuckDuckGoAnswer(query: String): String? {
@@ -462,7 +530,7 @@ class OnlineAssistantHelper(
                 json.optString("Answer", "")
             }.trim()
             if (text.isBlank()) return@runCatching null
-            shortenForSpeech(text, maxSentences = 2, maxChars = 230)
+            shortenForSpeech(text, maxSentences = 2, maxChars = 240)
         }.getOrNull()
     }
 
@@ -510,7 +578,7 @@ class OnlineAssistantHelper(
             return
         }
 
-        val estimatedDurationMs = (clean.length * 70L).coerceIn(1_400L, 12_000L)
+        val estimatedDurationMs = (clean.length * 70L).coerceIn(1_500L, 14_000L)
         pendingFollowUpDelayMs = if (openFollowUpAfter) estimatedDurationMs else 0L
 
         if (ttsReady && tts != null) {
@@ -518,7 +586,7 @@ class OnlineAssistantHelper(
             VoiceSessionBridge.setSpeaking(true)
             tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "ai_${System.currentTimeMillis()}")
             mainHandler.removeCallbacks(safetyReleaseRunnable)
-            mainHandler.postDelayed(safetyReleaseRunnable, (estimatedDurationMs + 2_500L).coerceIn(4_500L, 15_000L))
+            mainHandler.postDelayed(safetyReleaseRunnable, (estimatedDurationMs + 2_500L).coerceIn(4_500L, 16_000L))
         } else {
             onBeforeSpeak()
             ProDriveFeaturesManager.speakText(appCtx, clean, forceSpeak = true)
