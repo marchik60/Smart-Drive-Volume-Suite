@@ -1357,29 +1357,35 @@ fun DrawScope.DrawDetailedVehicle(
         endY = top + height
     )
 
+    val cargoBoxBrush = Brush.verticalGradient(
+        colors = listOf(Color(0xFFE2E8F0), Color(0xFF94A3B8), Color(0xFF475569)),
+        startY = top,
+        endY = top + height
+    )
+
     val tintedGlassBrush = Brush.verticalGradient(
         colors = listOf(
-            Color(0xFF050A14).copy(alpha = 0.92f),
-            Color(0xFF132846).copy(alpha = 0.82f),
-            Color(0xFF070E1A).copy(alpha = 0.94f)
+            Color(0xFF050A14).copy(alpha = 0.94f),
+            Color(0xFF132846).copy(alpha = 0.84f),
+            Color(0xFF070E1A).copy(alpha = 0.95f)
         ),
         startY = top + height * 0.12f,
-        endY = top + height * 0.54f
+        endY = top + height * 0.56f
     )
 
     val chromeTrimColor = Color(0xFFF1F5F9).copy(alpha = 0.92f)
-    val outerRimColor = Color(0xFFCBD5E1).copy(alpha = 0.85f)
+    val outerRimColor = Color(0xFFCBD5E1).copy(alpha = 0.88f)
 
     fun drawWheel(cx: Float, cy: Float, radius: Float) {
-        drawCircle(color = Color(0xFF060A12), radius = radius * 1.14f, center = Offset(cx, cy))
+        drawCircle(color = Color(0xFF060A12), radius = radius * 1.15f, center = Offset(cx, cy))
         drawCircle(color = Color(0xFF0F172A), radius = radius, center = Offset(cx, cy))
-        val rimR = radius * 0.72f
+        val rimR = radius * 0.70f
         drawCircle(color = Color(0xFF060A12), radius = rimR, center = Offset(cx, cy))
         drawCircle(
             color = Color(0xFFF8FAFC),
             radius = rimR,
             center = Offset(cx, cy),
-            style = Stroke(width = 2.1f)
+            style = Stroke(width = 2.0f)
         )
         rotate(degrees = wheelRotation, pivot = Offset(cx, cy)) {
             for (i in 0 until 5) {
@@ -1389,68 +1395,282 @@ fun DrawScope.DrawDetailedVehicle(
                     color = Color.White,
                     start = Offset(cx, cy),
                     end = Offset(cx + cos(a1) * (rimR - 1f), cy + sin(a1) * (rimR - 1f)),
-                    strokeWidth = 1.9f,
+                    strokeWidth = 1.8f,
                     cap = StrokeCap.Round
                 )
                 drawLine(
                     color = Color.White,
                     start = Offset(cx, cy),
                     end = Offset(cx + cos(a2) * (rimR - 1f), cy + sin(a2) * (rimR - 1f)),
-                    strokeWidth = 1.9f,
+                    strokeWidth = 1.8f,
                     cap = StrokeCap.Round
                 )
             }
         }
-        drawCircle(color = Color(0xFF38BDF8), radius = rimR * 0.14f, center = Offset(cx, cy))
+        drawCircle(color = Color(0xFF38BDF8), radius = rimR * 0.16f, center = Offset(cx, cy))
     }
 
-    val wheelR = height * 0.22f
+    val isHighWheel = bodyType in listOf(
+        VehicleBodyType.SUV, VehicleBodyType.PICKUP,
+        VehicleBodyType.TRACTOR_TRUCK, VehicleBodyType.CARGO_TRUCK
+    )
+    val wheelR = if (bodyType == VehicleBodyType.MOTORCYCLE) {
+        height * 0.25f
+    } else if (isHighWheel) {
+        height * 0.24f
+    } else {
+        height * 0.21f
+    }
     val wheelY = top + height - wheelR
     val rearX = left + width * 0.22f
     val frontX = left + width * 0.80f
 
-    val body = Path().apply {
-        moveTo(left + width * 0.05f, top + height * 0.75f)
-        lineTo(left + width * 0.07f, top + height * 0.46f)
-        if (bodyType == VehicleBodyType.WAGON || bodyType == VehicleBodyType.CROSSOVER ||
-            bodyType == VehicleBodyType.SUV || bodyType == VehicleBodyType.MINIVAN
-        ) {
-            lineTo(left + width * 0.10f, top + height * 0.20f)
-            lineTo(left + width * 0.56f, top + height * 0.20f)
-        } else {
-            lineTo(left + width * 0.18f, top + height * 0.45f)
-            lineTo(left + width * 0.34f, top + height * 0.22f)
-            lineTo(left + width * 0.55f, top + height * 0.22f)
+    // Отдельная отрисовка для грузовика с фургоном (двухсоставной кузов)
+    if (bodyType == VehicleBodyType.CARGO_TRUCK) {
+        val box = Path().apply {
+            moveTo(left + width * 0.04f, top + height * 0.72f)
+            lineTo(left + width * 0.04f, top + height * 0.08f)
+            lineTo(left + width * 0.63f, top + height * 0.08f)
+            lineTo(left + width * 0.63f, top + height * 0.72f)
+            close()
         }
-        lineTo(left + width * 0.73f, top + height * 0.46f)
-        lineTo(left + width * 0.96f, top + height * 0.56f)
-        lineTo(left + width * 0.95f, top + height * 0.76f)
-        close()
+        drawPath(box, brush = cargoBoxBrush)
+        drawPath(box, color = outerRimColor, style = Stroke(width = 1.4f))
+
+        val cab = Path().apply {
+            moveTo(left + width * 0.65f, top + height * 0.72f)
+            lineTo(left + width * 0.65f, top + height * 0.16f)
+            lineTo(left + width * 0.83f, top + height * 0.16f)
+            lineTo(left + width * 0.96f, top + height * 0.48f)
+            lineTo(left + width * 0.96f, top + height * 0.72f)
+            close()
+        }
+        drawPath(cab, brush = liquidPearlBrush)
+        drawPath(cab, color = outerRimColor, style = Stroke(width = 1.4f))
+
+        val cabGlass = Path().apply {
+            moveTo(left + width * 0.74f, top + height * 0.44f)
+            lineTo(left + width * 0.74f, top + height * 0.21f)
+            lineTo(left + width * 0.82f, top + height * 0.21f)
+            lineTo(left + width * 0.92f, top + height * 0.44f)
+            close()
+        }
+        drawPath(cabGlass, brush = tintedGlassBrush)
+        drawPath(cabGlass, color = chromeTrimColor, style = Stroke(width = 1.2f))
+
+        drawCircle(color = Color(0xFFEF4444), radius = 4.5f, center = Offset(left + width * 0.05f, top + height * 0.62f))
+        drawCircle(color = Color(0xFF7DD3FC), radius = 5.0f, center = Offset(left + width * 0.94f, top + height * 0.60f))
+
+        drawWheel(left + width * 0.17f, wheelY, wheelR)
+        drawWheel(left + width * 0.38f, wheelY, wheelR)
+        drawWheel(left + width * 0.82f, wheelY, wheelR)
+        return
     }
+
+    val body = Path().apply {
+        when (bodyType) {
+            VehicleBodyType.MOTORCYCLE -> {
+                moveTo(left + width * 0.22f, top + height * 0.72f)
+                lineTo(left + width * 0.16f, top + height * 0.42f)
+                lineTo(left + width * 0.42f, top + height * 0.48f)
+                lineTo(left + width * 0.56f, top + height * 0.28f)
+                lineTo(left + width * 0.74f, top + height * 0.36f)
+                lineTo(left + width * 0.84f, top + height * 0.54f)
+                lineTo(left + width * 0.64f, top + height * 0.74f)
+                close()
+            }
+            VehicleBodyType.COUPE -> {
+                moveTo(left + width * 0.05f, top + height * 0.76f)
+                lineTo(left + width * 0.08f, top + height * 0.48f)
+                lineTo(left + width * 0.26f, top + height * 0.25f)
+                lineTo(left + width * 0.53f, top + height * 0.25f)
+                lineTo(left + width * 0.74f, top + height * 0.48f)
+                lineTo(left + width * 0.97f, top + height * 0.58f)
+                lineTo(left + width * 0.96f, top + height * 0.77f)
+                close()
+            }
+            VehicleBodyType.HATCHBACK_5D -> {
+                moveTo(left + width * 0.08f, top + height * 0.75f)
+                lineTo(left + width * 0.15f, top + height * 0.23f)
+                lineTo(left + width * 0.55f, top + height * 0.23f)
+                lineTo(left + width * 0.73f, top + height * 0.47f)
+                lineTo(left + width * 0.95f, top + height * 0.57f)
+                lineTo(left + width * 0.94f, top + height * 0.76f)
+                close()
+            }
+            VehicleBodyType.HATCHBACK_3D -> {
+                moveTo(left + width * 0.10f, top + height * 0.75f)
+                lineTo(left + width * 0.19f, top + height * 0.24f)
+                lineTo(left + width * 0.56f, top + height * 0.24f)
+                lineTo(left + width * 0.74f, top + height * 0.48f)
+                lineTo(left + width * 0.94f, top + height * 0.58f)
+                lineTo(left + width * 0.93f, top + height * 0.76f)
+                close()
+            }
+            VehicleBodyType.WAGON -> {
+                moveTo(left + width * 0.05f, top + height * 0.75f)
+                lineTo(left + width * 0.09f, top + height * 0.23f)
+                lineTo(left + width * 0.56f, top + height * 0.23f)
+                lineTo(left + width * 0.74f, top + height * 0.46f)
+                lineTo(left + width * 0.96f, top + height * 0.56f)
+                lineTo(left + width * 0.95f, top + height * 0.76f)
+                close()
+            }
+            VehicleBodyType.CROSSOVER -> {
+                moveTo(left + width * 0.06f, top + height * 0.73f)
+                lineTo(left + width * 0.11f, top + height * 0.19f)
+                lineTo(left + width * 0.56f, top + height * 0.19f)
+                lineTo(left + width * 0.74f, top + height * 0.42f)
+                lineTo(left + width * 0.96f, top + height * 0.50f)
+                lineTo(left + width * 0.95f, top + height * 0.74f)
+                close()
+            }
+            VehicleBodyType.SUV -> {
+                moveTo(left + width * 0.05f, top + height * 0.72f)
+                lineTo(left + width * 0.07f, top + height * 0.14f)
+                lineTo(left + width * 0.60f, top + height * 0.14f)
+                lineTo(left + width * 0.73f, top + height * 0.40f)
+                lineTo(left + width * 0.96f, top + height * 0.44f)
+                lineTo(left + width * 0.96f, top + height * 0.72f)
+                close()
+            }
+            VehicleBodyType.PICKUP -> {
+                moveTo(left + width * 0.04f, top + height * 0.72f)
+                lineTo(left + width * 0.05f, top + height * 0.42f)
+                lineTo(left + width * 0.41f, top + height * 0.42f)
+                lineTo(left + width * 0.44f, top + height * 0.16f)
+                lineTo(left + width * 0.65f, top + height * 0.16f)
+                lineTo(left + width * 0.76f, top + height * 0.42f)
+                lineTo(left + width * 0.96f, top + height * 0.46f)
+                lineTo(left + width * 0.96f, top + height * 0.72f)
+                close()
+            }
+            VehicleBodyType.MINIVAN -> {
+                moveTo(left + width * 0.05f, top + height * 0.74f)
+                lineTo(left + width * 0.08f, top + height * 0.16f)
+                lineTo(left + width * 0.64f, top + height * 0.16f)
+                lineTo(left + width * 0.84f, top + height * 0.44f)
+                lineTo(left + width * 0.96f, top + height * 0.54f)
+                lineTo(left + width * 0.95f, top + height * 0.75f)
+                close()
+            }
+            VehicleBodyType.CAMPER -> {
+                moveTo(left + width * 0.05f, top + height * 0.74f)
+                lineTo(left + width * 0.05f, top + height * 0.08f)
+                lineTo(left + width * 0.76f, top + height * 0.08f)
+                lineTo(left + width * 0.72f, top + height * 0.24f)
+                lineTo(left + width * 0.84f, top + height * 0.44f)
+                lineTo(left + width * 0.96f, top + height * 0.52f)
+                lineTo(left + width * 0.95f, top + height * 0.74f)
+                close()
+            }
+            VehicleBodyType.TRACTOR_TRUCK -> {
+                moveTo(left + width * 0.06f, top + height * 0.72f)
+                lineTo(left + width * 0.06f, top + height * 0.58f)
+                lineTo(left + width * 0.54f, top + height * 0.58f)
+                lineTo(left + width * 0.54f, top + height * 0.08f)
+                lineTo(left + width * 0.81f, top + height * 0.08f)
+                lineTo(left + width * 0.95f, top + height * 0.44f)
+                lineTo(left + width * 0.95f, top + height * 0.72f)
+                close()
+            }
+            else -> { // SEDAN
+                moveTo(left + width * 0.05f, top + height * 0.75f)
+                lineTo(left + width * 0.07f, top + height * 0.46f)
+                lineTo(left + width * 0.18f, top + height * 0.45f)
+                lineTo(left + width * 0.34f, top + height * 0.22f)
+                lineTo(left + width * 0.55f, top + height * 0.22f)
+                lineTo(left + width * 0.73f, top + height * 0.46f)
+                lineTo(left + width * 0.96f, top + height * 0.56f)
+                lineTo(left + width * 0.95f, top + height * 0.76f)
+                close()
+            }
+        }
+    }
+
     drawPath(body, brush = liquidPearlBrush)
     clipPath(body) {
         drawLine(
-            color = Color.White,
+            color = Color.White.copy(alpha = 0.85f),
             start = Offset(left + width * 0.08f, top + height * 0.50f),
             end = Offset(left + width * 0.92f, top + height * 0.51f),
-            strokeWidth = 2.2f
+            strokeWidth = 2.0f
         )
     }
     drawPath(body, color = outerRimColor, style = Stroke(width = 1.4f, join = StrokeJoin.Round))
 
+    // Остекление салона / ветровой щиток под каждый кузов
     val glass = Path().apply {
-        moveTo(left + width * 0.16f, top + height * 0.44f)
-        lineTo(left + width * 0.32f, top + height * 0.25f)
-        lineTo(left + width * 0.53f, top + height * 0.25f)
-        lineTo(left + width * 0.69f, top + height * 0.44f)
-        close()
+        when (bodyType) {
+            VehicleBodyType.MOTORCYCLE -> {
+                moveTo(left + width * 0.58f, top + height * 0.30f)
+                lineTo(left + width * 0.66f, top + height * 0.16f)
+                lineTo(left + width * 0.74f, top + height * 0.35f)
+                close()
+            }
+            VehicleBodyType.PICKUP -> {
+                moveTo(left + width * 0.46f, top + height * 0.40f)
+                lineTo(left + width * 0.47f, top + height * 0.20f)
+                lineTo(left + width * 0.63f, top + height * 0.20f)
+                lineTo(left + width * 0.72f, top + height * 0.40f)
+                close()
+            }
+            VehicleBodyType.TRACTOR_TRUCK -> {
+                moveTo(left + width * 0.72f, top + height * 0.42f)
+                lineTo(left + width * 0.72f, top + height * 0.14f)
+                lineTo(left + width * 0.80f, top + height * 0.14f)
+                lineTo(left + width * 0.91f, top + height * 0.42f)
+                close()
+            }
+            VehicleBodyType.CAMPER -> {
+                moveTo(left + width * 0.68f, top + height * 0.42f)
+                lineTo(left + width * 0.68f, top + height * 0.24f)
+                lineTo(left + width * 0.74f, top + height * 0.24f)
+                lineTo(left + width * 0.82f, top + height * 0.42f)
+                close()
+            }
+            VehicleBodyType.SUV, VehicleBodyType.CROSSOVER, VehicleBodyType.MINIVAN -> {
+                moveTo(left + width * 0.12f, top + height * 0.40f)
+                lineTo(left + width * 0.14f, top + height * 0.19f)
+                lineTo(left + width * 0.57f, top + height * 0.19f)
+                lineTo(left + width * 0.70f, top + height * 0.40f)
+                close()
+            }
+            VehicleBodyType.HATCHBACK_5D, VehicleBodyType.HATCHBACK_3D, VehicleBodyType.WAGON -> {
+                moveTo(left + width * 0.13f, top + height * 0.43f)
+                lineTo(left + width * 0.18f, top + height * 0.26f)
+                lineTo(left + width * 0.54f, top + height * 0.26f)
+                lineTo(left + width * 0.69f, top + height * 0.43f)
+                close()
+            }
+            else -> { // SEDAN, COUPE
+                moveTo(left + width * 0.20f, top + height * 0.43f)
+                lineTo(left + width * 0.33f, top + height * 0.26f)
+                lineTo(left + width * 0.52f, top + height * 0.26f)
+                lineTo(left + width * 0.68f, top + height * 0.43f)
+                close()
+            }
+        }
     }
     drawPath(glass, brush = tintedGlassBrush)
-    drawPath(glass, color = chromeTrimColor, style = Stroke(width = 1.3f))
+    drawPath(glass, color = chromeTrimColor, style = Stroke(width = 1.2f))
 
-    drawCircle(color = Color(0xFFEF4444), radius = 5f, center = Offset(left + width * 0.06f, top + height * 0.50f))
-    drawCircle(color = Color(0xFF7DD3FC), radius = 5f, center = Offset(left + width * 0.93f, top + height * 0.58f))
-
-    drawWheel(rearX, wheelY, wheelR)
-    drawWheel(frontX, wheelY, wheelR)
+    // Оптика (стоп-сигнал и фара)
+    if (bodyType == VehicleBodyType.MOTORCYCLE) {
+        drawCircle(color = Color(0xFFEF4444), radius = 4f, center = Offset(left + width * 0.18f, top + height * 0.44f))
+        drawCircle(color = Color(0xFF7DD3FC), radius = 4.5f, center = Offset(left + width * 0.82f, top + height * 0.50f))
+        drawWheel(left + width * 0.26f, wheelY, wheelR)
+        drawWheel(left + width * 0.76f, wheelY, wheelR)
+    } else if (bodyType == VehicleBodyType.TRACTOR_TRUCK) {
+        drawCircle(color = Color(0xFFEF4444), radius = 4f, center = Offset(left + width * 0.07f, top + height * 0.64f))
+        drawCircle(color = Color(0xFF7DD3FC), radius = 5f, center = Offset(left + width * 0.93f, top + height * 0.58f))
+        drawWheel(left + width * 0.17f, wheelY, wheelR)
+        drawWheel(left + width * 0.38f, wheelY, wheelR)
+        drawWheel(left + width * 0.82f, wheelY, wheelR)
+    } else {
+        drawCircle(color = Color(0xFFEF4444), radius = 4.5f, center = Offset(left + width * 0.07f, top + height * 0.50f))
+        drawCircle(color = Color(0xFF7DD3FC), radius = 5f, center = Offset(left + width * 0.93f, top + height * 0.58f))
+        drawWheel(rearX, wheelY, wheelR)
+        drawWheel(frontX, wheelY, wheelR)
+    }
 }
