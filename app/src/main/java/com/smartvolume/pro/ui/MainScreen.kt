@@ -1,11 +1,16 @@
 package com.smartvolume.pro.ui
 
-import android.Manifest
 import android.app.Activity
-import android.content.Context
-import android.content.pm.PackageManager
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
+import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,11 +20,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -28,283 +44,198 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.LifecycleOwner
-import com.smartvolume.pro.audio.MediaControlManager
-import com.smartvolume.pro.audio.VolumeController
+import androidx.compose.ui.unit.sp
 import com.smartvolume.pro.data.AppStrings
-import com.smartvolume.pro.data.CarFinderHelper
-import com.smartvolume.pro.data.HardwareInfo
+import com.smartvolume.pro.data.DashboardBlockItem
+import com.smartvolume.pro.data.DashboardBlockType
+import com.smartvolume.pro.data.DashboardLayoutManager
+import com.smartvolume.pro.data.DashboardLayoutMode
 import com.smartvolume.pro.data.ScreenOrientationMode
 import com.smartvolume.pro.data.SettingsStore
-import com.smartvolume.pro.network.HotspotController
-import com.smartvolume.pro.pro.ProDriveFeaturesManager
 import com.smartvolume.pro.projection.CarProjectionManager
-import com.smartvolume.pro.projection.PhoneScreenSender
-import com.smartvolume.pro.projection.UniversalMirrorEngine
-import com.smartvolume.pro.service.HotspotAccessibilityService
-import com.smartvolume.pro.service.MediaNotificationListener
 import kotlinx.coroutines.delay
 
 @Composable
 fun MainScreen(
-    openSettingsRequestId: Int = 0,
-    onRequestPermissions: () -> Unit = {},
-    onOrientationChanged: (ScreenOrientationMode) -> Unit = {},
-    onExitApp: () -> Unit = {},
-    openSettingsOnLaunch: Boolean = false
+    hasOverlayPermission: Boolean,
+    hasMediaNotificationAccess: Boolean,
+    hasWriteSettingsPermission: Boolean,
+    hasBtConnectPermission: Boolean,
+    hasMicPermission: Boolean,
+    hasAccessibilityService: Boolean,
+    isScreenStreaming: Boolean,
+    screenStreamStatus: String,
+    createCaptureIntent: () -> Intent,
+    onStartScreenCapture: (Intent) -> Unit,
+    onStopScreenCapture: () -> Unit,
+    onRequestPermissions: () -> Unit,
+    onOrientationUpdated: (ScreenOrientationMode) -> Unit
 ) {
     val context = LocalContext.current
-    var mainUiRevision by remember { mutableIntStateOf(0) }
-    var liveTelemetryTick by remember { mutableIntStateOf(0) }
+    var revisionTick by remember { mutableIntStateOf(0) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var showVehicleSetupWizard by remember { mutableStateOf(!SettingsStore.vehicleSetupCompleted) }
+    var targetHuIp by remember { mutableStateOf(SettingsStore.lastHuIp) }
 
-    val senderPrefs = remember(context) {
-        context.getSharedPreferences("smart_drive_sender_prefs", Context.MODE_PRIVATE)
-    }
+    // Режим конструктора (карандаш) и модалка добавления виджетов
+    var isEditMode by remember { mutableStateOf(false) }
+    var showAddWidgetDialog by remember { mutableStateOf(false) }
+    var layoutMode by remember { mutableStateOf(SettingsStore.dashboardLayoutMode) }
+    var freeformDragTick by remember { mutableIntStateOf(0) }
 
-    var isScreenStreaming by remember { mutableStateOf(false) }
-    var screenStreamStatus by remember {
-        mutableStateOf(
-            AppStrings.tr(
-                "Готов к трансляции экрана на магнитолу (PRO)",
-                "Ready to cast screen to head unit (PRO)"
-            )
-        )
+    // Системный хост для сторонних Android-виджетов (PRO)
+    val appWidgetHost = remember {
+        runCatching { AppWidgetHost(context.applicationContext, DashboardLayoutManager.APP_WIDGET_HOST_ID) }.getOrNull()
     }
-    var targetHuIp by remember {
-        mutableStateOf(senderPrefs.getString("last_hu_ip", "192.168.43.1") ?: "192.168.43.1")
-    }
-
-    val phoneScreenSender = remember(context) {
-        PhoneScreenSender(context) { running, status ->
-            isScreenStreaming = running
-            screenStreamStatus = status
+    DisposableEffect(appWidgetHost) {
+        runCatching { appWidgetHost?.startListening() }
+        onDispose {
+            runCatching { appWidgetHost?.stopListening() }
         }
     }
 
-    val screenCaptureLauncher = rememberLauncherForActivityResult(
+    var pendingAppWidgetId by remember { mutableIntStateOf(-1) }
+    val configureWidgetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val id = pendingAppWidgetId
+        pendingAppWidgetId = -1
+        if (result.resultCode == Activity.RESULT_OK && id > 0) {
+            val info = AppWidgetManager.getInstance(context).getAppWidgetInfo(id)
+            val label = info?.loadLabel(context.packageManager) ?: "Android Widget"
+            DashboardLayoutManager.addExternalWidgetBlock(
+                context = context,
+                appWidgetId = id,
+                label = label,
+                minWidthDp = info?.minWidth ?: 320,
+                minHeightDp = info?.minHeight ?: 180
+            )
+            revisionTick++
+        } else if (id > 0) {
+            runCatching { appWidgetHost?.deleteAppWidgetId(id) }
+        }
+    }
+
+    val pickWidgetLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val data = result.data
-        if (result.resultCode == Activity.RESULT_OK && data != null) {
-            val cleanIp = targetHuIp.trim()
-            if (cleanIp.isNotEmpty()) {
-                senderPrefs.edit().putString("last_hu_ip", cleanIp).apply()
-                phoneScreenSender.startStreaming(
-                    resultCode = result.resultCode,
-                    resultData = data,
-                    targetHost = cleanIp,
-                    targetPort = UniversalMirrorEngine.DIRECT_H264_TCP_PORT
-                )
+        val appWidgetId = data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1) ?: -1
+        if (result.resultCode == Activity.RESULT_OK && appWidgetId > 0) {
+            val mgr = AppWidgetManager.getInstance(context)
+            val info = mgr.getAppWidgetInfo(appWidgetId)
+            if (info?.configure != null) {
+                pendingAppWidgetId = appWidgetId
+                val cfgIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
+                    component = info.configure
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                }
+                runCatching { configureWidgetLauncher.launch(cfgIntent) }
             } else {
-                screenStreamStatus = AppStrings.tr("Укажите IP магнитолы", "Enter head unit IP")
+                val label = info?.loadLabel(context.packageManager) ?: "Android Widget"
+                DashboardLayoutManager.addExternalWidgetBlock(
+                    context = context,
+                    appWidgetId = appWidgetId,
+                    label = label,
+                    minWidthDp = info?.minWidth ?: 320,
+                    minHeightDp = info?.minHeight ?: 180
+                )
+                revisionTick++
             }
-        } else {
-            screenStreamStatus = AppStrings.tr("Захват экрана отменён", "Screen capture cancelled")
+        } else if (appWidgetId > 0) {
+            runCatching { appWidgetHost?.deleteAppWidgetId(appWidgetId) }
         }
     }
 
-    DisposableEffect(phoneScreenSender) {
-        onDispose { phoneScreenSender.stopStreaming() }
+    LaunchedEffect(Unit) {
+        DashboardLayoutManager.ensureLoaded()
+        while (true) {
+            delay(500L)
+            SettingsStore.resolveIsNight(context)
+            CarProjectionManager.refreshStatusSummary(context)
+            revisionTick++
+        }
     }
 
-    val revisionTick = mainUiRevision
-    val isNight = remember(revisionTick) { SettingsStore.resolveIsNight(context) }
+    val isNight = SettingsStore.isNightTheme && revisionTick >= 0
+    val isPro = SettingsStore.isProActive && revisionTick >= 0
 
-    val bgPrimary = if (isNight) Color(0xFF040812) else Color(0xFFEEF2F6)
-    val cardBg = if (isNight) Color(0xFF0D1526) else Color(0xFFFFFFFF)
-    val cardBorder = if (isNight) Color(0xFF1D2C46) else Color(0xFFD8E1EB)
+    val bgBrush = if (isNight) {
+        Brush.verticalGradient(
+            colors = listOf(Color(0xFF060A14), Color(0xFF0B1324), Color(0xFF050811))
+        )
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(Color(0xFFEFF4FA), Color(0xFFE2E8F0), Color(0xFFCBD5E1))
+        )
+    }
+
+    val cardBg = if (isNight) Color(0xFF0F182B) else Color.White
+    val cardBorder = if (isNight) Color(0xFF1E293B) else Color(0xFFCBD5E1)
     val textPrimary = if (isNight) Color(0xFFF8FAFC) else Color(0xFF0F172A)
     val textSecondary = if (isNight) Color(0xFF94A3B8) else Color(0xFF475569)
-    val accentBlue = if (isNight) Color(0xFF38BDF8) else Color(0xFF2563EB)
-    val accentGreen = if (isNight) Color(0xFF34D399) else Color(0xFF059669)
-    val accentAmber = if (isNight) Color(0xFFFBBF24) else Color(0xFFD97706)
-    val accentRed = if (isNight) Color(0xFFF87171) else Color(0xFFDC2626)
+    val accentBlue = Color(0xFF0284C7)
+    val accentGreen = Color(0xFF10B981)
+    val accentAmber = Color(0xFFF59E0B)
+    val accentRed = Color(0xFFEF4444)
 
-    val openedDirectlyToSettings = openSettingsRequestId > 0 || openSettingsOnLaunch
-    var showSplash by remember { mutableStateOf(!openedDirectlyToSettings) }
-    var showSettingsDialog by remember { mutableStateOf(openedDirectlyToSettings) }
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var initialPermissionsAsked by remember { mutableStateOf(false) }
-    var vehicleSetupDone by remember { mutableStateOf(SettingsStore.vehicleSetupCompleted) }
-
-    var hasOverlayPermission by remember { mutableStateOf(android.provider.Settings.canDrawOverlays(context)) }
-    var hasMediaNotificationAccess by remember {
-        mutableStateOf(
-            MediaNotificationListener.isConnected ||
-                MediaControlManager.isNotificationListenerEnabled(context)
-        )
-    }
-    var hasWriteSettingsPermission by remember { mutableStateOf(android.provider.Settings.System.canWrite(context)) }
-    var hasBtConnectPermission by remember {
-        mutableStateOf(HotspotController.hasBluetoothPermission(context))
-    }
-    var hasMicPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-        )
-    }
-    var hasAccessibilityService by remember {
-        mutableStateOf(HotspotAccessibilityService.instance != null)
-    }
-
-    LaunchedEffect(Unit) {
-        CarProjectionManager.ensurePrefsLoaded(context)
-        CarProjectionManager.refreshStatusSummary(context)
-        SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(context)
-        VolumeController.getDisplayVolume(context)
-        ProDriveFeaturesManager.checkWeatherAndIceRisk(
-            context,
-            SettingsStore.lastLatitude,
-            SettingsStore.lastLongitude
-        )
-        mainUiRevision++
-        if (showSplash) {
-            delay(2750L)
-            showSplash = false
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(850L)
-            val prevVol = SettingsStore.currentDisplayVolume
-            val curVol = VolumeController.getDisplayVolume(context)
-            if (curVol != prevVol && !SettingsStore.isMuted) {
-                val maxSteps = VolumeController.getMaxVolumeSteps(context)
-                SettingsStore.baseVolume = (curVol - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
-            }
-            liveTelemetryTick++
-        }
-    }
-
-    DisposableEffect(context) {
-        val lifecycleOwner = context as? LifecycleOwner
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasOverlayPermission = android.provider.Settings.canDrawOverlays(context)
-                hasMediaNotificationAccess = MediaNotificationListener.isConnected ||
-                    MediaControlManager.isNotificationListenerEnabled(context)
-                hasWriteSettingsPermission = android.provider.Settings.System.canWrite(context)
-                hasBtConnectPermission = HotspotController.hasBluetoothPermission(context)
-                hasAccessibilityService = HotspotAccessibilityService.instance != null
-
-                val nowHasMic = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-                if (nowHasMic && !hasMicPermission && SettingsStore.voiceAssistantEnabled) {
-                    restartDriveService(context, reloadVoice = true)
+    @Composable
+    fun RenderBlockContent(block: DashboardBlockItem, modifier: Modifier = Modifier) {
+        Box(modifier = modifier) {
+            when (block.type) {
+                DashboardBlockType.TELEMETRY -> {
+                    Telemetry3DCard(
+                        context = context,
+                        revisionTick = revisionTick,
+                        isNight = isNight,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accentBlue = accentBlue,
+                        accentGreen = accentGreen,
+                        accentAmber = accentAmber,
+                        accentRed = accentRed,
+                        onOpenGarage = { showVehicleSetupWizard = true }
+                    )
                 }
-                hasMicPermission = nowHasMic
 
-                if (!HardwareInfo.isHeadUnit()) {
-                    runCatching { CarFinderHelper.isCarBluetoothActive(context) }
+                DashboardBlockType.AUDIO_MEDIA -> {
+                    AudioAndMediaCard(
+                        context = context,
+                        isNight = isNight,
+                        cardBorder = cardBorder,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accentBlue = accentBlue,
+                        accentAmber = accentAmber,
+                        accentRed = accentRed,
+                        onStateChanged = { revisionTick++ }
+                    )
                 }
-                CarProjectionManager.refreshStatusSummary(context)
-                SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(context)
-                VolumeController.getDisplayVolume(context)
-                ProDriveFeaturesManager.checkWeatherAndIceRisk(
-                    context,
-                    SettingsStore.lastLatitude,
-                    SettingsStore.lastLongitude
-                )
-                mainUiRevision++
-            }
-        }
-        lifecycleOwner?.lifecycle?.addObserver(observer)
-        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
-    }
 
-    val permissionsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        hasBtConnectPermission = HotspotController.hasBluetoothPermission(context)
-        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        hasMicPermission = micGranted
-        restartDriveService(context, reloadVoice = micGranted && SettingsStore.voiceAssistantEnabled)
-        mainUiRevision++
-    }
-
-    val requestAllPermissions: () -> Unit = {
-        onRequestPermissions()
-        runCatching {
-            val needed = buildList {
-                if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                    add(Manifest.permission.ACCESS_FINE_LOCATION)
+                DashboardBlockType.WEATHER -> {
+                    Weather3DCard(
+                        context = context,
+                        revisionTick = revisionTick,
+                        isNight = isNight,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accentBlue = accentBlue,
+                        accentAmber = accentAmber,
+                        accentRed = accentRed,
+                        onStateChanged = { revisionTick++ }
+                    )
                 }
-                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    add(Manifest.permission.RECORD_AUDIO)
-                }
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    add(Manifest.permission.BLUETOOTH_CONNECT)
-                }
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    add(Manifest.permission.POST_NOTIFICATIONS)
-                }
-            }
-            if (needed.isNotEmpty()) {
-                permissionsLauncher.launch(needed.toTypedArray())
-            } else {
-                hasMicPermission = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-                if (hasMicPermission && SettingsStore.voiceAssistantEnabled) {
-                    restartDriveService(context, reloadVoice = true)
-                }
-            }
-        }
-        Unit
-    }
 
-    LaunchedEffect(openSettingsRequestId, openSettingsOnLaunch) {
-        if (openSettingsRequestId > 0 || openSettingsOnLaunch) {
-            showSplash = false
-            showSettingsDialog = true
-        }
-    }
-
-    LaunchedEffect(showSplash, vehicleSetupDone) {
-        if (!showSplash && vehicleSetupDone && !initialPermissionsAsked) {
-            initialPermissionsAsked = true
-            delay(200L)
-            requestAllPermissions()
-        }
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = bgPrimary
-        ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-            ) {
-                val isWideCockpit = maxWidth >= 680.dp && maxWidth > maxHeight
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    MainTopHeader(
+                DashboardBlockType.NAVIGATION_HUD -> {
+                    NavigationHudCard(
                         context = context,
                         revisionTick = revisionTick,
                         cardBg = cardBg,
@@ -312,306 +243,574 @@ fun MainScreen(
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
                         accentBlue = accentBlue,
+                        accentGreen = accentGreen,
+                        accentAmber = accentAmber,
+                        onStateChanged = { revisionTick++ }
+                    )
+                }
+
+                DashboardBlockType.PROJECTION -> {
+                    HeadUnitProjectionCard(
+                        context = context,
+                        revisionTick = revisionTick,
+                        cardBg = cardBg,
+                        cardBorder = cardBorder,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accentBlue = accentBlue,
+                        accentGreen = accentGreen,
+                        accentAmber = accentAmber,
+                        onStateChanged = { revisionTick++ }
+                    )
+                }
+
+                DashboardBlockType.QUICK_TOGGLES -> {
+                    QuickTogglesCard(
+                        context = context,
+                        hasOverlayPermission = hasOverlayPermission,
+                        hasMicPermission = hasMicPermission,
+                        cardBg = cardBg,
+                        cardBorder = cardBorder,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accentBlue = accentBlue,
+                        accentGreen = accentGreen,
+                        accentAmber = accentAmber,
+                        onRequestPermissions = onRequestPermissions,
+                        onStateChanged = { revisionTick++ }
+                    )
+                }
+
+                DashboardBlockType.CAR_LOCATOR -> {
+                    CarLocatorCard(
+                        context = context,
+                        cardBg = cardBg,
+                        cardBorder = cardBorder,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accentBlue = accentBlue,
+                        accentGreen = accentGreen,
+                        onStateChanged = { revisionTick++ }
+                    )
+                }
+
+                DashboardBlockType.SCREEN_CAST -> {
+                    PhoneScreenCastCard(
+                        context = context,
+                        targetHuIp = targetHuIp,
+                        onTargetHuIpChange = {
+                            targetHuIp = it
+                            SettingsStore.lastHuIp = it
+                            SettingsStore.save(context)
+                        },
+                        isScreenStreaming = isScreenStreaming,
+                        screenStreamStatus = screenStreamStatus,
+                        cardBg = cardBg,
+                        cardBorder = cardBorder,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accentBlue = accentBlue,
+                        accentGreen = accentGreen,
                         accentAmber = accentAmber,
                         accentRed = accentRed,
-                        onOpenProTab = {
+                        createCaptureIntent = createCaptureIntent,
+                        onLaunchCapture = onStartScreenCapture,
+                        onStopStreaming = onStopScreenCapture,
+                        onRequirePro = {
                             selectedTab = 6
                             showSettingsDialog = true
-                        },
-                        onOpenSettings = { showSettingsDialog = true },
-                        onStateChanged = { mainUiRevision++ },
-                        onExitApp = onExitApp
+                        }
                     )
+                }
 
-                    if (isWideCockpit) {
+                DashboardBlockType.ANDROID_WIDGET -> {
+                    ExternalAndroidWidgetCard(
+                        context = context,
+                        block = block,
+                        appWidgetHost = appWidgetHost,
+                        isNight = isNight,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary
+                    )
+                }
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgBrush)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 3D-шапка приборной панели с кнопкой Карандаша (Кастомизации)
+            Card3D(
+                isNight = isNight,
+                cornerRadius = 20.dp,
+                elevation = 10.dp,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    horizontal = 14.dp,
+                    vertical = 10.dp
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        TactileButton3D(
+                            onClick = {},
+                            isNight = isNight,
+                            accentColor = accentBlue,
+                            cornerRadius = 12.dp,
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = "Logo",
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        Column {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Smart Drive Suite",
+                                    color = textPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (isPro) accentAmber.copy(alpha = 0.22f) else cardBorder
+                                ) {
+                                    Text(
+                                        text = if (isPro) "PRO" else "FREE",
+                                        color = if (isPro) accentAmber else textSecondary,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = AppStrings.tr(
+                                    "Ассистент «${SettingsStore.resolveAssistantDisplayName()}»",
+                                    "Assistant \"${SettingsStore.resolveAssistantDisplayName()}\""
+                                ),
+                                color = textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // Карандаш кастомизации главного экрана
+                        TactileButton3D(
+                            onClick = {
+                                isEditMode = !isEditMode
+                                if (!isEditMode) {
+                                    SettingsStore.save(context)
+                                }
+                            },
+                            isNight = isNight,
+                            accentColor = if (isEditMode) accentAmber else null,
+                            cornerRadius = 12.dp,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Customize Dashboard",
+                                tint = if (isEditMode) Color.Black else textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        TactileButton3D(
+                            onClick = {
+                                SettingsStore.appLanguage = if (SettingsStore.appLanguage == "ru") "en" else "ru"
+                                SettingsStore.save(context)
+                                revisionTick++
+                            },
+                            isNight = isNight,
+                            cornerRadius = 12.dp,
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Language,
+                                    contentDescription = "Language",
+                                    tint = accentBlue,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = SettingsStore.appLanguage.uppercase(),
+                                    color = textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        TactileButton3D(
+                            onClick = { showSettingsDialog = true },
+                            isNight = isNight,
+                            accentColor = accentBlue,
+                            cornerRadius = 12.dp,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Settings",
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+
+                        Switch(
+                            checked = SettingsStore.isEnabled && revisionTick >= 0,
+                            onCheckedChange = { enabled ->
+                                SettingsStore.isEnabled = enabled
+                                SettingsStore.save(context)
+                                restartDriveService(context)
+                                revisionTick++
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (isEditMode) {
+                Spacer(Modifier.height(10.dp))
+                DashboardCustomizerToolbar(
+                    currentMode = layoutMode,
+                    isNight = isNight,
+                    cardBorder = cardBorder,
+                    textPrimary = textPrimary,
+                    accentBlue = accentBlue,
+                    accentGreen = accentGreen,
+                    onSelectMode = { nextMode ->
+                        layoutMode = nextMode
+                        SettingsStore.dashboardLayoutMode = nextMode
+                        SettingsStore.save(context)
+                        revisionTick++
+                    },
+                    onOpenAddDialog = { showAddWidgetDialog = true },
+                    onResetDefault = {
+                        DashboardLayoutManager.resetToDefault(saveToDisk = true, context = context)
+                        revisionTick++
+                    },
+                    onExitEditMode = {
+                        isEditMode = false
+                        SettingsStore.save(context)
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            val activeBlocks = remember(revisionTick, DashboardLayoutManager.layoutRevision, freeformDragTick) {
+                DashboardLayoutManager.blocks.toList()
+            }
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                val effectiveMode = when {
+                    layoutMode == DashboardLayoutMode.FREEFORM -> DashboardLayoutMode.FREEFORM
+                    layoutMode == DashboardLayoutMode.TWO_COLUMNS && maxWidth >= 560.dp -> DashboardLayoutMode.TWO_COLUMNS
+                    layoutMode == DashboardLayoutMode.TWO_COLUMNS && maxWidth < 560.dp -> DashboardLayoutMode.ONE_COLUMN
+                    else -> DashboardLayoutMode.ONE_COLUMN
+                }
+
+                when (effectiveMode) {
+                    DashboardLayoutMode.ONE_COLUMN -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            activeBlocks.forEach { block ->
+                                EditableDashboardBlockContainer(
+                                    block = block,
+                                    isEditMode = isEditMode,
+                                    isFreeformMode = false,
+                                    accentBlue = accentBlue,
+                                    accentRed = accentRed,
+                                    onDelete = {
+                                        DashboardLayoutManager.removeBlock(context, block.id, appWidgetHost)
+                                        revisionTick++
+                                    },
+                                    onMoveOrder = { delta ->
+                                        DashboardLayoutManager.moveBlockInOrder(context, block.id, delta)
+                                        revisionTick++
+                                    },
+                                    onFreeformMoved = { _, _ -> },
+                                    onFreeformResized = { _, _ -> },
+                                    onFreeformGestureEnd = {},
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    RenderBlockContent(block, Modifier.fillMaxWidth())
+                                }
+                            }
+                            Spacer(Modifier.height(24.dp))
+                        }
+                    }
+
+                    DashboardLayoutMode.TWO_COLUMNS -> {
+                        val leftCol = activeBlocks.filterIndexed { idx, _ -> idx % 2 == 0 }
+                        val rightCol = activeBlocks.filterIndexed { idx, _ -> idx % 2 == 1 }
+
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Column(
-                                modifier = Modifier.weight(0.52f),
+                                modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                TelemetryAndVolumeCard(
-                                    context = context,
-                                    liveTick = liveTelemetryTick,
-                                    isNight = isNight,
-                                    cardBorder = cardBorder,
-                                    textPrimary = textPrimary,
-                                    textSecondary = textSecondary,
-                                    accentBlue = accentBlue,
-                                    accentGreen = accentGreen,
-                                    accentAmber = accentAmber,
-                                    onOpenCustomCurve = {
-                                        selectedTab = 0
-                                        showSettingsDialog = true
-                                    },
-                                    onOpenSafetyLimiter = {
-                                        selectedTab = 4
-                                        showSettingsDialog = true
-                                    },
-                                    onStateChanged = {
-                                        liveTelemetryTick++
-                                        mainUiRevision++
+                                leftCol.forEach { block ->
+                                    EditableDashboardBlockContainer(
+                                        block = block,
+                                        isEditMode = isEditMode,
+                                        isFreeformMode = false,
+                                        accentBlue = accentBlue,
+                                        accentRed = accentRed,
+                                        onDelete = {
+                                            DashboardLayoutManager.removeBlock(context, block.id, appWidgetHost)
+                                            revisionTick++
+                                        },
+                                        onMoveOrder = { delta ->
+                                            DashboardLayoutManager.moveBlockInOrder(context, block.id, delta)
+                                            revisionTick++
+                                        },
+                                        onFreeformMoved = { _, _ -> },
+                                        onFreeformResized = { _, _ -> },
+                                        onFreeformGestureEnd = {},
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        RenderBlockContent(block, Modifier.fillMaxWidth())
                                     }
-                                )
-
-                                Weather3DCard(
-                                    liveTick = liveTelemetryTick,
-                                    isNight = isNight,
-                                    cardBg = cardBg,
-                                    cardBorder = cardBorder,
-                                    textPrimary = textPrimary,
-                                    textSecondary = textSecondary,
-                                    accentBlue = accentBlue,
-                                    accentGreen = accentGreen,
-                                    accentAmber = accentAmber,
-                                    onRefreshClick = {
-                                        ProDriveFeaturesManager.checkWeatherAndIceRisk(
-                                            context,
-                                            SettingsStore.lastLatitude,
-                                            SettingsStore.lastLongitude
-                                        )
-                                        liveTelemetryTick++
-                                        mainUiRevision++
-                                    }
-                                )
+                                }
                             }
 
                             Column(
-                                modifier = Modifier.weight(0.48f),
+                                modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                QuickTogglesCard(
-                                    context = context,
-                                    hasOverlayPermission = hasOverlayPermission,
-                                    hasMicPermission = hasMicPermission,
-                                    cardBg = cardBg,
-                                    cardBorder = cardBorder,
-                                    textPrimary = textPrimary,
-                                    textSecondary = textSecondary,
-                                    accentBlue = accentBlue,
-                                    accentGreen = accentGreen,
-                                    accentAmber = accentAmber,
-                                    onRequestPermissions = requestAllPermissions,
-                                    onStateChanged = { mainUiRevision++ }
-                                )
-
-                                if (HardwareInfo.isHeadUnit()) {
-                                    HeadUnitProjectionCard(
-                                        context = context,
-                                        revisionTick = revisionTick,
-                                        cardBg = cardBg,
-                                        cardBorder = cardBorder,
-                                        textPrimary = textPrimary,
-                                        textSecondary = textSecondary,
+                                rightCol.forEach { block ->
+                                    EditableDashboardBlockContainer(
+                                        block = block,
+                                        isEditMode = isEditMode,
+                                        isFreeformMode = false,
                                         accentBlue = accentBlue,
-                                        accentGreen = accentGreen,
-                                        accentAmber = accentAmber,
-                                        onStateChanged = { mainUiRevision++ }
-                                    )
-                                } else {
-                                    PhoneScreenCastCard(
-                                        context = context,
-                                        targetHuIp = targetHuIp,
-                                        onTargetHuIpChange = { targetHuIp = it },
-                                        isScreenStreaming = isScreenStreaming,
-                                        screenStreamStatus = screenStreamStatus,
-                                        cardBg = cardBg,
-                                        cardBorder = cardBorder,
-                                        textPrimary = textPrimary,
-                                        textSecondary = textSecondary,
-                                        accentBlue = accentBlue,
-                                        accentGreen = accentGreen,
-                                        accentAmber = accentAmber,
                                         accentRed = accentRed,
-                                        createCaptureIntent = { phoneScreenSender.createCaptureIntent() },
-                                        onLaunchCapture = { intent -> screenCaptureLauncher.launch(intent) },
-                                        onStopStreaming = { phoneScreenSender.stopStreaming() },
-                                        onRequirePro = {
-                                            selectedTab = 6
-                                            showSettingsDialog = true
-                                        }
-                                    )
+                                        onDelete = {
+                                            DashboardLayoutManager.removeBlock(context, block.id, appWidgetHost)
+                                            revisionTick++
+                                        },
+                                        onMoveOrder = { delta ->
+                                            DashboardLayoutManager.moveBlockInOrder(context, block.id, delta)
+                                            revisionTick++
+                                        },
+                                        onFreeformMoved = { _, _ -> },
+                                        onFreeformResized = { _, _ -> },
+                                        onFreeformGestureEnd = {},
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        RenderBlockContent(block, Modifier.fillMaxWidth())
+                                    }
                                 }
-
-                                CarLocatorCard(
-                                    context = context,
-                                    cardBg = cardBg,
-                                    cardBorder = cardBorder,
-                                    textPrimary = textPrimary,
-                                    textSecondary = textSecondary,
-                                    accentBlue = accentBlue,
-                                    accentGreen = accentGreen,
-                                    onStateChanged = { mainUiRevision++ }
-                                )
                             }
                         }
-                    } else {
-                        TelemetryAndVolumeCard(
-                            context = context,
-                            liveTick = liveTelemetryTick,
-                            isNight = isNight,
-                            cardBorder = cardBorder,
-                            textPrimary = textPrimary,
-                            textSecondary = textSecondary,
-                            accentBlue = accentBlue,
-                            accentGreen = accentGreen,
-                            accentAmber = accentAmber,
-                            onOpenCustomCurve = {
-                                selectedTab = 0
-                                showSettingsDialog = true
-                            },
-                            onOpenSafetyLimiter = {
-                                selectedTab = 4
-                                showSettingsDialog = true
-                            },
-                            onStateChanged = {
-                                liveTelemetryTick++
-                                mainUiRevision++
-                            }
-                        )
-
-                        Weather3DCard(
-                            liveTick = liveTelemetryTick,
-                            isNight = isNight,
-                            cardBg = cardBg,
-                            cardBorder = cardBorder,
-                            textPrimary = textPrimary,
-                            textSecondary = textSecondary,
-                            accentBlue = accentBlue,
-                            accentGreen = accentGreen,
-                            accentAmber = accentAmber,
-                            onRefreshClick = {
-                                ProDriveFeaturesManager.checkWeatherAndIceRisk(
-                                    context,
-                                    SettingsStore.lastLatitude,
-                                    SettingsStore.lastLongitude
-                                )
-                                liveTelemetryTick++
-                                mainUiRevision++
-                            }
-                        )
-
-                        QuickTogglesCard(
-                            context = context,
-                            hasOverlayPermission = hasOverlayPermission,
-                            hasMicPermission = hasMicPermission,
-                            cardBg = cardBg,
-                            cardBorder = cardBorder,
-                            textPrimary = textPrimary,
-                            textSecondary = textSecondary,
-                            accentBlue = accentBlue,
-                            accentGreen = accentGreen,
-                            accentAmber = accentAmber,
-                            onRequestPermissions = requestAllPermissions,
-                            onStateChanged = { mainUiRevision++ }
-                        )
-
-                        if (HardwareInfo.isHeadUnit()) {
-                            HeadUnitProjectionCard(
-                                context = context,
-                                revisionTick = revisionTick,
-                                cardBg = cardBg,
-                                cardBorder = cardBorder,
-                                textPrimary = textPrimary,
-                                textSecondary = textSecondary,
-                                accentBlue = accentBlue,
-                                accentGreen = accentGreen,
-                                accentAmber = accentAmber,
-                                onStateChanged = { mainUiRevision++ }
-                            )
-                        } else {
-                            PhoneScreenCastCard(
-                                context = context,
-                                targetHuIp = targetHuIp,
-                                onTargetHuIpChange = { targetHuIp = it },
-                                isScreenStreaming = isScreenStreaming,
-                                screenStreamStatus = screenStreamStatus,
-                                cardBg = cardBg,
-                                cardBorder = cardBorder,
-                                textPrimary = textPrimary,
-                                textSecondary = textSecondary,
-                                accentBlue = accentBlue,
-                                accentGreen = accentGreen,
-                                accentAmber = accentAmber,
-                                accentRed = accentRed,
-                                createCaptureIntent = { phoneScreenSender.createCaptureIntent() },
-                                onLaunchCapture = { intent -> screenCaptureLauncher.launch(intent) },
-                                onStopStreaming = { phoneScreenSender.stopStreaming() },
-                                onRequirePro = {
-                                    selectedTab = 6
-                                    showSettingsDialog = true
-                                }
-                            )
-                        }
-
-                        CarLocatorCard(
-                            context = context,
-                            cardBg = cardBg,
-                            cardBorder = cardBorder,
-                            textPrimary = textPrimary,
-                            textSecondary = textSecondary,
-                            accentBlue = accentBlue,
-                            accentGreen = accentGreen,
-                            onStateChanged = { mainUiRevision++ }
-                        )
                     }
 
-                    Spacer(Modifier.height(10.dp))
+                    DashboardLayoutMode.FREEFORM -> {
+                        // Произвольный холст: двумерная прокрутка + свободное перетаскивание и ресайз каждого блока
+                        val canvasWidthDp = maxOf(
+                            maxWidth,
+                            ((activeBlocks.maxOfOrNull { it.freeX + it.freeWidth } ?: 900f) + 60f).dp
+                        )
+                        val canvasHeightDp = maxOf(
+                            maxHeight,
+                            ((activeBlocks.maxOfOrNull { it.freeY + it.freeHeight } ?: 1100f) + 120f).dp
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(canvasWidthDp)
+                                    .height(canvasHeightDp)
+                            ) {
+                                activeBlocks.forEach { block ->
+                                    EditableDashboardBlockContainer(
+                                        block = block,
+                                        isEditMode = isEditMode,
+                                        isFreeformMode = true,
+                                        accentBlue = accentBlue,
+                                        accentRed = accentRed,
+                                        onDelete = {
+                                            DashboardLayoutManager.removeBlock(context, block.id, appWidgetHost)
+                                            revisionTick++
+                                        },
+                                        onMoveOrder = {},
+                                        onFreeformMoved = { dx, dy ->
+                                            DashboardLayoutManager.updateFreeformGeometry(
+                                                blockId = block.id,
+                                                newX = block.freeX + dx,
+                                                newY = block.freeY + dy
+                                            )
+                                            freeformDragTick++
+                                        },
+                                        onFreeformResized = { dw, dh ->
+                                            DashboardLayoutManager.updateFreeformGeometry(
+                                                blockId = block.id,
+                                                newWidth = block.freeWidth + dw,
+                                                newHeight = block.freeHeight + dh
+                                            )
+                                            freeformDragTick++
+                                        },
+                                        onFreeformGestureEnd = {
+                                            DashboardLayoutManager.commitFreeformGeometry(context)
+                                            revisionTick++
+                                        },
+                                        modifier = Modifier
+                                            .offset(x = block.freeX.dp, y = block.freeY.dp)
+                                            .width(block.freeWidth.dp)
+                                            .height(block.freeHeight.dp)
+                                    ) {
+                                        RenderBlockContent(
+                                            block = block,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        SplashOverlayScreen(
-            visible = showSplash,
-            context = context,
-            onDismiss = { showSplash = false }
-        )
+        if (showAddWidgetDialog) {
+            AddDashboardBlockDialog(
+                isPro = isPro,
+                isNight = isNight,
+                cardBorder = cardBorder,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                accentBlue = accentBlue,
+                accentAmber = accentAmber,
+                onAddStandardBlock = { type ->
+                    DashboardLayoutManager.addStandardBlock(context, type)
+                    showAddWidgetDialog = false
+                    revisionTick++
+                },
+                onPickSystemAndroidWidget = {
+                    showAddWidgetDialog = false
+                    val host = appWidgetHost
+                    if (host == null) {
+                        Toast.makeText(
+                            context,
+                            AppStrings.tr("Хост виджетов недоступен на этой прошивке", "AppWidgetHost unavailable"),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        val allocatedId = host.allocateAppWidgetId()
+                        val pickIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_PICK).apply {
+                            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, allocatedId)
+                        }
+                        runCatching {
+                            pickWidgetLauncher.launch(pickIntent)
+                        }.onFailure {
+                            host.deleteAppWidgetId(allocatedId)
+                        }
+                    }
+                },
+                onRequirePro = {
+                    showAddWidgetDialog = false
+                    selectedTab = 6
+                    showSettingsDialog = true
+                },
+                onDismiss = { showAddWidgetDialog = false }
+            )
+        }
 
-        VehicleFirstRunSetupDialog(
-            context = context,
-            splashVisible = showSplash,
-            isNight = isNight,
-            onCompleted = {
-                vehicleSetupDone = true
-                mainUiRevision++
-            }
-        )
-    }
+        if (showVehicleSetupWizard) {
+            VehicleSetupWizardDialog(
+                context = context,
+                isPro = isPro,
+                isNight = isNight,
+                cardBorder = cardBorder,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                accentBlue = accentBlue,
+                accentAmber = accentAmber,
+                onRequirePro = {
+                    showVehicleSetupWizard = false
+                    selectedTab = 6
+                    showSettingsDialog = true
+                },
+                onCompleted = {
+                    showVehicleSetupWizard = false
+                    revisionTick++
+                }
+            )
+        }
 
-    if (showSettingsDialog) {
-        SettingsModalDialog(
-            context = context,
-            selectedTab = selectedTab,
-            onSelectTab = { selectedTab = it },
-            hasOverlayPermission = hasOverlayPermission,
-            hasMediaNotificationAccess = hasMediaNotificationAccess,
-            hasWriteSettingsPermission = hasWriteSettingsPermission,
-            hasBtConnectPermission = hasBtConnectPermission,
-            hasMicPermission = hasMicPermission,
-            hasAccessibilityService = hasAccessibilityService,
-            onRequestAllPermissions = requestAllPermissions,
-            onOrientationUpdated = onOrientationChanged,
-            onThemeUpdated = {
-                restartDriveService(context)
-                mainUiRevision++
-            },
-            onDismiss = {
-                ProDriveFeaturesManager.stopInspectorPlayback()
-                restartDriveService(context)
-                vehicleSetupDone = SettingsStore.vehicleSetupCompleted
-                mainUiRevision++
-                showSettingsDialog = false
-            },
-            isNight = isNight,
-            cardBg = cardBg,
-            cardBorder = cardBorder,
-            textPrimary = textPrimary,
-            textSecondary = textSecondary,
-            accentBlue = accentBlue,
-            accentGreen = accentGreen,
-            accentAmber = accentAmber
-        )
+        if (showSettingsDialog) {
+            SettingsModalDialog(
+                context = context,
+                selectedTab = selectedTab,
+                onSelectTab = { selectedTab = it },
+                hasOverlayPermission = hasOverlayPermission,
+                hasMediaNotificationAccess = hasMediaNotificationAccess,
+                hasWriteSettingsPermission = hasWriteSettingsPermission,
+                hasBtConnectPermission = hasBtConnectPermission,
+                hasMicPermission = hasMicPermission,
+                hasAccessibilityService = hasAccessibilityService,
+                onRequestAllPermissions = onRequestPermissions,
+                onOrientationUpdated = onOrientationUpdated,
+                onThemeUpdated = { revisionTick++ },
+                onDismiss = {
+                    showSettingsDialog = false
+                    revisionTick++
+                },
+                isNight = isNight,
+                cardBg = cardBg,
+                cardBorder = cardBorder,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                accentBlue = accentBlue,
+                accentGreen = accentGreen,
+                accentAmber = accentAmber
+            )
+        }
     }
 }
