@@ -62,18 +62,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.smartvolume.pro.data.AppStrings
+import com.smartvolume.pro.data.EffectiveVehicleRenderSpec
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.VehicleBodyType
+import com.smartvolume.pro.data.VehicleGarageCatalog
+import com.smartvolume.pro.data.VehicleModelPreset
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tan
 
 @Composable
 fun SplashOverlayScreen(
@@ -84,6 +93,8 @@ fun SplashOverlayScreen(
     var targetProgress by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(visible) {
         if (visible) {
+            VehicleGarageCatalog.ensureLoaded(context)
+            VehicleGarageCatalog.normalizeStoredSelection(context)
             targetProgress = 1f
         }
     }
@@ -94,7 +105,8 @@ fun SplashOverlayScreen(
         label = "splashProgress"
     )
 
-    val versionTag = remember(context) {
+    val isPro = SettingsStore.isProActive
+    val versionTag = remember(context, isPro) {
         val rawVersion = runCatching {
             val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.packageManager.getPackageInfo(
@@ -108,11 +120,19 @@ fun SplashOverlayScreen(
             pkgInfo.versionName?.trim().orEmpty()
         }.getOrDefault("")
         val ver = if (rawVersion.isNotEmpty()) rawVersion else "3.0"
-        if (SettingsStore.isProActive) "v. $ver PRO" else "v. $ver"
+        if (isPro) "v. $ver PRO" else "v. $ver"
     }
 
-    val bodyType = SettingsStore.vehicleBodyType
-    val bodyLabel = AppStrings.vehicleBodyName(bodyType)
+    val renderSpec = remember(
+        SettingsStore.vehicleBodyType,
+        SettingsStore.vehicleBrandId,
+        SettingsStore.vehicleModelId,
+        SettingsStore.vehicleIsCustomRare,
+        SettingsStore.vehicleCustomLabel,
+        isPro
+    ) {
+        VehicleGarageCatalog.resolveEffectiveRenderSpec(isPro = isPro)
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -127,13 +147,11 @@ fun SplashOverlayScreen(
                     indication = null
                 ) { onDismiss() }
         ) {
-            // 3D-голограмма и лазерный кибер-кокпит на OpenGL ES 2.0
             HologramOpenGL3DView(
-                bodyType = bodyType,
+                renderSpec = renderSpec,
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Мягкая верхняя и нижняя виньетка
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -164,7 +182,6 @@ fun SplashOverlayScreen(
                     )
             )
 
-            // Верхний HUD
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -248,7 +265,7 @@ fun SplashOverlayScreen(
                             AppStrings.tr("Смартфон / Планшет", "Smartphone / Tablet")
                         }
                         Text(
-                            text = "$platformKind • ${Build.MODEL} • $bodyLabel",
+                            text = "$platformKind • ${Build.MODEL} • ${renderSpec.displayTitle}",
                             color = Color(0xFF94A3B8),
                             fontSize = 11.5.sp,
                             maxLines = 1,
@@ -336,18 +353,20 @@ fun SplashOverlayScreen(
                 Spacer(Modifier.height(5.dp))
 
                 val pct = (loadingProgress * 100).roundToInt().coerceIn(0, 100)
+                val stageText = when {
+                    pct < 28 -> AppStrings.tr("Сборка 3D-платформы и шасси", "Assembling 3D chassis & wheels")
+                    pct < 62 -> AppStrings.tr("Проекция силового каркаса кузова", "Projecting body wireframe")
+                    pct < 88 -> AppStrings.tr("Калибровка оптики и аэродинамики", "Calibrating optics & aero")
+                    else -> AppStrings.tr("Кокпит, GPS и голос готовы", "Cockpit, GPS & voice ready")
+                }
                 Text(
-                    text = AppStrings.tr(
-                        "Инициализация 3D-кокпита, GPS и голосового ядра... [$pct%]",
-                        "Initializing 3D cockpit, GPS & neural voice... [$pct%]"
-                    ),
+                    text = "$stageText... [$pct%]",
                     color = Color(0xFFCBD5E1),
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium
                 )
             }
 
-            // Нижний HUD
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -357,13 +376,15 @@ fun SplashOverlayScreen(
             ) {
                 Text(
                     text = AppStrings.tr(
-                        "3D ГОЛОГРАММА: ${bodyLabel.uppercase()} • ДОПУСК +${SettingsStore.speedLimitOffsetKmh} КМ/Ч",
-                        "3D HOLOGRAM: ${bodyLabel.uppercase()} • OFFSET +${SettingsStore.speedLimitOffsetKmh} KM/H"
+                        "3D ГОЛОГРАММА: ${renderSpec.displayTitle.uppercase()} • ДОПУСК +${SettingsStore.speedLimitOffsetKmh} КМ/Ч",
+                        "3D HOLOGRAM: ${renderSpec.displayTitle.uppercase()} • OFFSET +${SettingsStore.speedLimitOffsetKmh} KM/H"
                     ),
                     color = Color(0xFF7DD3FC),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.8.sp
+                    letterSpacing = 0.8.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = AppStrings.tr(
@@ -382,10 +403,10 @@ fun SplashOverlayScreen(
 
 @Composable
 private fun HologramOpenGL3DView(
-    bodyType: VehicleBodyType,
+    renderSpec: EffectiveVehicleRenderSpec,
     modifier: Modifier = Modifier
 ) {
-    val renderer = remember(bodyType) { Hologram3DRenderer(bodyType) }
+    val renderer = remember { Hologram3DRenderer(renderSpec) }
     var glViewRef: GLSurfaceView? = remember { null }
 
     DisposableEffect(renderer) {
@@ -407,28 +428,28 @@ private fun HologramOpenGL3DView(
             }
         },
         update = { view ->
-            renderer.updateBodyType(bodyType)
+            renderer.updateRenderSpec(renderSpec)
             view.onResume()
         }
     )
 }
 
 // =========================================================================================
-// НЕОНОВЫЙ КИБЕР-ХУД И 3D-ГОЛОГРАММА НА OPENGL ES 2.0 (АДДИТИВНОЕ СВЕЧЕНИЕ + ЛАЗЕРНЫЙ СКАНЕР)
+// НЕОНОВЫЙ КИБЕР-ХУД И ПОЭТАПНАЯ 3D-ГОЛОГРАММА НА OPENGL ES 2.0
 // =========================================================================================
 
-private class Hologram3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.Renderer {
+private class Hologram3DRenderer(initialSpec: EffectiveVehicleRenderSpec) : GLSurfaceView.Renderer {
 
     @Volatile
-    private var currentBody: VehicleBodyType = initialBody
-    private var builtBody: VehicleBodyType? = null
+    private var currentSpec: EffectiveVehicleRenderSpec = initialSpec
+    private var builtSignature: String? = null
 
     private var programId = 0
     private var uMVPMatrixLoc = 0
     private var uModelMatrixLoc = 0
     private var uScanXLoc = 0
     private var uTimeLoc = 0
-    private var uPassModeLoc = 0 // 0 = semi-transparent holo shell, 1 = bright laser wire/lines, 2 = grid/speed trails
+    private var uPassModeLoc = 0
     private var uAlphaMultLoc = 0
     private var aPositionLoc = 0
     private var aColorLoc = 0
@@ -439,25 +460,31 @@ private class Hologram3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
     private val modelMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
 
+    private var viewportAspect: Float = 1.6f
+    private val fovYDeg: Float = 42f
+
     private var startTimeMs = SystemClock.elapsedRealtime()
 
-    private var holoShellMesh: HoloBuffer? = null
-    private var holoWireMesh: HoloBuffer? = null
+    private var chassisWireMesh: HoloBuffer? = null
+    private var bodyShellMesh: HoloBuffer? = null
+    private var bodyWireMesh: HoloBuffer? = null
+    private var detailWireMesh: HoloBuffer? = null
     private var wheelRingMesh: HoloBuffer? = null
     private var wheelSpokesMesh: HoloBuffer? = null
     private var wheelMounts: List<HoloWheelMount> = emptyList()
+    private var modelBoundsRadius: Float = 2.35f
+    private var modelCenterY: Float = 0.65f
 
     private var floorGridMesh: HoloBuffer? = null
     private var speedTrailsMesh: HoloBuffer? = null
 
-    fun updateBodyType(body: VehicleBodyType) {
-        currentBody = body
+    fun updateRenderSpec(spec: EffectiveVehicleRenderSpec) {
+        currentSpec = spec
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glClearColor(0.004f, 0.012f, 0.030f, 1.0f)
         GLES20.glEnable(GLES20.GL_BLEND)
-        // Аддитивное смешивание (GL_ONE) превращает линии и полигоны в оптические лазерные лучи
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
 
@@ -487,29 +514,23 @@ private class Hologram3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
 
             void main() {
                 if (uPassMode == 2) {
-                    // Координатная лазерная сетка автобана и световые потоки с мягким затуханием вдаль
                     float dist = length(vWorldPos.xz);
                     float fade = clamp(1.0 - (dist - 5.0) / 24.0, 0.0, 1.0);
                     gl_FragColor = vec4(vColor.rgb * fade, vColor.a * fade * uAlphaMult);
                     return;
                 }
 
-                // Бегущий лазерный сканер диагностики по оси X кузова
                 float scanDist = abs(vWorldPos.x - uScanX);
                 float scanPulse = exp(-scanDist * scanDist * 14.0);
-
-                // Тонкие горизонтальные голографические сканлайны
                 float holoLines = 0.85 + 0.15 * sin(vWorldPos.y * 95.0 - uTime * 8.0);
 
-                vec3 scanColor = vec3(0.20, 0.98, 0.72); // Изумрудно-бирюзовый лазер
+                vec3 scanColor = vec3(0.20, 0.98, 0.72);
                 vec3 baseRgb = mix(vColor.rgb, scanColor, scanPulse * 0.75);
 
                 if (uPassMode == 0) {
-                    // Полупрозрачная энергетическая оболочка кузова
                     float alpha = (vColor.a * holoLines + scanPulse * 0.14) * uAlphaMult;
                     gl_FragColor = vec4(baseRgb * (1.0 + scanPulse * 0.8), alpha);
                 } else {
-                    // Яркий лазерный каркас (Wireframe)
                     float alpha = min(1.0, (vColor.a + scanPulse * 0.45) * uAlphaMult);
                     gl_FragColor = vec4(baseRgb * (1.25 + scanPulse * 1.1), alpha);
                 }
@@ -535,48 +556,59 @@ private class Hologram3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
         aColorLoc = GLES20.glGetAttribLocation(programId, "aColor")
 
         buildCyberEnvironment()
-        ensureVehicleHologram(currentBody)
+        ensureVehicleHologram(currentSpec)
         startTimeMs = SystemClock.elapsedRealtime()
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES20.glViewport(0, 0, width, height)
-        val aspect = width.toFloat() / height.coerceAtLeast(1).toFloat()
-        Matrix.perspectiveM(projectionMatrix, 0, 42f, aspect, 0.2f, 80f)
+        viewportAspect = width.toFloat() / height.coerceAtLeast(1).toFloat()
+        Matrix.perspectiveM(projectionMatrix, 0, fovYDeg, viewportAspect, 0.2f, 80f)
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        ensureVehicleHologram(currentBody)
+        ensureVehicleHologram(currentSpec)
 
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glUseProgram(programId)
 
         val elapsedSec = (SystemClock.elapsedRealtime() - startTimeMs) / 1000f
-        // Лазерный сканер плавно проходит от переднего бампера (+2.4) к заднему (-2.4) и обратно
-        val scanX = sin(elapsedSec * 2.4f) * 2.35f
+        val scanX = sin(elapsedSec * 2.4f) * (modelBoundsRadius * 0.95f)
 
         GLES20.glUniform1f(uTimeLoc, elapsedSec)
         GLES20.glUniform1f(uScanXLoc, scanX)
 
-        // Плавный кинематографический облёт камеры с ракурса 3/4 спереди
+        // Поэтапное проявление 3D-слоёв за 1.9 сек:
+        // 1) Платформа и шасси -> 2) Каркас кузова -> 3) Модельный обвес и оптика
+        val stageChassis = ((elapsedSec - 0.05f) / 0.45f).coerceIn(0f, 1f)
+        val stageBody = ((elapsedSec - 0.35f) / 0.65f).coerceIn(0f, 1f)
+        val stageDetails = ((elapsedSec - 0.85f) / 0.65f).coerceIn(0f, 1f)
+
+        // Безопасная камера: гарантированно вмещает весь габарит кузова и в портрете, и в ландшафте
+        val fovYRad = Math.toRadians(fovYDeg.toDouble())
+        val fovXRad = 2.0 * atan(tan(fovYRad / 2.0) * viewportAspect.toDouble())
+        val limitingHalfFov = min(fovYRad, fovXRad) / 2.0
+        val safeFitDist = (modelBoundsRadius / sin(limitingHalfFov)).toFloat() * 1.18f
+
         val orbitProgress = (elapsedSec / 2.5f).coerceIn(0f, 1f)
         val smoothOrbit = orbitProgress * orbitProgress * (3f - 2f * orbitProgress)
         val camAngleDeg = 40f - smoothOrbit * 24f + sin(elapsedSec * 1.4f) * 3.0f
         val camAngleRad = Math.toRadians(camAngleDeg.toDouble())
-        val camDist = 5.3f + smoothOrbit * 0.4f
+
+        val camDist = max(5.2f, safeFitDist) + smoothOrbit * 0.35f
         val camX = (sin(camAngleRad) * camDist).toFloat()
         val camZ = (cos(camAngleRad) * camDist).toFloat()
-        val camY = 1.24f + sin(elapsedSec * 2.0f) * 0.03f
+        val camY = (modelCenterY + camDist * 0.14f) + sin(elapsedSec * 2.0f) * 0.03f
 
         Matrix.setLookAtM(
             viewMatrix, 0,
             camX, camY, camZ,
-            0.12f, 0.58f, 0f,
+            0.06f, modelCenterY, 0f,
             0f, 1f, 0f
         )
         Matrix.multiplyMM(vpMatrix, 0, projectionMatrix, 0, viewMatrix, 0)
 
-        // 1. Перспективная лазерная координатная сетка автобана и световые потоки скорости
+        // 1. Перспективная лазерная сетка автобана и световые потоки скорости
         val gridScrollX = -((elapsedSec * 14.0f) % 2.0f)
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, gridScrollX, 0f, 0f)
@@ -593,49 +625,84 @@ private class Hologram3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
         val wheelSpinDeg = -(elapsedSec * 960f) % 360f
 
         // 2. Зеркальная проекция голограммы под лазерной сеткой пола
-        drawHologramVehicle(hoverY = -hoverY, wheelSpinDeg = wheelSpinDeg, isReflection = true)
+        drawHologramVehicle(
+            hoverY = -hoverY,
+            wheelSpinDeg = wheelSpinDeg,
+            isReflection = true,
+            stageChassis = stageChassis,
+            stageBody = stageBody,
+            stageDetails = stageDetails
+        )
 
-        // 3. Основная 3D-голограмма кузова и неоновых колёс
-        drawHologramVehicle(hoverY = hoverY, wheelSpinDeg = wheelSpinDeg, isReflection = false)
+        // 3. Основная поэтапно собираемая 3D-голограмма кузова и колёс
+        drawHologramVehicle(
+            hoverY = hoverY,
+            wheelSpinDeg = wheelSpinDeg,
+            isReflection = false,
+            stageChassis = stageChassis,
+            stageBody = stageBody,
+            stageDetails = stageDetails
+        )
     }
 
     private fun drawHologramVehicle(
         hoverY: Float,
         wheelSpinDeg: Float,
-        isReflection: Boolean
+        isReflection: Boolean,
+        stageChassis: Float,
+        stageBody: Float,
+        stageDetails: Float
     ) {
-        val alphaMult = if (isReflection) 0.24f else 1.0f
+        val baseAlpha = if (isReflection) 0.24f else 1.0f
 
-        Matrix.setIdentityM(modelMatrix, 0)
-        if (isReflection) {
-            Matrix.scaleM(modelMatrix, 0, 1f, -1f, 1f)
-        }
-        Matrix.translateM(modelMatrix, 0, 0f, hoverY, 0f)
-
-        // Полупрозрачное голографическое тело (треугольники)
-        drawPrimitives(holoShellMesh, GLES20.GL_TRIANGLES, passMode = 0, alpha = alphaMult)
-
-        // Чёткие лазерные рёбра и шпангоуты кузова (линии)
-        GLES20.glLineWidth(if (isReflection) 1.4f else 2.5f)
-        drawPrimitives(holoWireMesh, GLES20.GL_LINES, passMode = 1, alpha = alphaMult)
-
-        // Неоновые 3D-колёса с вращающимися спицами
-        for (mount in wheelMounts) {
+        // Слой A: Силовая рама / платформа шасси
+        if (stageChassis > 0.01f) {
             Matrix.setIdentityM(modelMatrix, 0)
-            if (isReflection) {
-                Matrix.scaleM(modelMatrix, 0, 1f, -1f, 1f)
-            }
-            Matrix.translateM(modelMatrix, 0, mount.x, mount.y + hoverY * 0.5f, mount.z)
-            if (mount.z < 0f) {
-                Matrix.rotateM(modelMatrix, 0, 180f, 0f, 1f, 0f)
-            }
-            Matrix.scaleM(modelMatrix, 0, mount.radius, mount.radius, mount.width)
+            if (isReflection) Matrix.scaleM(modelMatrix, 0, 1f, -1f, 1f)
+            Matrix.translateM(modelMatrix, 0, 0f, hoverY * 0.5f, 0f)
+            GLES20.glLineWidth(if (isReflection) 1.2f else 2.0f)
+            drawPrimitives(chassisWireMesh, GLES20.GL_LINES, passMode = 1, alpha = baseAlpha * stageChassis)
+        }
 
-            GLES20.glLineWidth(if (isReflection) 1.4f else 2.4f)
-            drawPrimitives(wheelRingMesh, GLES20.GL_LINES, passMode = 1, alpha = alphaMult)
+        // Слой B: Основной кузов (плавный подъём при сборке)
+        if (stageBody > 0.01f) {
+            val dropOffset = (1f - stageBody) * 0.28f
+            Matrix.setIdentityM(modelMatrix, 0)
+            if (isReflection) Matrix.scaleM(modelMatrix, 0, 1f, -1f, 1f)
+            Matrix.translateM(modelMatrix, 0, 0f, hoverY + dropOffset, 0f)
 
-            Matrix.rotateM(modelMatrix, 0, wheelSpinDeg, 0f, 0f, 1f)
-            drawPrimitives(wheelSpokesMesh, GLES20.GL_LINES, passMode = 1, alpha = alphaMult)
+            drawPrimitives(bodyShellMesh, GLES20.GL_TRIANGLES, passMode = 0, alpha = baseAlpha * stageBody)
+            GLES20.glLineWidth(if (isReflection) 1.4f else 2.5f)
+            drawPrimitives(bodyWireMesh, GLES20.GL_LINES, passMode = 1, alpha = baseAlpha * stageBody)
+        }
+
+        // Слой C: Модельный обвес, диффузоры, спойлер, рейлинги и световые лучи
+        if (stageDetails > 0.01f) {
+            Matrix.setIdentityM(modelMatrix, 0)
+            if (isReflection) Matrix.scaleM(modelMatrix, 0, 1f, -1f, 1f)
+            Matrix.translateM(modelMatrix, 0, 0f, hoverY, 0f)
+            GLES20.glLineWidth(if (isReflection) 1.3f else 2.3f)
+            drawPrimitives(detailWireMesh, GLES20.GL_LINES, passMode = 1, alpha = baseAlpha * stageDetails)
+        }
+
+        // Колёсные узлы
+        if (stageChassis > 0.01f) {
+            val wheelExpand = 0.72f + 0.28f * stageChassis
+            for (mount in wheelMounts) {
+                Matrix.setIdentityM(modelMatrix, 0)
+                if (isReflection) Matrix.scaleM(modelMatrix, 0, 1f, -1f, 1f)
+                Matrix.translateM(modelMatrix, 0, mount.x, mount.y + hoverY * 0.5f, mount.z * wheelExpand)
+                if (mount.z < 0f) {
+                    Matrix.rotateM(modelMatrix, 0, 180f, 0f, 1f, 0f)
+                }
+                Matrix.scaleM(modelMatrix, 0, mount.radius, mount.radius, mount.width)
+
+                GLES20.glLineWidth(if (isReflection) 1.4f else 2.4f)
+                drawPrimitives(wheelRingMesh, GLES20.GL_LINES, passMode = 1, alpha = baseAlpha * stageChassis)
+
+                Matrix.rotateM(modelMatrix, 0, wheelSpinDeg, 0f, 0f, 1f)
+                drawPrimitives(wheelSpokesMesh, GLES20.GL_LINES, passMode = 1, alpha = baseAlpha * stageChassis)
+            }
         }
     }
 
@@ -649,7 +716,7 @@ private class Hologram3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
         GLES20.glUniform1i(uPassModeLoc, passMode)
         GLES20.glUniform1f(uAlphaMultLoc, alpha)
 
-        val stride = 7 * 4 // 3 pos + 4 color
+        val stride = 7 * 4
         m.buffer.position(0)
         GLES20.glEnableVertexAttribArray(aPositionLoc)
         GLES20.glVertexAttribPointer(aPositionLoc, 3, GLES20.GL_FLOAT, false, stride, m.buffer)
@@ -661,14 +728,18 @@ private class Hologram3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
         GLES20.glDrawArrays(mode, 0, m.vertexCount)
     }
 
-    private fun ensureVehicleHologram(bodyType: VehicleBodyType) {
-        if (builtBody == bodyType && holoWireMesh != null) return
-        builtBody = bodyType
+    private fun ensureVehicleHologram(spec: EffectiveVehicleRenderSpec) {
+        if (builtSignature == spec.modelSignature && bodyWireMesh != null) return
+        builtSignature = spec.modelSignature
 
-        val built = HoloVehicleBuilder.build(bodyType)
-        holoShellMesh = built.shell
-        holoWireMesh = built.wire
+        val built = HoloVehicleBuilder.build(spec)
+        chassisWireMesh = built.chassisWire
+        bodyShellMesh = built.shell
+        bodyWireMesh = built.wire
+        detailWireMesh = built.detailsWire
         wheelMounts = built.wheels
+        modelBoundsRadius = built.boundsRadius
+        modelCenterY = built.centerY
 
         if (wheelRingMesh == null || wheelSpokesMesh == null) {
             val (rings, spokes) = HoloVehicleBuilder.buildWheelHolo()
@@ -679,7 +750,6 @@ private class Hologram3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
 
     private fun buildCyberEnvironment() {
         val grid = HoloGeoBuilder()
-        // Перспективная координатная сетка автобана
         val xMin = -26f
         val xMax = 26f
         val zMin = -12f
@@ -691,7 +761,7 @@ private class Hologram3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
         }
         var z = zMin
         while (z <= zMax) {
-            val isLane = (kotlin.math.abs(z - 1.5f) < 0.1f || kotlin.math.abs(z + 1.5f) < 0.1f)
+            val isLane = (abs(z - 1.5f) < 0.1f || abs(z + 1.5f) < 0.1f)
             if (isLane) {
                 grid.addLine(xMin, 0.004f, z, xMax, 0.004f, z, 0.22f, 0.78f, 1.0f, 0.75f)
             } else {
@@ -701,7 +771,6 @@ private class Hologram3DRenderer(initialBody: VehicleBodyType) : GLSurfaceView.R
         }
         floorGridMesh = grid.build()
 
-        // Световые потоки скорости (Warp Speed Trails) вдоль трассы
         val trails = HoloGeoBuilder()
         val trailDefs = listOf(
             Triple(-10f, 0.35f, -3.2f),
@@ -740,9 +809,13 @@ private data class HoloWheelMount(
 )
 
 private data class BuiltHoloVehicle(
+    val chassisWire: HoloBuffer,
     val shell: HoloBuffer,
     val wire: HoloBuffer,
-    val wheels: List<HoloWheelMount>
+    val detailsWire: HoloBuffer,
+    val wheels: List<HoloWheelMount>,
+    val boundsRadius: Float,
+    val centerY: Float
 )
 
 private class HoloBuffer(
@@ -779,10 +852,6 @@ private class HoloGeoBuilder {
         addTri(p1, p3, p4, r, g, b, a)
     }
 
-    /**
-     * Строит одновременно полупрозрачное голографическое ядро (в `shellBuilder`)
-     * и чистый лазерный каркас со шпангоутами и завалом бортов (в `wireBuilder`).
-     */
     fun addSculptedHoloSection(
         pointsXY: List<Pair<Float, Float>>,
         zBottomHalf: Float,
@@ -829,13 +898,10 @@ private class HoloGeoBuilder {
             val b1 = floatArrayOf(x1, y1, -z1)
             val b2 = floatArrayOf(x2, y2, -z2)
 
-            // Продольные лазерные рёбра левого и правого борта
             addLine(x1, y1, z1, x2, y2, z2, wireR, wireG, wireB, wireA)
             addLine(x1, y1, -z1, x2, y2, -z2, wireR, wireG, wireB, wireA)
-            // Поперечные шпангоуты каркаса
             addLine(x1, y1, -z1, x1, y1, z1, wireR, wireG, wireB, wireA * 0.65f)
 
-            // Полупрозрачная голографическая поверхность
             shellBuilder.addTri(cFront, f1, f2, wireR, wireG, wireB, shellA)
             shellBuilder.addTri(cBack, b2, b1, wireR, wireG, wireB, shellA)
             shellBuilder.addQuad(b1, b2, f2, f1, wireR, wireG, wireB, shellA * 1.25f)
@@ -884,20 +950,17 @@ private object HoloVehicleBuilder {
             val c2 = cos(a2)
             val s2 = sin(a2)
 
-            // Внешний и внутренний контур шины (оба борта)
             rings.addLine(c1 * rOuter, s1 * rOuter, zHalf, c2 * rOuter, s2 * rOuter, zHalf, 0.22f, 0.78f, 1.0f, 0.90f)
             rings.addLine(c1 * rOuter, s1 * rOuter, -zHalf, c2 * rOuter, s2 * rOuter, -zHalf, 0.22f, 0.78f, 1.0f, 0.65f)
             if (i % 3 == 0) {
                 rings.addLine(c1 * rOuter, s1 * rOuter, -zHalf, c1 * rOuter, s1 * rOuter, zHalf, 0.16f, 0.62f, 0.95f, 0.42f)
             }
 
-            // Неоновый обод кованого диска и тормозной ротор
             rings.addLine(c1 * rInner, s1 * rInner, zHalf, c2 * rInner, s2 * rInner, zHalf, 0.55f, 0.92f, 1.0f, 0.95f)
             rings.addLine(c1 * rInner, s1 * rInner, -zHalf, c2 * rInner, s2 * rInner, -zHalf, 0.55f, 0.92f, 1.0f, 0.65f)
             rings.addLine(c1 * rBrake, s1 * rBrake, 0.24f, c2 * rBrake, s2 * rBrake, 0.24f, 0.20f, 0.95f, 0.72f, 0.75f)
         }
 
-        // 5 сдвоенных лазерных Y-спиц
         for (p in 0 until 5) {
             val baseAng = Math.toRadians((p * 72.0)).toFloat()
             val leftAng = Math.toRadians((p * 72.0 - 13.0)).toFloat()
@@ -917,11 +980,13 @@ private object HoloVehicleBuilder {
         return rings.build() to spokes.build()
     }
 
-    fun build(bodyType: VehicleBodyType): BuiltHoloVehicle {
+    fun build(spec: EffectiveVehicleRenderSpec): BuiltHoloVehicle {
+        val bodyType = spec.bodyType
+        val chassis = HoloGeoBuilder()
         val shell = HoloGeoBuilder()
         val wire = HoloGeoBuilder()
+        val details = HoloGeoBuilder()
 
-        // Фирменные цвета кибер-кокпита: ледяной голубой каркас + изумрудные акценты + рубиновые стопы
         val cr = 0.26f
         val cg = 0.82f
         val cb = 1.00f
@@ -935,21 +1000,52 @@ private object HoloVehicleBuilder {
             rearX: Float, tailY: Float,
             zHalf: Float
         ) {
-            // Передние лазерные фары + лучи дальнего света
+            // Базовая оптика
             wire.addLine(frontX, headY, zHalf * 0.48f, frontX, headY, zHalf * 0.88f, 0.85f, 0.98f, 1.0f, 1.0f)
             wire.addLine(frontX, headY, -zHalf * 0.48f, frontX, headY, -zHalf * 0.88f, 0.85f, 0.98f, 1.0f, 1.0f)
-            wire.addLine(frontX, headY, zHalf * 0.68f, frontX + 3.8f, 0.02f, zHalf * 1.25f, 0.35f, 0.88f, 1.0f, 0.55f)
-            wire.addLine(frontX, headY, -zHalf * 0.68f, frontX + 3.8f, 0.02f, -zHalf * 1.25f, 0.35f, 0.88f, 1.0f, 0.55f)
-
-            // Задняя неоново-рубиновая LED-полоса
             wire.addLine(rearX, tailY, -zHalf * 0.82f, rearX, tailY, zHalf * 0.82f, 1.0f, 0.18f, 0.26f, 1.0f)
-            wire.addLine(rearX, tailY + 0.04f, -zHalf * 0.78f, rearX, tailY + 0.04f, zHalf * 0.78f, 1.0f, 0.18f, 0.26f, 0.80f)
+
+            // Детализированные лучи дальнего света и двойная LED-полоса в слое деталей
+            details.addLine(frontX, headY, zHalf * 0.68f, frontX + 3.4f, 0.02f, zHalf * 1.20f, 0.35f, 0.88f, 1.0f, 0.55f)
+            details.addLine(frontX, headY, -zHalf * 0.68f, frontX + 3.4f, 0.02f, -zHalf * 1.20f, 0.35f, 0.88f, 1.0f, 0.55f)
+            details.addLine(rearX, tailY + 0.04f, -zHalf * 0.78f, rearX, tailY + 0.04f, zHalf * 0.78f, 1.0f, 0.18f, 0.26f, 0.82f)
         }
 
-        val wheels = when (bodyType) {
+        fun addModelEnhancements(frontX: Float, rearX: Float, roofY: Float, zHalf: Float) {
+            if (!spec.hasModelEnhancements) return
+            when (spec.preset) {
+                VehicleModelPreset.SPORT_TOURING, VehicleModelPreset.AERO_GT -> {
+                    // Передний сплиттер, боковые юбки и антикрыло
+                    details.addLine(frontX + 0.06f, 0.25f, -zHalf * 0.94f, frontX + 0.06f, 0.25f, zHalf * 0.94f, er, eg, eb, 0.95f)
+                    details.addLine(rearX - 0.04f, 0.28f, -zHalf * 0.92f, rearX - 0.04f, 0.28f, zHalf * 0.92f, er, eg, eb, 0.95f)
+                    details.addLine(rearX + 0.04f, roofY - 0.32f, -zHalf * 0.72f, rearX - 0.08f, roofY - 0.24f, -zHalf * 0.72f, er, eg, eb, 0.95f)
+                    details.addLine(rearX + 0.04f, roofY - 0.32f, zHalf * 0.72f, rearX - 0.08f, roofY - 0.24f, zHalf * 0.72f, er, eg, eb, 0.95f)
+                    details.addLine(rearX - 0.08f, roofY - 0.24f, -zHalf * 0.74f, rearX - 0.08f, roofY - 0.24f, zHalf * 0.74f, er, eg, eb, 1.0f)
+                }
+                VehicleModelPreset.CROSS_LINE, VehicleModelPreset.OFFROAD_PRO -> {
+                    // Рейлинги крыши и силовая защита бампера
+                    details.addLine(-1.25f, roofY + 0.06f, zHalf * 0.56f, 0.20f, roofY + 0.06f, zHalf * 0.56f, er, eg, eb, 0.95f)
+                    details.addLine(-1.25f, roofY + 0.06f, -zHalf * 0.56f, 0.20f, roofY + 0.06f, -zHalf * 0.56f, er, eg, eb, 0.95f)
+                    details.addLine(frontX + 0.05f, 0.36f, -zHalf * 0.76f, frontX + 0.05f, 0.64f, -zHalf * 0.76f, er, eg, eb, 0.95f)
+                    details.addLine(frontX + 0.05f, 0.36f, zHalf * 0.76f, frontX + 0.05f, 0.64f, zHalf * 0.76f, er, eg, eb, 0.95f)
+                }
+                VehicleModelPreset.EXEC_AERO, VehicleModelPreset.VAN_MATRIX, VehicleModelPreset.HEAVY_RIG -> {
+                    // Двойная хромированная решётка радиатора и верхние габаритные маркеры
+                    details.addLine(frontX + 0.02f, 0.42f, -zHalf * 0.68f, frontX + 0.02f, 0.42f, zHalf * 0.68f, er, eg, eb, 0.95f)
+                    details.addLine(frontX + 0.02f, 0.52f, -zHalf * 0.68f, frontX + 0.02f, 0.52f, zHalf * 0.68f, er, eg, eb, 0.95f)
+                    details.addLine(0.85f, roofY + 0.03f, -zHalf * 0.55f, 0.85f, roofY + 0.03f, zHalf * 0.55f, er, eg, eb, 0.95f)
+                }
+                else -> Unit
+            }
+        }
+
+        val wheels: List<HoloWheelMount>
+        val boundsRadius: Float
+        val centerY: Float
+
+        when (bodyType) {
             VehicleBodyType.MOTORCYCLE -> {
                 val r = 0.34f
-                // Агрессивный аэродинамический обтекатель спортбайка (без кубика-шлема!)
                 wire.addSculptedHoloSection(
                     listOf(
                         -0.96f to 0.76f,
@@ -964,24 +1060,24 @@ private object HoloVehicleBuilder {
                     zBottomHalf = 0.12f, zTopHalf = 0.22f,
                     shellBuilder = shell, wireR = cr, wireG = cg, wireB = cb, wireA = 0.92f
                 )
-                // Ветровой щиток
                 wire.addSculptedHoloSection(
                     listOf(0.32f to 0.90f, 0.62f to 1.12f, 0.78f to 0.74f),
                     zBottomHalf = 0.16f, zTopHalf = 0.08f,
                     shellBuilder = shell, wireR = er, wireG = eg, wireB = eb, wireA = 0.95f
                 )
-                // Передняя вилка, маятник и выхлопная труба
-                wire.addLine(0.74f, r, 0.11f, 0.52f, 0.88f, 0.11f, er, eg, eb, 0.95f)
-                wire.addLine(0.74f, r, -0.11f, 0.52f, 0.88f, -0.11f, er, eg, eb, 0.95f)
-                wire.addLine(-0.74f, r, 0.12f, -0.16f, 0.44f, 0.14f, cr, cg, cb, 0.85f)
-                wire.addLine(-0.74f, r, -0.12f, -0.16f, 0.44f, -0.14f, cr, cg, cb, 0.85f)
-                wire.addLine(-0.20f, 0.40f, 0.18f, -0.84f, 0.58f, 0.22f, er, eg, eb, 0.95f)
+                chassis.addLine(0.74f, r, 0.11f, 0.52f, 0.88f, 0.11f, er, eg, eb, 0.95f)
+                chassis.addLine(0.74f, r, -0.11f, 0.52f, 0.88f, -0.11f, er, eg, eb, 0.95f)
+                chassis.addLine(-0.74f, r, 0.12f, -0.16f, 0.44f, 0.14f, cr, cg, cb, 0.85f)
+                chassis.addLine(-0.74f, r, -0.12f, -0.16f, 0.44f, -0.14f, cr, cg, cb, 0.85f)
+                details.addLine(-0.20f, 0.40f, 0.18f, -0.84f, 0.58f, 0.22f, er, eg, eb, 0.95f)
 
                 addHoloOptics(0.86f, 0.68f, -0.96f, 0.76f, 0.20f)
-                listOf(
+                wheels = listOf(
                     HoloWheelMount(-0.74f, r, 0f, r, 0.22f),
                     HoloWheelMount(0.74f, r, 0f, r, 0.18f)
                 )
+                boundsRadius = 1.45f
+                centerY = 0.56f
             }
 
             VehicleBodyType.SEDAN -> {
@@ -1011,12 +1107,15 @@ private object HoloVehicleBuilder {
                     shellBuilder = shell, wireR = er, wireG = eg, wireB = eb, wireA = 0.92f
                 )
                 addHoloOptics(2.04f, 0.58f, -2.04f, 0.68f, zH)
-                listOf(
+                addModelEnhancements(2.04f, -2.04f, 1.24f, zH)
+                wheels = listOf(
                     HoloWheelMount(-1.26f, r, zH * 0.94f, r, 0.28f),
                     HoloWheelMount(-1.26f, r, -zH * 0.94f, r, 0.28f),
                     HoloWheelMount(1.30f, r, zH * 0.94f, r, 0.28f),
                     HoloWheelMount(1.30f, r, -zH * 0.94f, r, 0.28f)
                 )
+                boundsRadius = 2.30f
+                centerY = 0.62f
             }
 
             VehicleBodyType.COUPE -> {
@@ -1040,12 +1139,15 @@ private object HoloVehicleBuilder {
                     shellBuilder = shell, wireR = er, wireG = eg, wireB = eb, wireA = 0.95f
                 )
                 addHoloOptics(2.08f, 0.52f, -2.00f, 0.68f, zH)
-                listOf(
+                addModelEnhancements(2.08f, -2.00f, 1.14f, zH)
+                wheels = listOf(
                     HoloWheelMount(-1.24f, r, zH * 0.95f, r, 0.32f),
                     HoloWheelMount(-1.24f, r, -zH * 0.95f, r, 0.32f),
                     HoloWheelMount(1.32f, r, zH * 0.95f, r, 0.30f),
                     HoloWheelMount(1.32f, r, -zH * 0.95f, r, 0.30f)
                 )
+                boundsRadius = 2.32f
+                centerY = 0.58f
             }
 
             VehicleBodyType.HATCHBACK_5D -> {
@@ -1065,12 +1167,15 @@ private object HoloVehicleBuilder {
                     shellBuilder = shell, wireR = cr, wireG = cg, wireB = cb, wireA = 0.90f
                 )
                 addHoloOptics(1.92f, 0.56f, -1.78f, 0.78f, zH)
-                listOf(
+                addModelEnhancements(1.92f, -1.78f, 1.24f, zH)
+                wheels = listOf(
                     HoloWheelMount(-1.14f, r, zH * 0.94f, r, 0.27f),
                     HoloWheelMount(-1.14f, r, -zH * 0.94f, r, 0.27f),
                     HoloWheelMount(1.22f, r, zH * 0.94f, r, 0.27f),
                     HoloWheelMount(1.22f, r, -zH * 0.94f, r, 0.27f)
                 )
+                boundsRadius = 2.15f
+                centerY = 0.62f
             }
 
             VehicleBodyType.HATCHBACK_3D -> {
@@ -1090,12 +1195,15 @@ private object HoloVehicleBuilder {
                     shellBuilder = shell, wireR = cr, wireG = cg, wireB = cb, wireA = 0.92f
                 )
                 addHoloOptics(1.92f, 0.55f, -1.70f, 0.78f, zH)
-                listOf(
+                addModelEnhancements(1.92f, -1.70f, 1.22f, zH)
+                wheels = listOf(
                     HoloWheelMount(-1.08f, r, zH * 0.95f, r, 0.29f),
                     HoloWheelMount(-1.08f, r, -zH * 0.95f, r, 0.29f),
                     HoloWheelMount(1.22f, r, zH * 0.95f, r, 0.29f),
                     HoloWheelMount(1.22f, r, -zH * 0.95f, r, 0.29f)
                 )
+                boundsRadius = 2.12f
+                centerY = 0.62f
             }
 
             VehicleBodyType.WAGON -> {
@@ -1115,12 +1223,15 @@ private object HoloVehicleBuilder {
                     shellBuilder = shell, wireR = cr, wireG = cg, wireB = cb, wireA = 0.90f
                 )
                 addHoloOptics(2.02f, 0.58f, -2.02f, 0.76f, zH)
-                listOf(
+                addModelEnhancements(2.02f, -2.02f, 1.24f, zH)
+                wheels = listOf(
                     HoloWheelMount(-1.28f, r, zH * 0.94f, r, 0.28f),
                     HoloWheelMount(-1.28f, r, -zH * 0.94f, r, 0.28f),
                     HoloWheelMount(1.30f, r, zH * 0.94f, r, 0.28f),
                     HoloWheelMount(1.30f, r, -zH * 0.94f, r, 0.28f)
                 )
+                boundsRadius = 2.30f
+                centerY = 0.62f
             }
 
             VehicleBodyType.CROSSOVER -> {
@@ -1140,12 +1251,15 @@ private object HoloVehicleBuilder {
                     shellBuilder = shell, wireR = cr, wireG = cg, wireB = cb, wireA = 0.90f
                 )
                 addHoloOptics(2.00f, 0.66f, -1.92f, 0.84f, zH)
-                listOf(
+                addModelEnhancements(2.00f, -1.92f, 1.36f, zH)
+                wheels = listOf(
                     HoloWheelMount(-1.22f, r, zH * 0.95f, r, 0.30f),
                     HoloWheelMount(-1.22f, r, -zH * 0.95f, r, 0.30f),
                     HoloWheelMount(1.28f, r, zH * 0.95f, r, 0.30f),
                     HoloWheelMount(1.28f, r, -zH * 0.95f, r, 0.30f)
                 )
+                boundsRadius = 2.28f
+                centerY = 0.68f
             }
 
             VehicleBodyType.SUV -> {
@@ -1164,12 +1278,15 @@ private object HoloVehicleBuilder {
                     shellBuilder = shell, wireR = cr, wireG = cg, wireB = cb, wireA = 0.90f
                 )
                 addHoloOptics(2.02f, 0.78f, -1.94f, 0.92f, zH)
-                listOf(
+                addModelEnhancements(2.02f, -1.94f, 1.48f, zH)
+                wheels = listOf(
                     HoloWheelMount(-1.22f, r, zH * 0.96f, r, 0.33f),
                     HoloWheelMount(-1.22f, r, -zH * 0.96f, r, 0.33f),
                     HoloWheelMount(1.32f, r, zH * 0.96f, r, 0.33f),
                     HoloWheelMount(1.32f, r, -zH * 0.96f, r, 0.33f)
                 )
+                boundsRadius = 2.34f
+                centerY = 0.74f
             }
 
             VehicleBodyType.PICKUP -> {
@@ -1190,12 +1307,15 @@ private object HoloVehicleBuilder {
                     shellBuilder = shell, wireR = cr, wireG = cg, wireB = cb, wireA = 0.90f
                 )
                 addHoloOptics(2.04f, 0.78f, -2.06f, 0.84f, zH)
-                listOf(
+                addModelEnhancements(2.04f, -2.06f, 1.46f, zH)
+                wheels = listOf(
                     HoloWheelMount(-1.32f, r, zH * 0.96f, r, 0.32f),
                     HoloWheelMount(-1.32f, r, -zH * 0.96f, r, 0.32f),
                     HoloWheelMount(1.36f, r, zH * 0.96f, r, 0.32f),
                     HoloWheelMount(1.36f, r, -zH * 0.96f, r, 0.32f)
                 )
+                boundsRadius = 2.38f
+                centerY = 0.72f
             }
 
             VehicleBodyType.MINIVAN -> {
@@ -1215,12 +1335,15 @@ private object HoloVehicleBuilder {
                     shellBuilder = shell, wireR = cr, wireG = cg, wireB = cb, wireA = 0.90f
                 )
                 addHoloOptics(2.00f, 0.62f, -1.98f, 0.84f, zH)
-                listOf(
+                addModelEnhancements(2.00f, -1.98f, 1.40f, zH)
+                wheels = listOf(
                     HoloWheelMount(-1.26f, r, zH * 0.94f, r, 0.28f),
                     HoloWheelMount(-1.26f, r, -zH * 0.94f, r, 0.28f),
                     HoloWheelMount(1.32f, r, zH * 0.94f, r, 0.28f),
                     HoloWheelMount(1.32f, r, -zH * 0.94f, r, 0.28f)
                 )
+                boundsRadius = 2.32f
+                centerY = 0.70f
             }
 
             VehicleBodyType.CAMPER -> {
@@ -1241,12 +1364,15 @@ private object HoloVehicleBuilder {
                     shellBuilder = shell, wireR = cr, wireG = cg, wireB = cb, wireA = 0.90f
                 )
                 addHoloOptics(2.04f, 0.66f, -2.08f, 0.76f, zH)
-                listOf(
+                addModelEnhancements(2.04f, -2.08f, 1.72f, zH)
+                wheels = listOf(
                     HoloWheelMount(-1.28f, r, zH * 0.94f, r, 0.29f),
                     HoloWheelMount(-1.28f, r, -zH * 0.94f, r, 0.29f),
                     HoloWheelMount(1.36f, r, zH * 0.94f, r, 0.29f),
                     HoloWheelMount(1.36f, r, -zH * 0.94f, r, 0.29f)
                 )
+                boundsRadius = 2.48f
+                centerY = 0.86f
             }
 
             VehicleBodyType.TRACTOR_TRUCK -> {
@@ -1275,7 +1401,8 @@ private object HoloVehicleBuilder {
                     shellBuilder = shell, wireR = er, wireG = eg, wireB = eb, wireA = 0.85f
                 )
                 addHoloOptics(1.98f, 0.64f, -1.88f, 0.56f, zH)
-                listOf(
+                addModelEnhancements(1.98f, -1.88f, 1.84f, zH)
+                wheels = listOf(
                     HoloWheelMount(-1.55f, r, zH * 0.94f, r, 0.32f),
                     HoloWheelMount(-1.55f, r, -zH * 0.94f, r, 0.32f),
                     HoloWheelMount(-0.72f, r, zH * 0.94f, r, 0.32f),
@@ -1283,6 +1410,8 @@ private object HoloVehicleBuilder {
                     HoloWheelMount(1.42f, r, zH * 0.94f, r, 0.30f),
                     HoloWheelMount(1.42f, r, -zH * 0.94f, r, 0.30f)
                 )
+                boundsRadius = 2.46f
+                centerY = 0.90f
             }
 
             VehicleBodyType.CARGO_TRUCK -> {
@@ -1310,7 +1439,8 @@ private object HoloVehicleBuilder {
                     shellBuilder = shell, wireR = cr, wireG = cg, wireB = cb, wireA = 0.92f
                 )
                 addHoloOptics(1.98f, 0.66f, -2.06f, 0.66f, zH)
-                listOf(
+                addModelEnhancements(1.98f, -2.06f, 1.82f, zH)
+                wheels = listOf(
                     HoloWheelMount(-1.48f, r, zH * 0.94f, r, 0.32f),
                     HoloWheelMount(-1.48f, r, -zH * 0.94f, r, 0.32f),
                     HoloWheelMount(-0.66f, r, zH * 0.94f, r, 0.32f),
@@ -1318,19 +1448,33 @@ private object HoloVehicleBuilder {
                     HoloWheelMount(1.42f, r, zH * 0.94f, r, 0.30f),
                     HoloWheelMount(1.42f, r, -zH * 0.94f, r, 0.30f)
                 )
+                boundsRadius = 2.50f
+                centerY = 0.90f
             }
         }
 
+        // Общая лонжеронная платформа шасси для всех 4+ колёсных кузовов
+        if (bodyType != VehicleBodyType.MOTORCYCLE) {
+            chassis.addLine(-1.75f, 0.28f, 0.52f, 1.75f, 0.28f, 0.52f, er, eg, eb, 0.85f)
+            chassis.addLine(-1.75f, 0.28f, -0.52f, 1.75f, 0.28f, -0.52f, er, eg, eb, 0.85f)
+            chassis.addLine(-1.25f, 0.30f, -0.78f, -1.25f, 0.30f, 0.78f, cr, cg, cb, 0.85f)
+            chassis.addLine(1.30f, 0.30f, -0.78f, 1.30f, 0.30f, 0.78f, cr, cg, cb, 0.85f)
+        }
+
         return BuiltHoloVehicle(
+            chassisWire = chassis.build(),
             shell = shell.build(),
             wire = wire.build(),
-            wheels = wheels
+            detailsWire = details.build(),
+            wheels = wheels,
+            boundsRadius = boundsRadius,
+            centerY = centerY
         )
     }
 }
 
 // =========================================================================================
-// 2D-ПРЕВЬЮ КУЗОВА ДЛЯ НАСТРОЕК ВНЕШНЕГО ВИДА (SettingsTabsSecondary_2.kt)
+// 2D-ПРЕВЬЮ КУЗОВА ДЛЯ НАСТРОЕК ВНЕШНЕГО ВИДА
 // =========================================================================================
 
 fun DrawScope.DrawDetailedVehicle(
@@ -1341,7 +1485,8 @@ fun DrawScope.DrawDetailedVehicle(
     height: Float,
     wheelRotation: Float,
     canvasWidth: Float,
-    lightSweepPhase: Float = 0.55f
+    lightSweepPhase: Float = 0.55f,
+    renderSpec: EffectiveVehicleRenderSpec? = null
 ) {
     val liquidPearlBrush = Brush.verticalGradient(
         colorStops = arrayOf(
@@ -1425,7 +1570,6 @@ fun DrawScope.DrawDetailedVehicle(
     val rearX = left + width * 0.22f
     val frontX = left + width * 0.80f
 
-    // Отдельная отрисовка для грузовика с фургоном (двухсоставной кузов)
     if (bodyType == VehicleBodyType.CARGO_TRUCK) {
         val box = Path().apply {
             moveTo(left + width * 0.04f, top + height * 0.72f)
@@ -1574,7 +1718,7 @@ fun DrawScope.DrawDetailedVehicle(
                 lineTo(left + width * 0.95f, top + height * 0.72f)
                 close()
             }
-            else -> { // SEDAN
+            else -> {
                 moveTo(left + width * 0.05f, top + height * 0.75f)
                 lineTo(left + width * 0.07f, top + height * 0.46f)
                 lineTo(left + width * 0.18f, top + height * 0.45f)
@@ -1599,7 +1743,17 @@ fun DrawScope.DrawDetailedVehicle(
     }
     drawPath(body, color = outerRimColor, style = Stroke(width = 1.4f, join = StrokeJoin.Round))
 
-    // Остекление салона / ветровой щиток под каждый кузов
+    // Акцентная аэродинамическая линия для PRO-моделей
+    if (renderSpec?.hasModelEnhancements == true) {
+        drawLine(
+            color = Color(0xFF34D399),
+            start = Offset(left + width * 0.10f, top + height * 0.73f),
+            end = Offset(left + width * 0.94f, top + height * 0.73f),
+            strokeWidth = 2.2f,
+            cap = StrokeCap.Round
+        )
+    }
+
     val glass = Path().apply {
         when (bodyType) {
             VehicleBodyType.MOTORCYCLE -> {
@@ -1643,7 +1797,7 @@ fun DrawScope.DrawDetailedVehicle(
                 lineTo(left + width * 0.69f, top + height * 0.43f)
                 close()
             }
-            else -> { // SEDAN, COUPE
+            else -> {
                 moveTo(left + width * 0.20f, top + height * 0.43f)
                 lineTo(left + width * 0.33f, top + height * 0.26f)
                 lineTo(left + width * 0.52f, top + height * 0.26f)
@@ -1655,7 +1809,6 @@ fun DrawScope.DrawDetailedVehicle(
     drawPath(glass, brush = tintedGlassBrush)
     drawPath(glass, color = chromeTrimColor, style = Stroke(width = 1.2f))
 
-    // Оптика (стоп-сигнал и фара)
     if (bodyType == VehicleBodyType.MOTORCYCLE) {
         drawCircle(color = Color(0xFFEF4444), radius = 4f, center = Offset(left + width * 0.18f, top + height * 0.44f))
         drawCircle(color = Color(0xFF7DD3FC), radius = 4.5f, center = Offset(left + width * 0.82f, top + height * 0.50f))
