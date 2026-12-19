@@ -1170,7 +1170,7 @@ private fun BuiltInCarProjectionScreen(
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            text = "AirPlay: Smart Drive CarPlay • RTSP: $AIRPLAY_TCP_PORT • H.264: ${UniversalMirrorEngine.AIRPLAY_MIRROR_VIDEO_PORT}",
+                            text = "AirPlay: Smart Drive CarPlay • RTSP: ${AndroidAutoFallbackActivity.AIRPLAY_TCP_PORT} • H.264: ${UniversalMirrorEngine.AIRPLAY_MIRROR_VIDEO_PORT}",
                             color = accentIndigo,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp
