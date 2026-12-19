@@ -165,13 +165,14 @@ object SettingsStore {
     @Volatile var overlaySwipesEnabled: Boolean = true
     @Volatile var overlaySnapAnchor: SnapAnchor? = null
 
-    // Гараж, марка, модель и кузов транспорта
+    // Гараж, марка, модель, кузов и флаг однократной 3D-сборки при следующем запуске
     @Volatile var vehicleBodyType: VehicleBodyType = VehicleBodyType.SEDAN
     @Volatile var vehicleBrandId: String = ""
     @Volatile var vehicleModelId: String = ""
     @Volatile var vehicleIsCustomRare: Boolean = false
     @Volatile var vehicleCustomLabel: String = ""
     @Volatile var vehicleSetupCompleted: Boolean = false
+    @Volatile var vehicleNeedsAssemblyAnimation: Boolean = true
 
     @Volatile var audioControlMethod: AudioControlMethod = AudioControlMethod.AUTO
 
@@ -335,6 +336,14 @@ object SettingsStore {
     @Volatile var lastVoiceHeardText: String = ""
     @Volatile var isInspectorRecordingNow: Boolean = false
     @Volatile var lastInspectorVideoName: String = ""
+
+    fun resolveAssistantDisplayName(): String {
+        val raw = voiceWakeWord.trim()
+        val clean = if (raw.isBlank()) "марчик" else raw
+        return clean.replaceFirstChar { ch ->
+            if (ch.isLowerCase()) ch.titlecase(Locale.getDefault()) else ch.toString()
+        }
+    }
 
     fun resolveVoiceLocaleTag(): String {
         return when (voiceLanguage) {
@@ -510,6 +519,7 @@ object SettingsStore {
         vehicleIsCustomRare = prefs.getBoolean("vehicleIsCustomRare", false)
         vehicleCustomLabel = prefs.getString("vehicleCustomLabel", "") ?: ""
         vehicleSetupCompleted = prefs.getBoolean("vehicleSetupCompleted", false)
+        vehicleNeedsAssemblyAnimation = prefs.getBoolean("vehicleNeedsAssemblyAnimation", true)
         VehicleGarageCatalog.ensureLoaded(context)
         VehicleGarageCatalog.normalizeStoredSelection(context)
 
@@ -657,6 +667,7 @@ object SettingsStore {
             .putBoolean("vehicleIsCustomRare", vehicleIsCustomRare)
             .putString("vehicleCustomLabel", vehicleCustomLabel)
             .putBoolean("vehicleSetupCompleted", vehicleSetupCompleted)
+            .putBoolean("vehicleNeedsAssemblyAnimation", vehicleNeedsAssemblyAnimation)
             .putString("audioControlMethod", audioControlMethod.name)
             .putBoolean("safeStartEnabled", safeStartEnabled)
             .putInt("safeStartVolume", safeStartVolume)
