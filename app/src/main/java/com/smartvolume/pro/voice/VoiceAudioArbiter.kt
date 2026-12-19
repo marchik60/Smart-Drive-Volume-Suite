@@ -151,13 +151,12 @@ class VoiceAudioArbiter(
             val curStream = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
             if (curDisplay <= 1 && curStream <= 1) return
 
-            val res = runCatching {
+            runCatching {
                 VolumeController.setExactVolume(appCtx, 1, showUi = false)
                 if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 && curStream > 0) {
                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 1, 0)
                 }
             }
-            if (res.isFailure) return
         }
     }
 
