@@ -72,10 +72,15 @@ object ProDriveFeaturesManager {
     fun initTts(context: Context) {
         if (tts != null) return
         val appCtx = context.applicationContext
-        tts = TextToSpeech(appCtx) { status ->
+        val onInit = TextToSpeech.OnInitListener { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val res = tts?.setLanguage(Locale("ru", "RU"))
                 ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+                if (!ttsReady) {
+                    val fallbackRes = tts?.setLanguage(Locale.getDefault())
+                    ttsReady = fallbackRes != TextToSpeech.LANG_MISSING_DATA && fallbackRes != TextToSpeech.LANG_NOT_SUPPORTED
+                    AppLog.w("PRO", "Язык ru-RU не найден, использован системный язык TTS (ready=$ttsReady)")
+                }
                 tts?.setSpeechRate(1.04f)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
@@ -103,6 +108,11 @@ object ProDriveFeaturesManager {
             } else {
                 AppLog.w("PRO", "Ошибка инициализации TTS: $status")
             }
+        }
+        tts = runCatching {
+            TextToSpeech(appCtx, onInit, "com.google.android.tts")
+        }.getOrElse {
+            TextToSpeech(appCtx, onInit)
         }
     }
 
@@ -273,9 +283,13 @@ object ProDriveFeaturesManager {
     fun onSpeedUpdated(context: Context, speedKmh: Int) {
         val now = System.currentTimeMillis()
         if (SettingsStore.isProActive && SettingsStore.speedLimiterEnabled) {
-            val warnLimit = SettingsStore.speedLimitKmh + 18
+            val offset = SettingsStore.speedLimitOffsetKmh.coerceIn(0, 40)
+            val warnLimit = SettingsStore.speedLimitKmh + offset
             if (speedKmh >= warnLimit) {
-                AppLog.w("PRO-LIMIT", "Превышение порога лимитатора: $speedKmh км/ч (лимит ${SettingsStore.speedLimitKmh})")
+                AppLog.w(
+                    "PRO-LIMIT",
+                    "Превышение порога лимитатора: $speedKmh км/ч (лимит ${SettingsStore.speedLimitKmh} + $offset)"
+                )
             }
         }
 
