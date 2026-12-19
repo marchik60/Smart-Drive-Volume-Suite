@@ -8,9 +8,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -114,11 +117,11 @@ fun MainScreen(
     val revisionTick = mainUiRevision
     val isNight = remember(revisionTick) { SettingsStore.resolveIsNight(context) }
 
-    val bgPrimary = if (isNight) Color(0xFF070D19) else Color(0xFFF1F5F9)
-    val cardBg = if (isNight) Color(0xFF0F172A) else Color(0xFFFFFFFF)
-    val cardBorder = if (isNight) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+    val bgPrimary = if (isNight) Color(0xFF040812) else Color(0xFFEEF2F6)
+    val cardBg = if (isNight) Color(0xFF0D1526) else Color(0xFFFFFFFF)
+    val cardBorder = if (isNight) Color(0xFF1D2C46) else Color(0xFFD8E1EB)
     val textPrimary = if (isNight) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val textSecondary = if (isNight) Color(0xFFCBD5E1) else Color(0xFF475569)
+    val textSecondary = if (isNight) Color(0xFF94A3B8) else Color(0xFF475569)
     val accentBlue = if (isNight) Color(0xFF38BDF8) else Color(0xFF2563EB)
     val accentGreen = if (isNight) Color(0xFF34D399) else Color(0xFF059669)
     val accentAmber = if (isNight) Color(0xFFFBBF24) else Color(0xFFD97706)
@@ -286,87 +289,21 @@ fun MainScreen(
             modifier = Modifier.fillMaxSize(),
             color = bgPrimary
         ) {
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                MainTopHeader(
-                    context = context,
-                    revisionTick = revisionTick,
-                    cardBg = cardBg,
-                    cardBorder = cardBorder,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary,
-                    accentBlue = accentBlue,
-                    accentAmber = accentAmber,
-                    accentRed = accentRed,
-                    onOpenProTab = {
-                        selectedTab = 6
-                        showSettingsDialog = true
-                    },
-                    onOpenSettings = { showSettingsDialog = true },
-                    onStateChanged = { mainUiRevision++ },
-                    onExitApp = onExitApp
-                )
+                val isWideCockpit = maxWidth >= 680.dp && maxWidth > maxHeight
 
-                Weather3DCard(
-                    liveTick = liveTelemetryTick,
-                    isNight = isNight,
-                    cardBg = cardBg,
-                    cardBorder = cardBorder,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary,
-                    accentBlue = accentBlue,
-                    accentGreen = accentGreen,
-                    accentAmber = accentAmber,
-                    onRefreshClick = {
-                        ProDriveFeaturesManager.checkWeatherAndIceRisk(
-                            context,
-                            SettingsStore.lastLatitude,
-                            SettingsStore.lastLongitude
-                        )
-                        liveTelemetryTick++
-                        mainUiRevision++
-                    }
-                )
-
-                TelemetryAndVolumeCard(
-                    context = context,
-                    liveTick = liveTelemetryTick,
-                    isNight = isNight,
-                    cardBorder = cardBorder,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary,
-                    accentBlue = accentBlue,
-                    accentGreen = accentGreen,
-                    accentAmber = accentAmber,
-                    onOpenCustomCurve = {
-                        selectedTab = 0
-                        showSettingsDialog = true
-                    },
-                    onStateChanged = {
-                        liveTelemetryTick++
-                        mainUiRevision++
-                    }
-                )
-
-                CarLocatorCard(
-                    context = context,
-                    cardBg = cardBg,
-                    cardBorder = cardBorder,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary,
-                    accentBlue = accentBlue,
-                    accentGreen = accentGreen,
-                    onStateChanged = { mainUiRevision++ }
-                )
-
-                if (HardwareInfo.isHeadUnit()) {
-                    HeadUnitProjectionCard(
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    MainTopHeader(
                         context = context,
                         revisionTick = revisionTick,
                         cardBg = cardBg,
@@ -374,51 +311,248 @@ fun MainScreen(
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
                         accentBlue = accentBlue,
-                        accentGreen = accentGreen,
-                        accentAmber = accentAmber,
-                        onStateChanged = { mainUiRevision++ }
-                    )
-                } else {
-                    PhoneScreenCastCard(
-                        context = context,
-                        targetHuIp = targetHuIp,
-                        onTargetHuIpChange = { targetHuIp = it },
-                        isScreenStreaming = isScreenStreaming,
-                        screenStreamStatus = screenStreamStatus,
-                        cardBg = cardBg,
-                        cardBorder = cardBorder,
-                        textPrimary = textPrimary,
-                        textSecondary = textSecondary,
-                        accentBlue = accentBlue,
-                        accentGreen = accentGreen,
                         accentAmber = accentAmber,
                         accentRed = accentRed,
-                        createCaptureIntent = { phoneScreenSender.createCaptureIntent() },
-                        onLaunchCapture = { intent -> screenCaptureLauncher.launch(intent) },
-                        onStopStreaming = { phoneScreenSender.stopStreaming() },
-                        onRequirePro = {
+                        onOpenProTab = {
                             selectedTab = 6
                             showSettingsDialog = true
-                        }
+                        },
+                        onOpenSettings = { showSettingsDialog = true },
+                        onStateChanged = { mainUiRevision++ },
+                        onExitApp = onExitApp
                     )
+
+                    if (isWideCockpit) {
+                        // Широкий Bento-кокпит для автомагнитолы (2 колонки)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(0.52f),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                TelemetryAndVolumeCard(
+                                    context = context,
+                                    liveTick = liveTelemetryTick,
+                                    isNight = isNight,
+                                    cardBorder = cardBorder,
+                                    textPrimary = textPrimary,
+                                    textSecondary = textSecondary,
+                                    accentBlue = accentBlue,
+                                    accentGreen = accentGreen,
+                                    accentAmber = accentAmber,
+                                    onOpenCustomCurve = {
+                                        selectedTab = 0
+                                        showSettingsDialog = true
+                                    },
+                                    onStateChanged = {
+                                        liveTelemetryTick++
+                                        mainUiRevision++
+                                    }
+                                )
+
+                                Weather3DCard(
+                                    liveTick = liveTelemetryTick,
+                                    isNight = isNight,
+                                    cardBg = cardBg,
+                                    cardBorder = cardBorder,
+                                    textPrimary = textPrimary,
+                                    textSecondary = textSecondary,
+                                    accentBlue = accentBlue,
+                                    accentGreen = accentGreen,
+                                    accentAmber = accentAmber,
+                                    onRefreshClick = {
+                                        ProDriveFeaturesManager.checkWeatherAndIceRisk(
+                                            context,
+                                            SettingsStore.lastLatitude,
+                                            SettingsStore.lastLongitude
+                                        )
+                                        liveTelemetryTick++
+                                        mainUiRevision++
+                                    }
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(0.48f),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                QuickTogglesCard(
+                                    context = context,
+                                    hasOverlayPermission = hasOverlayPermission,
+                                    hasMicPermission = hasMicPermission,
+                                    cardBg = cardBg,
+                                    cardBorder = cardBorder,
+                                    textPrimary = textPrimary,
+                                    textSecondary = textSecondary,
+                                    accentBlue = accentBlue,
+                                    accentGreen = accentGreen,
+                                    accentAmber = accentAmber,
+                                    onRequestPermissions = requestAllPermissions,
+                                    onStateChanged = { mainUiRevision++ }
+                                )
+
+                                if (HardwareInfo.isHeadUnit()) {
+                                    HeadUnitProjectionCard(
+                                        context = context,
+                                        revisionTick = revisionTick,
+                                        cardBg = cardBg,
+                                        cardBorder = cardBorder,
+                                        textPrimary = textPrimary,
+                                        textSecondary = textSecondary,
+                                        accentBlue = accentBlue,
+                                        accentGreen = accentGreen,
+                                        accentAmber = accentAmber,
+                                        onStateChanged = { mainUiRevision++ }
+                                    )
+                                } else {
+                                    PhoneScreenCastCard(
+                                        context = context,
+                                        targetHuIp = targetHuIp,
+                                        onTargetHuIpChange = { targetHuIp = it },
+                                        isScreenStreaming = isScreenStreaming,
+                                        screenStreamStatus = screenStreamStatus,
+                                        cardBg = cardBg,
+                                        cardBorder = cardBorder,
+                                        textPrimary = textPrimary,
+                                        textSecondary = textSecondary,
+                                        accentBlue = accentBlue,
+                                        accentGreen = accentGreen,
+                                        accentAmber = accentAmber,
+                                        accentRed = accentRed,
+                                        createCaptureIntent = { phoneScreenSender.createCaptureIntent() },
+                                        onLaunchCapture = { intent -> screenCaptureLauncher.launch(intent) },
+                                        onStopStreaming = { phoneScreenSender.stopStreaming() },
+                                        onRequirePro = {
+                                            selectedTab = 6
+                                            showSettingsDialog = true
+                                        }
+                                    )
+                                }
+
+                                CarLocatorCard(
+                                    context = context,
+                                    cardBg = cardBg,
+                                    cardBorder = cardBorder,
+                                    textPrimary = textPrimary,
+                                    textSecondary = textSecondary,
+                                    accentBlue = accentBlue,
+                                    accentGreen = accentGreen,
+                                    onStateChanged = { mainUiRevision++ }
+                                )
+                            }
+                        }
+                    } else {
+                        // Компактная вертикальная компоновка для смартфона
+                        TelemetryAndVolumeCard(
+                            context = context,
+                            liveTick = liveTelemetryTick,
+                            isNight = isNight,
+                            cardBorder = cardBorder,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            accentBlue = accentBlue,
+                            accentGreen = accentGreen,
+                            accentAmber = accentAmber,
+                            onOpenCustomCurve = {
+                                selectedTab = 0
+                                showSettingsDialog = true
+                            },
+                            onStateChanged = {
+                                liveTelemetryTick++
+                                mainUiRevision++
+                            }
+                        )
+
+                        Weather3DCard(
+                            liveTick = liveTelemetryTick,
+                            isNight = isNight,
+                            cardBg = cardBg,
+                            cardBorder = cardBorder,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            accentBlue = accentBlue,
+                            accentGreen = accentGreen,
+                            accentAmber = accentAmber,
+                            onRefreshClick = {
+                                ProDriveFeaturesManager.checkWeatherAndIceRisk(
+                                    context,
+                                    SettingsStore.lastLatitude,
+                                    SettingsStore.lastLongitude
+                                )
+                                liveTelemetryTick++
+                                mainUiRevision++
+                            }
+                        )
+
+                        QuickTogglesCard(
+                            context = context,
+                            hasOverlayPermission = hasOverlayPermission,
+                            hasMicPermission = hasMicPermission,
+                            cardBg = cardBg,
+                            cardBorder = cardBorder,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            accentBlue = accentBlue,
+                            accentGreen = accentGreen,
+                            accentAmber = accentAmber,
+                            onRequestPermissions = requestAllPermissions,
+                            onStateChanged = { mainUiRevision++ }
+                        )
+
+                        if (HardwareInfo.isHeadUnit()) {
+                            HeadUnitProjectionCard(
+                                context = context,
+                                revisionTick = revisionTick,
+                                cardBg = cardBg,
+                                cardBorder = cardBorder,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentBlue = accentBlue,
+                                accentGreen = accentGreen,
+                                accentAmber = accentAmber,
+                                onStateChanged = { mainUiRevision++ }
+                            )
+                        } else {
+                            PhoneScreenCastCard(
+                                context = context,
+                                targetHuIp = targetHuIp,
+                                onTargetHuIpChange = { targetHuIp = it },
+                                isScreenStreaming = isScreenStreaming,
+                                screenStreamStatus = screenStreamStatus,
+                                cardBg = cardBg,
+                                cardBorder = cardBorder,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentBlue = accentBlue,
+                                accentGreen = accentGreen,
+                                accentAmber = accentAmber,
+                                accentRed = accentRed,
+                                createCaptureIntent = { phoneScreenSender.createCaptureIntent() },
+                                onLaunchCapture = { intent -> screenCaptureLauncher.launch(intent) },
+                                onStopStreaming = { phoneScreenSender.stopStreaming() },
+                                onRequirePro = {
+                                    selectedTab = 6
+                                    showSettingsDialog = true
+                                }
+                            )
+                        }
+
+                        CarLocatorCard(
+                            context = context,
+                            cardBg = cardBg,
+                            cardBorder = cardBorder,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            accentBlue = accentBlue,
+                            accentGreen = accentGreen,
+                            onStateChanged = { mainUiRevision++ }
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
                 }
-
-                QuickTogglesCard(
-                    context = context,
-                    hasOverlayPermission = hasOverlayPermission,
-                    hasMicPermission = hasMicPermission,
-                    cardBg = cardBg,
-                    cardBorder = cardBorder,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary,
-                    accentBlue = accentBlue,
-                    accentGreen = accentGreen,
-                    accentAmber = accentAmber,
-                    onRequestPermissions = requestAllPermissions,
-                    onStateChanged = { mainUiRevision++ }
-                )
-
-                Spacer(Modifier.height(12.dp))
             }
         }
 
