@@ -13,10 +13,13 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
+import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.service.HotspotAccessibilityService
 
 object HotspotController {
+
+    private const val TRIGGER_COOLDOWN_MS = 18_000L
 
     fun hasBluetoothPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -54,9 +57,70 @@ object HotspotController {
                 ?: return SettingsStore.isHotspotActive
             val method = wm.javaClass.getDeclaredMethod("isWifiApEnabled")
             method.isAccessible = true
-            (method.invoke(wm) as? Boolean) ?: SettingsStore.isHotspotActive
+            val enabled = (method.invoke(wm) as? Boolean) ?: SettingsStore.isHotspotActive
+            SettingsStore.isHotspotActive = enabled
+            enabled
         } catch (_: Exception) {
             SettingsStore.isHotspotActive
+        }
+    }
+
+    fun syncHotspotState(context: Context) {
+        val enabled = isHotspotCurrentlyEnabled(context)
+        if (!enabled) {
+            SettingsStore.autoHotspotEnabledByApp = false
+        }
+        if (SettingsStore.hotspotStatusText.isBlank()) {
+            SettingsStore.hotspotStatusText = if (enabled) {
+                AppStrings.tr("Точка доступа Wi-Fi активна", "Wi-Fi Hotspot active")
+            } else {
+                AppStrings.tr("Точка доступа Wi-Fi выключена", "Wi-Fi Hotspot off")
+            }
+        }
+    }
+
+    fun evaluateAutoHotspotTriggers(context: Context, source: String) {
+        if (HardwareInfo.isHeadUnit()) return
+        if (!SettingsStore.isProActive) return
+
+        val appCtx = context.applicationContext
+        val currentlyOn = isHotspotCurrentlyEnabled(appCtx)
+        if (currentlyOn) return
+
+        val shouldEnableByBt = SettingsStore.autoHotspotOnBt && SettingsStore.isCarConnected
+        val shouldEnableBySpeed = SettingsStore.autoHotspotOnSpeed20 && SettingsStore.currentSpeedKmh >= 20
+
+        if (!shouldEnableByBt && !shouldEnableBySpeed) return
+
+        val now = System.currentTimeMillis()
+        if (now - SettingsStore.lastHotspotTriggerAttemptMs < TRIGGER_COOLDOWN_MS) return
+        SettingsStore.lastHotspotTriggerAttemptMs = now
+
+        if (HotspotAccessibilityService.instance != null) {
+            AppLog.i("HOTSPOT", "Авто-запуск Wi-Fi ($source)")
+            SettingsStore.autoHotspotEnabledByApp = true
+            SettingsStore.hotspotStatusText = AppStrings.tr(
+                "Авто-включение точки доступа Wi-Fi...",
+                "Auto-enabling Wi-Fi Hotspot..."
+            )
+            HotspotAccessibilityService.requestHotspotState(appCtx, true)
+        } else {
+            SettingsStore.hotspotStatusText = AppStrings.tr(
+                "Для авто-Wi-Fi включите Спец. возможности Android",
+                "Enable Android Accessibility for Auto-Hotspot"
+            )
+        }
+    }
+
+    fun onCarBluetoothDisconnected(context: Context) {
+        if (HardwareInfo.isHeadUnit()) return
+        val appCtx = context.applicationContext
+        if (SettingsStore.autoHotspotEnabledByApp && isHotspotCurrentlyEnabled(appCtx)) {
+            SettingsStore.autoHotspotEnabledByApp = false
+            if (HotspotAccessibilityService.instance != null) {
+                AppLog.i("HOTSPOT", "Авто-выключение Wi-Fi после отключения от авто")
+                HotspotAccessibilityService.requestHotspotState(appCtx, false)
+            }
         }
     }
 
@@ -64,8 +128,10 @@ object HotspotController {
         val appCtx = context.applicationContext
         val current = isHotspotCurrentlyEnabled(appCtx)
         val targetState = enable ?: !current
+        SettingsStore.lastHotspotTriggerAttemptMs = System.currentTimeMillis()
 
         if (HotspotAccessibilityService.instance != null) {
+            SettingsStore.autoHotspotEnabledByApp = targetState
             SettingsStore.hotspotStatusText = if (targetState) {
                 AppStrings.tr("Включаю точку доступа Wi-Fi...", "Enabling Wi-Fi Hotspot...")
             } else {
