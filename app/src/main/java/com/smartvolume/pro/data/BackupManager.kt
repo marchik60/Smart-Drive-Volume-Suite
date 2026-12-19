@@ -13,7 +13,7 @@ object BackupManager {
         SettingsStore.load(context)
         val root = JSONObject().apply {
             put("app", "SmartVolume Pro")
-            put("version", 2)
+            put("version", 3)
             put("exportedAt", System.currentTimeMillis())
 
             put("isEnabled", SettingsStore.isEnabled)
@@ -52,6 +52,10 @@ object BackupManager {
             put("valetPinCode", SettingsStore.valetPinCode)
 
             put("appLanguage", SettingsStore.appLanguage)
+            put("themeScheduleMode", SettingsStore.themeScheduleMode.name)
+            put("manualDarkTheme", SettingsStore.manualDarkTheme)
+            put("screenOrientationMode", SettingsStore.screenOrientationMode.name)
+            put("autoStartOnBoot", SettingsStore.autoStartOnBoot)
             put("showTrackTicker", SettingsStore.showTrackTicker)
             put("keepScreenOnDriving", SettingsStore.keepScreenOnDriving)
             put("showShadeNotification", SettingsStore.showShadeNotification)
@@ -158,14 +162,27 @@ object BackupManager {
 
             SettingsStore.parkingGuardEnabled = obj.optBoolean("parkingGuardEnabled", SettingsStore.parkingGuardEnabled)
             SettingsStore.dashcamGuardEnabled = obj.optBoolean("dashcamGuardEnabled", SettingsStore.dashcamGuardEnabled)
-            SettingsStore.valetPinCode = obj.optString("valetPinCode", SettingsStore.valetPinCode).takeIf { it.length == 4 } ?: "0000"
+            SettingsStore.valetPinCode = obj.optString("valetPinCode", SettingsStore.valetPinCode).takeIf { it.length in 4..6 } ?: "0000"
 
             SettingsStore.appLanguage = obj.optString("appLanguage", SettingsStore.appLanguage).takeIf { it == "ru" || it == "en" } ?: "ru"
+            runCatching {
+                SettingsStore.themeScheduleMode = ThemeScheduleMode.valueOf(
+                    obj.optString("themeScheduleMode", SettingsStore.themeScheduleMode.name)
+                )
+            }
+            SettingsStore.manualDarkTheme = obj.optBoolean("manualDarkTheme", SettingsStore.manualDarkTheme)
+            runCatching {
+                SettingsStore.screenOrientationMode = ScreenOrientationMode.valueOf(
+                    obj.optString("screenOrientationMode", SettingsStore.screenOrientationMode.name)
+                )
+            }
+            SettingsStore.autoStartOnBoot = obj.optBoolean("autoStartOnBoot", SettingsStore.autoStartOnBoot)
             SettingsStore.showTrackTicker = obj.optBoolean("showTrackTicker", SettingsStore.showTrackTicker)
             SettingsStore.keepScreenOnDriving = obj.optBoolean("keepScreenOnDriving", SettingsStore.keepScreenOnDriving)
             SettingsStore.showShadeNotification = obj.optBoolean("showShadeNotification", SettingsStore.showShadeNotification)
             SettingsStore.lockScreenGesturesEnabled = obj.optBoolean("lockScreenGesturesEnabled", SettingsStore.lockScreenGesturesEnabled)
 
+            SettingsStore.resolveIsNight(context)
             SettingsStore.save(context)
             AppLog.i("BACKUP", "Резервная копия настроек успешно восстановлена")
             true
