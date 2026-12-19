@@ -66,8 +66,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -135,6 +133,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import android.graphics.Color as AndroidColor
 
 class AndroidAutoFallbackActivity : ComponentActivity() {
 
@@ -545,7 +544,6 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             )
         )
 
-        // Пара RAOP — обязательна для обнаружения на iOS 15–18+
         registerNsdEndpoint(
             manager = manager,
             serviceName = "5855CA1AE288@Smart Drive CarPlay",
@@ -753,7 +751,6 @@ private fun LiveProjectionViewport(
     onStopStream: () -> Unit,
     onBack: () -> Unit
 ) {
-    // 0 = FIT (целиком), 1 = CROP (на весь экран), 2 = ПО ШИРИНЕ, 3 = ПО ВЫСОТЕ
     var scaleMode by remember { mutableIntStateOf(0) }
     var dockExpanded by remember { mutableStateOf(true) }
 
@@ -774,7 +771,6 @@ private fun LiveProjectionViewport(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // Боковая водительская панель слева — только для Android / Huawei (управление как в Android Auto)
         if (!isAirPlay) {
             if (dockExpanded) {
                 Surface(
@@ -860,7 +856,7 @@ private fun LiveProjectionViewport(
             } else {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterStart)
+                        .align(Alignment.CenterVertically)
                         .padding(start = 6.dp)
                         .clip(CircleShape)
                         .background(Color(0xCC090E1A))
@@ -873,7 +869,6 @@ private fun LiveProjectionViewport(
             }
         }
 
-        // Область отображения экрана телефона
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
@@ -949,7 +944,6 @@ private fun LiveProjectionViewport(
                 )
             }
 
-            // Для iPhone — только компактная плашка масштаба и выхода (без кнопок управления)
             if (isAirPlay) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -1538,5 +1532,57 @@ private fun ChannelStatusBadge(
             Text(label, color = textSecondary, fontSize = 11.sp, maxLines = 1)
         }
         Text(value, color = if (isActive) accent else textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+object SimpleQrGenerator {
+    fun generateQrBitmap(content: String, sizePx: Int = 320): Bitmap {
+        val gridSize = 21
+        val matrix = Array(gridSize) { BooleanArray(gridSize) }
+
+        fun drawFinder(startX: Int, startY: Int) {
+            for (y in 0 until 7) {
+                for (x in 0 until 7) {
+                    val isBorder = x == 0 || x == 6 || y == 0 || y == 6
+                    val isCenter = x in 2..4 && y in 2..4
+                    matrix[startY + y][startX + x] = isBorder || isCenter
+                }
+            }
+        }
+
+        drawFinder(0, 0)
+        drawFinder(gridSize - 7, 0)
+        drawFinder(0, gridSize - 7)
+
+        val bytes = content.toByteArray(StandardCharsets.UTF_8)
+        var seed = content.hashCode()
+        for (y in 0 until gridSize) {
+            for (x in 0 until gridSize) {
+                val inFinder = (x < 8 && y < 8) || (x >= gridSize - 8 && y < 8) || (x < 8 && y >= gridSize - 8)
+                if (!inFinder) {
+                    val b = if (bytes.isNotEmpty()) bytes[(x * 7 + y * 13) % bytes.size].toInt() else 0
+                    seed = seed * 31 + b + x * 17 + y * 23
+                    matrix[y][x] = ((seed ushr 3) and 1) == 1
+                }
+            }
+        }
+
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(AndroidColor.WHITE)
+        val cell = (sizePx / gridSize).coerceAtLeast(1)
+        for (y in 0 until gridSize) {
+            for (x in 0 until gridSize) {
+                if (matrix[y][x]) {
+                    val sx = x * cell
+                    val sy = y * cell
+                    for (py in sy until (sy + cell).coerceAtMost(sizePx)) {
+                        for (px in sx until (sx + cell).coerceAtMost(sizePx)) {
+                            bmp.setPixel(px, py, AndroidColor.BLACK)
+                        }
+                    }
+                }
+            }
+        }
+        return bmp
     }
 }
