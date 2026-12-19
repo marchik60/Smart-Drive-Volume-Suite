@@ -12,17 +12,6 @@ android {
         versionName = "3.0"       // было "2.0"
     }
 
-    applicationVariants.all {
-        val variant = this
-        variant.outputs.map { it as com.android.build.gradle.internal.api.BaseVariantOutputImpl }
-            .forEach { output ->
-                output.outputFileName = "SmartDrive_v${variant.versionName}_${variant.buildType.name}.apk"
-            }
-    }
-}
-
-
-
        signingConfigs {
         create("release") {
             val keystorePath = System.getenv("KEYSTORE_FILE")
