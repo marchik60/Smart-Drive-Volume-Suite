@@ -191,6 +191,12 @@ class SmartDriveService : Service() {
                 action == "com.dudu.action.VOLUME_CHANGED" ||
                 action == "com.android.systemui.volume.VOLUME_CHANGED"
             ) {
+                if (action == "android.media.VOLUME_CHANGED_ACTION") {
+                    val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+                    if (streamType != -1 && streamType != AudioManager.STREAM_MUSIC) {
+                        return
+                    }
+                }
                 VolumeController.onExternalVolumeChanged(this@SmartDriveService, intent)
                 updateOverlayVolumeText()
             }
@@ -300,11 +306,14 @@ class SmartDriveService : Service() {
                 resetGpsTelemetry()
                 return
             }
-            val speedKmh = if (location.hasSpeed()) {
-                (location.speed * 3.6f).roundToInt().coerceAtLeast(0)
+            val rawSpeedKmh = if (location.hasSpeed()) {
+                location.speed * 3.6f
             } else {
-                0
+                0f
             }
+            val calibrationFactor = 1.0f + (SettingsStore.speedCalibrationPercent.coerceIn(-20, 20) / 100f)
+            val speedKmh = (rawSpeedKmh * calibrationFactor).roundToInt().coerceAtLeast(0)
+
             SettingsStore.hasGpsFix = true
             SettingsStore.currentSpeedKmh = speedKmh
             SettingsStore.lastLatitude = location.latitude
@@ -375,6 +384,11 @@ class SmartDriveService : Service() {
                     SettingsStore.connectedSatellites = 0
                     SettingsStore.hasGpsFix = false
                 }
+            }
+
+            // Периодическая проверка лимитатора скорости даже между GPS-апдейтами (например, при изменении порога в настройках)
+            if (SettingsStore.isProActive && SettingsStore.speedLimiterEnabled && SettingsStore.currentSpeedKmh > 0) {
+                ProDriveFeaturesManager.onSpeedUpdated(this@SmartDriveService, SettingsStore.currentSpeedKmh)
             }
 
             VolumeController.pollExternalVolume(this@SmartDriveService)
@@ -458,6 +472,7 @@ class SmartDriveService : Service() {
             ACTION_REFRESH_UI -> {
                 startForegroundCompat()
                 SettingsStore.resolveIsNight(this)
+                ProDriveFeaturesManager.resetSpeedLimiterAlertState()
                 if (!isSystemLocationEnabled()) {
                     stopGpsTracking()
                     resetGpsTelemetry()
@@ -653,6 +668,7 @@ class SmartDriveService : Service() {
             registerReceiver(projectionHardwareReceiver, projectionFilter)
         }
 
+        // Следим только за живыми системными ключами STREAM_MUSIC (без зависших vendor-ключей в Settings.System)
         volumeObserver = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
                 VolumeController.onExternalVolumeChanged(this@SmartDriveService)
@@ -670,18 +686,6 @@ class SmartDriveService : Service() {
                 false,
                 volumeObserver!!
             )
-            for (fytKey in VolumeController.getObservedSystemKeys()) {
-                contentResolver.registerContentObserver(
-                    Settings.System.getUriFor(fytKey),
-                    false,
-                    volumeObserver!!
-                )
-                contentResolver.registerContentObserver(
-                    Settings.Global.getUriFor(fytKey),
-                    false,
-                    volumeObserver!!
-                )
-            }
         }
     }
 
@@ -707,6 +711,9 @@ class SmartDriveService : Service() {
             }
             if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                 lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2500L, 5.0f, gpsListener)
+            }
+            if (lm.isProviderEnabled(LocationManager.PASSIVE_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, 1000L, 0f, gpsListener)
             }
 
             if (fineGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
