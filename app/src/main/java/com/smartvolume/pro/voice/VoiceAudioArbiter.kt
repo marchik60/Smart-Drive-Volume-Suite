@@ -124,7 +124,7 @@ class VoiceAudioArbiter(
      * Поднимает громкость усилителя ГУ на время озвучивания ответа/уточнения ассистентом,
      * чтобы голос TTS не тонул на уровне приглушения 1 (на FYT/Teyes мастер-громкость единая).
      */
-     fun prepareSpeechVolume() {
+    fun prepareSpeechVolume() {
         synchronized(duckLock) {
             if (!isDucked || SettingsStore.isMuted) return
             val targetDisplay = savedDisplayVol
@@ -136,8 +136,6 @@ class VoiceAudioArbiter(
                 runCatching {
                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicStreamVol, 0)
                 }
-            } else {
-                Unit
             }
         }
     }
@@ -584,7 +582,7 @@ class VoiceAudioArbiter(
                 SettingsStore.speedLimiterEnabled = true
                 SettingsStore.speedLimitKmh = parsedSpeed
                 SettingsStore.save(appCtx)
-                AppLog.i("LIMITER", "Установлен лимит скорости: $parsedSpeed км/ч (+20)")
+                AppLog.i("LIMITER", "Установлен лимит скорости: $parsedSpeed км/ч (+${SettingsStore.speedLimitOffsetKmh})")
                 return CommandExecResult(handled = true, shouldRestoreVolume = false)
             }
         }
