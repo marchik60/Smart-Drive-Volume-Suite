@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Протокольный слой Apple AirPlay Mirroring (iOS 12–18+):
- * 1. Кодировщик нативного Apple Binary Plist (bplist00) — обязателен для GET /info и SETUP.
+ * 1. Кодировщик нативного Apple Binary Plist (bplist00) с дедупликацией объектов и корректными заголовками длины.
  * 2. Обработчик RTSP/HTTP рукопожатий (pair-setup, pair-verify, fp-setup, SETUP, RECORD).
  * 3. Встроенный NTP-сервер (UDP 7010) для синхронизации кадров iPhone.
  */
@@ -30,9 +30,6 @@ object AirPlayProtocolHelper {
         val isTeardown: Boolean = false
     )
 
-    /**
-     * Формирует валидный ответ на запросы iPhone при подключении через «Повтор экрана».
-     */
     fun handleAirPlayRequest(
         method: String,
         path: String,
@@ -55,7 +52,6 @@ object AirPlayProtocolHelper {
             }
 
             path.startsWith("/pair-setup") -> {
-                // Transient pairing (без PIN-кода): возвращаем 32-байтный публичный ключ сессии
                 val serverPubKey = ByteArray(32).also { random.nextBytes(it) }
                 val headers = "$proto 200 OK\r\n" +
                     cseqLine +
@@ -66,7 +62,6 @@ object AirPlayProtocolHelper {
             }
 
             path.startsWith("/pair-verify") -> {
-                // Этап 1 (68 байт от клиента -> 96 байт ответ) и Этап 2 (68 байт -> 0 байт)
                 val respBody = if (body.isNotEmpty() && body[0] == 0x01.toByte()) {
                     ByteArray(96).also { random.nextBytes(it) }
                 } else {
@@ -81,7 +76,6 @@ object AirPlayProtocolHelper {
             }
 
             path.startsWith("/fp-setup") -> {
-                // FairPlay 3-step handshake: 16 байт -> 142 байта, 164 байта -> 32 байта
                 val respBody = when (body.size) {
                     16 -> ByteArray(142).apply {
                         this[0] = 0x46; this[1] = 0x50; this[2] = 0x4C; this[3] = 0x59 // "FPLY"
@@ -139,7 +133,6 @@ object AirPlayProtocolHelper {
             }
 
             else -> {
-                // OPTIONS, RECORD, SET_PARAMETER, FLUSH, POST /feedback
                 val headers = "$proto 200 OK\r\n" +
                     cseqLine +
                     "Server: AirTunes/220.68\r\n" +
@@ -150,9 +143,6 @@ object AirPlayProtocolHelper {
         }
     }
 
-    /**
-     * Запускает фоновый UDP NTP-сервер синхронизации времени для AirPlay (порт 7010).
-     */
     fun startNtpTimingServer(running: AtomicBoolean): DatagramSocket? {
         return runCatching {
             val udp = DatagramSocket(AIRPLAY_TIMING_UDP_PORT).apply {
@@ -167,10 +157,9 @@ object AirPlayProtocolHelper {
                         if (packet.length >= 32) {
                             val resp = ByteArray(32)
                             resp[0] = 0x80.toByte()
-                            resp[1] = 0xD3.toByte() // NTP Timing Response
+                            resp[1] = 0xD3.toByte()
                             resp[2] = buf[2]
                             resp[3] = buf[3]
-                            // Копируем originate timestamp клиента (байты 24..31 -> 8..15)
                             System.arraycopy(buf, 24, resp, 8, 8)
                             val ntpNow = currentNtpTimestamp()
                             writeLongBE(resp, 16, ntpNow)
@@ -204,9 +193,6 @@ object AirPlayProtocolHelper {
         }
     }
 
-    /**
-     * Генерирует бинарный Plist (bplist00) для GET /info.
-     */
     private fun buildServerInfoBinaryPlist(): ByteArray {
         val map = linkedMapOf<String, Any>(
             "deviceid" to "58:55:CA:1A:E2:88",
@@ -223,9 +209,6 @@ object AirPlayProtocolHelper {
         return encodeBinaryPlistDict(map)
     }
 
-    /**
-     * Генерирует бинарный Plist (bplist00) для RTSP SETUP с портами видео, событий и NTP.
-     */
     private fun buildSetupBinaryPlist(dataPort: Int, eventPort: Int, timingPort: Int): ByteArray {
         val streamDict = linkedMapOf<String, Any>(
             "type" to 110L,
@@ -240,121 +223,143 @@ object AirPlayProtocolHelper {
         return encodeBinaryPlistDict(root)
     }
 
+    private data class PlistKey(val kind: Int, val value: Any)
+
+    private fun toPlistKey(obj: Any): PlistKey = when (obj) {
+        is String -> PlistKey(0, obj)
+        is Long -> PlistKey(1, obj)
+        is Int -> PlistKey(1, obj.toLong())
+        is List<*> -> PlistKey(2, obj.mapNotNull { it?.let(::toPlistKey) })
+        is Map<*, *> -> {
+            val entries = obj.entries.mapNotNull { (k, v) ->
+                val ks = k as? String ?: return@mapNotNull null
+                val vv = v ?: return@mapNotNull null
+                ks to toPlistKey(vv)
+            }
+            PlistKey(3, entries)
+        }
+        else -> PlistKey(0, obj.toString())
+    }
+
     /**
-     * Компактный нативный сериализатор Apple Binary Plist v00 (без внешних зависимостей).
+     * Нативный сериализатор Apple Binary Plist v00 с дедупликацией объектов по значению.
      */
     private fun encodeBinaryPlistDict(root: Map<String, Any>): ByteArray {
-        val objects = ArrayList<Any>()
-        val offsets = ArrayList<Int>()
-        val body = ByteArrayOutputStream()
+        val rootKey = toPlistKey(root)
+        val indexByKey = LinkedHashMap<PlistKey, Int>()
+        val objects = ArrayList<PlistKey>()
 
-        fun registerObject(obj: Any): Int {
-            val idx = objects.size
-            objects.add(obj)
-            when (obj) {
-                is Map<*, *> -> {
+        fun register(key: PlistKey): Int {
+            indexByKey[key]?.let { return it }
+            val id = objects.size
+            indexByKey[key] = id
+            objects.add(key)
+            when (key.kind) {
+                2 -> {
                     @Suppress("UNCHECKED_CAST")
-                    val m = obj as Map<String, Any>
-                    m.keys.forEach { registerObject(it) }
-                    m.values.forEach { registerObject(it) }
+                    (key.value as List<PlistKey>).forEach { register(it) }
                 }
-                is List<*> -> {
-                    obj.filterNotNull().forEach { registerObject(it) }
+                3 -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val entries = key.value as List<Pair<String, PlistKey>>
+                    entries.forEach { (k, v) ->
+                        register(PlistKey(0, k))
+                        register(v)
+                    }
                 }
             }
-            return idx
+            return id
         }
 
-        registerObject(root)
+        register(rootKey)
+
+        val objectCount = objects.size
+        val refSize = if (objectCount <= 0xFF) 1 else 2
+
+        val body = ByteArrayOutputStream()
         body.write("bplist00".toByteArray(StandardCharsets.US_ASCII))
 
-        val childMap = HashMap<Int, List<Int>>()
-        var cursor = 1
-        for (i in objects.indices) {
-            when (val o = objects[i]) {
-                is Map<*, *> -> {
-                    val count = o.size
-                    val ids = ArrayList<Int>(count * 2)
-                    // Рекурсивный обход с точным подсчётом индексов
-                    fun collectIds(target: Any): Int {
-                        return objects.indexOfFirst { it === target }
-                    }
-                    @Suppress("UNCHECKED_CAST")
-                    val m = o as Map<String, Any>
-                    m.keys.forEach { ids.add(collectIds(it)) }
-                    m.values.forEach { ids.add(collectIds(it)) }
-                    childMap[i] = ids
-                }
-                is List<*> -> {
-                    val ids = o.filterNotNull().map { item -> objects.indexOfFirst { it === item } }
-                    childMap[i] = ids
-                }
-            }
-            cursor++
-        }
-
-        for (i in objects.indices) {
-            offsets.add(body.size())
-            when (val o = objects[i]) {
-                is String -> {
-                    val ascii = o.toByteArray(StandardCharsets.US_ASCII)
-                    if (ascii.size < 15) {
-                        body.write(0x50 or ascii.size)
-                    } else {
-                        body.write(0x5F)
-                        body.write(0x10)
-                        body.write(ascii.size)
-                    }
+        val offsets = IntArray(objectCount)
+        for (i in 0 until objectCount) {
+            offsets[i] = body.size()
+            val obj = objects[i]
+            when (obj.kind) {
+                0 -> {
+                    val ascii = (obj.value as String).toByteArray(StandardCharsets.US_ASCII)
+                    writeCountHeader(body, 0x50, ascii.size)
                     body.write(ascii)
                 }
-                is Long -> {
-                    body.write(0x13) // 8-byte int
-                    val bb = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(o).array()
-                    body.write(bb)
+                1 -> {
+                    body.write(0x13)
+                    val bb = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(obj.value as Long)
+                    body.write(bb.array())
                 }
-                is Map<*, *> -> {
-                    val count = o.size
-                    if (count < 15) {
-                        body.write(0xD0 or count)
-                    } else {
-                        body.write(0xDF)
-                        body.write(0x10)
-                        body.write(count)
+                2 -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val items = obj.value as List<PlistKey>
+                    writeCountHeader(body, 0xA0, items.size)
+                    for (item in items) {
+                        val ref = indexByKey.getValue(item)
+                        writeRef(body, ref, refSize)
                     }
-                    val ids = childMap[i].orEmpty()
-                    ids.forEach { id -> body.write(id and 0xFF) }
                 }
-                is List<*> -> {
-                    val count = o.size
-                    if (count < 15) {
-                        body.write(0xA0 or count)
-                    } else {
-                        body.write(0xAF)
-                        body.write(0x10)
-                        body.write(count)
+                3 -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val entries = obj.value as List<Pair<String, PlistKey>>
+                    writeCountHeader(body, 0xD0, entries.size)
+                    for ((k, _) in entries) {
+                        val ref = indexByKey.getValue(PlistKey(0, k))
+                        writeRef(body, ref, refSize)
                     }
-                    val ids = childMap[i].orEmpty()
-                    ids.forEach { id -> body.write(id and 0xFF) }
+                    for ((_, v) in entries) {
+                        val ref = indexByKey.getValue(v)
+                        writeRef(body, ref, refSize)
+                    }
                 }
             }
         }
 
         val offsetTableOffset = body.size()
-        offsets.forEach { off ->
-            body.write((off shr 8) and 0xFF)
-            body.write(off and 0xFF)
+        val maxOffset = offsets.lastOrNull() ?: 0
+        val offsetIntSize = if (maxOffset <= 0xFF) 1 else 2
+        for (off in offsets) {
+            if (offsetIntSize == 1) {
+                body.write(off and 0xFF)
+            } else {
+                body.write((off ushr 8) and 0xFF)
+                body.write(off and 0xFF)
+            }
         }
 
-        // 32-байтный трейлер bplist00
         val trailer = ByteBuffer.allocate(32).order(ByteOrder.BIG_ENDIAN).apply {
-            put(ByteArray(6)) // unused
-            put(2.toByte())   // offsetIntSize = 2 bytes
-            put(1.toByte())   // objectRefSize = 1 byte
-            putLong(objects.size.toLong())
-            putLong(0L)       // topObject = 0
+            put(ByteArray(6))
+            put(offsetIntSize.toByte())
+            put(refSize.toByte())
+            putLong(objectCount.toLong())
+            putLong(0L)
             putLong(offsetTableOffset.toLong())
         }.array()
         body.write(trailer)
         return body.toByteArray()
+    }
+
+    private fun writeCountHeader(out: ByteArrayOutputStream, markerNibble: Int, count: Int) {
+        if (count < 15) {
+            out.write(markerNibble or count)
+        } else {
+            out.write(markerNibble or 0x0F)
+            out.write(0x11)
+            out.write((count ushr 8) and 0xFF)
+            out.write(count and 0xFF)
+        }
+    }
+
+    private fun writeRef(out: ByteArrayOutputStream, ref: Int, refSize: Int) {
+        if (refSize == 1) {
+            out.write(ref and 0xFF)
+        } else {
+            out.write((ref ushr 8) and 0xFF)
+            out.write(ref and 0xFF)
+        }
     }
 }
