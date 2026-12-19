@@ -31,13 +31,13 @@ import kotlin.math.sqrt
 
 class OfflineVoiceEngine(private val context: Context) {
 
-    private val appCtx = context.applicationContext
-    private val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val appCtx: Context = context.applicationContext
+    private val audioManager: AudioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val mainHandler: Handler = Handler(Looper.getMainLooper())
 
-    private val running = AtomicBoolean(false)
-    private val paused = AtomicBoolean(false)
-    private val externalMicInUse = AtomicBoolean(false)
+    private val running: AtomicBoolean = AtomicBoolean(false)
+    private val paused: AtomicBoolean = AtomicBoolean(false)
+    private val externalMicInUse: AtomicBoolean = AtomicBoolean(false)
     private var workerThread: Thread? = null
 
     @Volatile
@@ -48,16 +48,16 @@ class OfflineVoiceEngine(private val context: Context) {
 
     private var onlineAssistant: OnlineAssistantHelper? = null
 
-    private val arbiter = VoiceAudioArbiter(
+    private val arbiter: VoiceAudioArbiter = VoiceAudioArbiter(
         context = appCtx,
-        onPauseVosk = { isPaused -> setPaused(isPaused) },
-        onOnlineQuery = { query ->
-            val helper = getOrCreateOnlineAssistant()
+        onPauseVosk = { isPaused: Boolean -> setPaused(isPaused) },
+        onOnlineQuery = { query: String ->
+            val helper: OnlineAssistantHelper = getOrCreateOnlineAssistant()
             helper.askQuestion(query)
         },
-        onSpeakClarification = { question, contextPrefix ->
-            val helper = getOrCreateOnlineAssistant()
-            helper.speakClarificationPrompt(question) { speechDurationMs ->
+        onSpeakClarification = { question: String, contextPrefix: String ->
+            val helper: OnlineAssistantHelper = getOrCreateOnlineAssistant()
+            helper.speakClarificationPrompt(question) { speechDurationMs: Long ->
                 arbiter.openClarificationWindow(
                     contextPrefix = contextPrefix,
                     delayAfterSpeechMs = speechDurationMs
@@ -66,39 +66,40 @@ class OfflineVoiceEngine(private val context: Context) {
         }
     )
 
-    // Явная типизация AudioManager.AudioRecordingCallback? исключает рекурсивный вывод типов Kotlin
-    private val recordingCallback: AudioManager.AudioRecordingCallback? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            object : AudioManager.AudioRecordingCallback() {
-                override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
-                    val activeList = configs.orEmpty()
-                    val otherAppRecording = if (paused.get() || externalMicInUse.get()) {
-                        activeList.isNotEmpty()
-                    } else {
-                        activeList.size > 1
-                    }
-                    if (otherAppRecording && !externalMicInUse.getAndSet(true)) {
-                        AppLog.i("VOICE", "Обнаружена запись микрофона в другом приложении — уступаю тракт")
-                        SettingsStore.voiceEngineStatus = AppStrings.tr(
-                            "Микрофон уступлен другому приложению...",
-                            "Mic yielded to another app..."
-                        )
-                    } else if (!otherAppRecording && externalMicInUse.getAndSet(false)) {
-                        AppLog.i("VOICE", "Сторонняя запись завершена — возвращаю микрофон ассистенту")
-                    }
+    private val recordingCallback: AudioManager.AudioRecordingCallback? = createRecordingCallback()
+
+    private fun createRecordingCallback(): AudioManager.AudioRecordingCallback? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null
+        return object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+                val activeList = configs.orEmpty()
+                val otherAppRecording = if (paused.get() || externalMicInUse.get()) {
+                    activeList.isNotEmpty()
+                } else {
+                    activeList.size > 1
+                }
+                if (otherAppRecording && !externalMicInUse.getAndSet(true)) {
+                    AppLog.i("VOICE", "Обнаружена запись микрофона в другом приложении — уступаю тракт")
+                    SettingsStore.voiceEngineStatus = AppStrings.tr(
+                        "Микрофон уступлен другому приложению...",
+                        "Mic yielded to another app..."
+                    )
+                } else if (!otherAppRecording && externalMicInUse.getAndSet(false)) {
+                    AppLog.i("VOICE", "Сторонняя запись завершена — возвращаю микрофон ассистенту")
                 }
             }
-        } else {
-            null
         }
+    }
 
-    private var prevRawSample = 0f
-    private var prevFilteredSample = 0f
-    private var noiseFloorRms = 140.0
-    private var speechHangoverFrames = 0
+    private var prevRawSample: Float = 0f
+    private var prevFilteredSample: Float = 0f
+    private var noiseFloorRms: Double = 140.0
+    private var speechHangoverFrames: Int = 0
 
     private fun getOrCreateOnlineAssistant(): OnlineAssistantHelper {
-        return onlineAssistant ?: OnlineAssistantHelper(
+        val existing = onlineAssistant
+        if (existing != null) return existing
+        val created = OnlineAssistantHelper(
             context = appCtx,
             onBeforeSpeak = { arbiter.prepareSpeechVolume() },
             onAfterSpeak = { arbiter.restoreDuckAfterSpeech() },
@@ -108,10 +109,12 @@ class OfflineVoiceEngine(private val context: Context) {
                     setPaused(false)
                 }
             },
-            onFollowUpWindow = { delayMs ->
+            onFollowUpWindow = { delayMs: Long ->
                 arbiter.openFollowUpConversationWindow(delayAfterSpeechMs = delayMs)
             }
-        ).also { onlineAssistant = it }
+        )
+        onlineAssistant = created
+        return created
     }
 
     fun start() {
