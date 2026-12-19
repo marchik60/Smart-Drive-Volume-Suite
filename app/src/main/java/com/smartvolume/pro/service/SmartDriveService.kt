@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -18,6 +19,10 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -60,8 +65,12 @@ import com.smartvolume.pro.audio.MediaControlManager
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
+import com.smartvolume.pro.data.CarFinderHelper
+import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.SettingsStore
+import com.smartvolume.pro.data.ThemeScheduleMode
+import com.smartvolume.pro.network.HotspotController
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
 import com.smartvolume.pro.projection.AndroidAutoFallbackActivity
 import com.smartvolume.pro.projection.CarProjectionManager
@@ -113,6 +122,24 @@ class SmartDriveService : Service() {
     private var weatherTickCounter: Int = 0
     private var lastNotificationSignature: String = ""
 
+    // Датчик освещённости для автотемы
+    private var sensorManager: SensorManager? = null
+    private var lightSensor: Sensor? = null
+    private val lightSensorListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            val lux = event?.values?.firstOrNull() ?: return
+            if (SettingsStore.updateAmbientLightLux(lux) &&
+                SettingsStore.themeScheduleMode == ThemeScheduleMode.AUTO
+            ) {
+                SettingsStore.resolveIsNight(this@SmartDriveService)
+                syncOverlayState(forceStyleUpdate = true)
+                updateOverlayVolumeText()
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
     // Отдельный верхний центральный оверлей бегущей строки для вертикальной ориентации панели
     private var topTickerView: LinearLayout? = null
     private var topTickerTextView: TextView? = null
@@ -125,7 +152,7 @@ class SmartDriveService : Service() {
     private var isGpsTrackingActive: Boolean = false
     private var lastGnssUpdateMs: Long = 0L
 
-    // Ссылки на элементы активного окна управления для обновления в реальном времени без пересоздания окна
+    // Ссылки на элементы активного окна управления
     private var overlayRootView: DraggableOverlayContainer? = null
     private var controlsRowView: LinearLayout? = null
     private var dragHandleTextView: TextView? = null
@@ -175,6 +202,10 @@ class SmartDriveService : Service() {
                     VolumeController.applySafeStartImmediate(this@SmartDriveService)
                     updateOverlayVolumeText()
                 }
+                SettingsStore.resolveIsNight(this@SmartDriveService)
+                syncOverlayState(forceStyleUpdate = true)
+                HotspotController.syncHotspotState(this@SmartDriveService)
+                HotspotController.evaluateAutoHotspotTriggers(this@SmartDriveService, "SCREEN_ON")
                 CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
                 CarProjectionManager.evaluateAutoConnect(this@SmartDriveService, triggerSource = "SCREEN_ON")
             }
@@ -185,11 +216,59 @@ class SmartDriveService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
             when (action) {
+                BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                    val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    }
+                    val devName = runCatching { device?.name }.getOrNull()
+                    val devAddr = device?.address
+                    if (!HardwareInfo.isHeadUnit() && CarFinderHelper.matchesConfiguredCarDevice(devName, devAddr)) {
+                        SettingsStore.isCarConnected = true
+                        AppLog.i("BT", "Подключено авто: ${devName ?: devAddr ?: "BT"}")
+                        HotspotController.evaluateAutoHotspotTriggers(this@SmartDriveService, "BT_CONNECTED")
+                    }
+                    CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
+                    CarProjectionManager.evaluateAutoConnect(this@SmartDriveService, triggerSource = action)
+                }
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                    val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    }
+                    val devName = runCatching { device?.name }.getOrNull()
+                    val devAddr = device?.address
+                    if (!HardwareInfo.isHeadUnit() && CarFinderHelper.matchesConfiguredCarDevice(devName, devAddr)) {
+                        val stillConnected = CarFinderHelper.isCarBluetoothActive(this@SmartDriveService)
+                        if (!stillConnected) {
+                            SettingsStore.isCarConnected = false
+                            AppLog.i("BT", "Автомобиль отключён: ${devName ?: devAddr ?: "BT"}")
+                            if (SettingsStore.autoParkingSaveEnabled) {
+                                CarFinderHelper.saveLastCarLocationOnDisconnect(this@SmartDriveService)
+                            }
+                            HotspotController.onCarBluetoothDisconnected(this@SmartDriveService)
+                        }
+                    }
+                }
+                BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                    if (state == BluetoothAdapter.STATE_OFF && !HardwareInfo.isHeadUnit()) {
+                        SettingsStore.isCarConnected = false
+                        HotspotController.onCarBluetoothDisconnected(this@SmartDriveService)
+                    }
+                }
+                "android.net.wifi.WIFI_AP_STATE_CHANGED" -> {
+                    HotspotController.syncHotspotState(this@SmartDriveService)
+                    CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
+                    CarProjectionManager.evaluateAutoConnect(this@SmartDriveService, triggerSource = action)
+                }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED,
                 UsbManager.ACTION_USB_ACCESSORY_ATTACHED,
-                BluetoothDevice.ACTION_ACL_CONNECTED,
-                WifiManager.WIFI_STATE_CHANGED_ACTION,
-                "android.net.wifi.WIFI_AP_STATE_CHANGED" -> {
+                WifiManager.WIFI_STATE_CHANGED_ACTION -> {
                     CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
                     CarProjectionManager.evaluateAutoConnect(this@SmartDriveService, triggerSource = action)
                 }
@@ -233,6 +312,7 @@ class SmartDriveService : Service() {
             val boost = SettingsStore.calculateTargetBoost(speedKmh.toFloat())
             VolumeController.applyAutoVolumeTick(this@SmartDriveService, boost)
             ProDriveFeaturesManager.onSpeedUpdated(this@SmartDriveService, speedKmh)
+            HotspotController.evaluateAutoHotspotTriggers(this@SmartDriveService, "SPEED_GPS")
             ProDriveFeaturesManager.checkWeatherAndIceRisk(
                 this@SmartDriveService,
                 location.latitude,
@@ -302,6 +382,8 @@ class SmartDriveService : Service() {
             CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
             CarProjectionManager.evaluateAutoConnect(this@SmartDriveService, triggerSource = "SERVICE_TICK")
             if (weatherTickCounter++ % 5 == 0) {
+                HotspotController.syncHotspotState(this@SmartDriveService)
+                HotspotController.evaluateAutoHotspotTriggers(this@SmartDriveService, "SERVICE_PERIODIC")
                 ProDriveFeaturesManager.checkWeatherAndIceRisk(
                     this@SmartDriveService,
                     SettingsStore.lastLatitude,
@@ -325,7 +407,17 @@ class SmartDriveService : Service() {
 
         VolumeController.applySafeStartImmediate(this)
         registerSystemReceivers()
+        startLightSensorMonitoring()
         startGpsTracking()
+
+        if (!HardwareInfo.isHeadUnit()) {
+            CarFinderHelper.initBluetoothProxies(this)
+            CarFinderHelper.isCarBluetoothActive(this)
+            HotspotController.syncHotspotState(this)
+            mainHandler.postDelayed({
+                HotspotController.evaluateAutoHotspotTriggers(this, "SERVICE_INIT")
+            }, 1500L)
+        }
 
         ProDriveFeaturesManager.initTts(this)
         ProDriveFeaturesManager.checkWeatherAndIceRisk(
@@ -363,11 +455,17 @@ class SmartDriveService : Service() {
             }
             ACTION_REFRESH_UI -> {
                 startForegroundCompat()
+                SettingsStore.resolveIsNight(this)
                 if (!isSystemLocationEnabled()) {
                     stopGpsTracking()
                     resetGpsTelemetry()
                 } else if (!isGpsTrackingActive) {
                     startGpsTracking()
+                }
+                if (!HardwareInfo.isHeadUnit()) {
+                    CarFinderHelper.isCarBluetoothActive(this)
+                    HotspotController.syncHotspotState(this)
+                    HotspotController.evaluateAutoHotspotTriggers(this, "ACTION_REFRESH_UI")
                 }
                 syncOverlayState(forceStyleUpdate = true)
                 updateOverlayVolumeText()
@@ -410,6 +508,7 @@ class SmartDriveService : Service() {
         mainHandler.removeCallbacks(inspectorAutoStopRunnable)
         stopInspectorVideoRecording()
         stopVoiceEngineInternal()
+        stopLightSensorMonitoring()
         ProDriveFeaturesManager.shutdown()
         clearOverlayReferences()
         overlayGuard.removeSafely()
@@ -421,6 +520,22 @@ class SmartDriveService : Service() {
         runCatching { unregisterReceiver(projectionHardwareReceiver) }
         volumeObserver?.let { runCatching { contentResolver.unregisterContentObserver(it) } }
         AppLog.i("SERVICE", "SmartDriveService остановлен")
+    }
+
+    private fun startLightSensorMonitoring() {
+        val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+        sensorManager = sm
+        val sensor = sm.getDefaultSensor(Sensor.TYPE_LIGHT) ?: return
+        lightSensor = sensor
+        runCatching {
+            sm.registerListener(lightSensorListener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+    }
+
+    private fun stopLightSensorMonitoring() {
+        runCatching { sensorManager?.unregisterListener(lightSensorListener) }
+        lightSensor = null
+        sensorManager = null
     }
 
     private fun clearOverlayReferences() {
@@ -522,6 +637,8 @@ class SmartDriveService : Service() {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_ACCESSORY_ATTACHED)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
             addAction("android.net.wifi.WIFI_AP_STATE_CHANGED")
             addAction(CarProjectionManager.ACTION_USB_PERMISSION)
@@ -532,13 +649,12 @@ class SmartDriveService : Service() {
             registerReceiver(projectionHardwareReceiver, projectionFilter)
         }
 
-                volumeObserver = object : ContentObserver(mainHandler) {
+        volumeObserver = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
                 VolumeController.onExternalVolumeChanged(this@SmartDriveService)
                 updateOverlayVolumeText()
             }
         }
-        // Слушаем ТОЛЬКО системную громкость музыки, а не все настройки системы!
         runCatching {
             contentResolver.registerContentObserver(
                 Settings.System.getUriFor("volume_music"),
@@ -551,7 +667,7 @@ class SmartDriveService : Service() {
                 volumeObserver!!
             )
         }
-}
+    }
 
     private fun startGpsTracking() {
         val fineGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -1622,12 +1738,11 @@ class SmartDriveService : Service() {
         mediaRecorder = null
         runCatching { activeRecordSurface?.release() }
         activeRecordSurface = null
-                if (wasVideoActive) {
+        if (wasVideoActive) {
             AppLog.i("PRO-CAM", "Видеозапись инспектора завершена и сохранена")
             startForegroundCompat()
             syncVoiceAssistantState()
         }
-
     }
 
     private fun createNotificationChannel() {
