@@ -4,16 +4,22 @@ plugins {
 }
 
 android {
-    namespace = "com.smartvolume.pro"
-    compileSdk = 34
-
-         defaultConfig {
+    defaultConfig {
         applicationId = "com.smartvolume.pro"
-        minSdk = 26
+        minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "3.0"
+        versionCode = 30          // увеличьте номер сборки
+        versionName = "3.0"       // было "2.0"
     }
+
+    applicationVariants.all {
+        val variant = this
+        variant.outputs.map { it as com.android.build.gradle.internal.api.BaseVariantOutputImpl }
+            .forEach { output ->
+                output.outputFileName = "SmartDrive_v${variant.versionName}_${variant.buildType.name}.apk"
+            }
+    }
+}
 
 
 
