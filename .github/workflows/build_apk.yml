@@ -26,13 +26,10 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
 
       - name: Decode Release Keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "${{ runner.temp }}/release.jks"
-            echo "KEYSTORE_FILE=${{ runner.temp }}/release.jks" >> "$GITHUB_ENV"
-          fi
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > ${{ runner.temp }}/release.jks
+          echo "KEYSTORE_FILE=${{ runner.temp }}/release.jks" >> $GITHUB_ENV
 
       - name: Build Signed Release APK
         env:
@@ -40,35 +37,13 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          PROJECT_DIR=$(find . -maxdepth 3 -name "settings.gradle*" -printf '%h\n' | head -n 1)
-          if [ -z "$PROJECT_DIR" ]; then
-            PROJECT_DIR="."
-          fi
-          echo "Working in project directory: $PROJECT_DIR"
-          cd "$PROJECT_DIR"
+          chmod +x gradlew
+          ./gradlew assembleRelease
 
-          if [ -f "./gradlew" ]; then
-            chmod +x gradlew
-            ./gradlew assembleRelease
-          else
-            gradle wrapper || true
-            if [ -f "./gradlew" ]; then
-              chmod +x gradlew
-              ./gradlew assembleRelease
-            else
-              gradle assembleRelease
-            fi
-          fi
-
-           - name: Prepare Release APK
+      - name: Prepare Release APK
         run: |
           mkdir -p release_out
-          APK_PATH=$(find . -path "*/build/outputs/apk/release/*.apk" | head -n 1)
-          if [ -z "$APK_PATH" ]; then
-            echo "Release APK not found!"
-            exit 1
-          fi
-          cp "$APK_PATH" release_out/SmartDriveSuite-v3.0.apk
+          cp app/build/outputs/apk/release/*.apk release_out/SmartDriveSuite-v3.0.apk
 
       - name: Upload APK to Release
         uses: softprops/action-gh-release@v2
@@ -76,5 +51,4 @@ jobs:
           tag_name: v3.0-latest
           name: Smart Drive Suite v. 3.0 (Latest Build)
           files: release_out/SmartDriveSuite-v3.0.apk
-          overwrite_files: true
           make_latest: true
