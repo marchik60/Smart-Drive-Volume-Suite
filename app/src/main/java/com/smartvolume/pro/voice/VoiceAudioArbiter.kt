@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -61,6 +62,9 @@ class VoiceAudioArbiter(
 
     @Volatile
     private var lastExecutedAtMs = 0L
+
+    @Volatile
+    private var lastChimeAtMs = 0L
 
     @Volatile
     private var isDucked = false
@@ -125,8 +129,7 @@ class VoiceAudioArbiter(
     }
 
     fun onAssistantCycleFinished() {
-        // Защита от эха собственного голоса TTS в салоне (1200 мс)
-        ignoreEchoUntilMs = System.currentTimeMillis() + 1_200L
+        ignoreEchoUntilMs = System.currentTimeMillis() + 1_100L
         if (!VoiceSessionBridge.isSpeaking &&
             !VoiceSessionBridge.isBusy &&
             !isHdListeningActive &&
@@ -142,10 +145,6 @@ class VoiceAudioArbiter(
         }
     }
 
-    /**
-     * Продлеваем приглушение ТОЛЬКО если ассистент уже активирован (идёт диалог),
-     * чтобы случайные голоса/музыка в салоне никогда не сбрасывали громкость в 0!
-     */
     fun onFastVoiceActivityHint() {
         if (!isActive || !SettingsStore.voiceAssistantEnabled || SettingsStore.isInspectorRecordingNow) return
         val now = System.currentTimeMillis()
@@ -160,22 +159,16 @@ class VoiceAudioArbiter(
         }
     }
 
-    /**
-     * Перед началом речи ассистента оставляем музыку приглушённой, чтобы ответ был чётко слышен!
-     */
     fun prepareSpeechVolume() {
         synchronized(duckLock) {
             if (!isDucked) {
-                engageVoiceDucking(timeoutMs = 12_000L)
+                engageVoiceDucking(timeoutMs = 14_000L)
             } else {
-                extendVoiceDucking(12_000L)
+                extendVoiceDucking(14_000L)
             }
         }
     }
 
-    /**
-     * После завершения фразы TTS восстанавливаем исходную громкость, если не ждём уточнение.
-     */
     fun restoreDuckAfterSpeech() {
         synchronized(duckLock) {
             if (!isDucked) return
@@ -196,7 +189,7 @@ class VoiceAudioArbiter(
 
         val launchClarification = {
             if (isActive && SettingsStore.voiceAssistantEnabled) {
-                ignoreEchoUntilMs = System.currentTimeMillis() + 350L
+                ignoreEchoUntilMs = System.currentTimeMillis() + 300L
                 if (hdSpeechHelper.isAvailable()) {
                     startHdCommandListening(prefixToPrepend = pendingClarificationPrefix)
                 } else {
@@ -220,7 +213,7 @@ class VoiceAudioArbiter(
         if (!isActive || !SettingsStore.voiceAssistantEnabled) return
         val openWindow = {
             if (isActive && SettingsStore.voiceAssistantEnabled) {
-                ignoreEchoUntilMs = System.currentTimeMillis() + 900L
+                ignoreEchoUntilMs = System.currentTimeMillis() + 800L
                 activeCommandWindowUntil = System.currentTimeMillis() + 5_000L
                 SettingsStore.voiceEngineStatus = AppStrings.tr(
                     "Слушаю продолжение (4 сек)...",
@@ -232,6 +225,17 @@ class VoiceAudioArbiter(
             openWindow()
         } else {
             mainHandler.postDelayed({ openWindow() }, delayAfterSpeechMs.coerceIn(200L, 8_000L))
+        }
+    }
+
+    private fun playWakeAckBeep() {
+        val now = System.currentTimeMillis()
+        if (now - lastChimeAtMs < 1_500L) return
+        lastChimeAtMs = now
+        runCatching {
+            val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 75)
+            tg.startTone(ToneGenerator.TONE_PROP_BEEP, 110)
+            mainHandler.postDelayed({ runCatching { tg.release() } }, 180L)
         }
     }
 
@@ -279,8 +283,7 @@ class VoiceAudioArbiter(
                 minConfidence = 0.96f,
                 avgConfidence = 0.96f,
                 lowestConfidenceWord = "",
-                confidentPrefix = finalQuery,
-                allowHdRetry = false
+                confidentPrefix = finalQuery
             )
         }
     }
@@ -335,9 +338,12 @@ class VoiceAudioArbiter(
             return
         }
 
-        // Потоковая гипотеза: приглушаем только при точном совпадении имени или активном окне диалога
+        // Потоковая гипотеза: мгновенно приглушаем музыку при упоминании имени
         if (!isFinal) {
             if (wakeMatch.matched || now <= activeCommandWindowUntil) {
+                if (wakeMatch.matched && partialWakeDetectedAtMs == 0L) {
+                    playWakeAckBeep()
+                }
                 engageVoiceDucking(timeoutMs = 7_500L)
                 if (wakeMatch.matched) {
                     partialWakeDetectedAtMs = now
@@ -359,6 +365,7 @@ class VoiceAudioArbiter(
         val extractedCommand: String? = when {
             wakeMatch.matched -> {
                 if (wakeMatch.remainingCommand.isBlank()) {
+                    playWakeAckBeep()
                     engageVoiceDucking(timeoutMs = 8_000L)
                     SettingsStore.lastVoiceHeardText = SettingsStore.voiceWakeWord
                     if (hdSpeechHelper.isAvailable() && (SettingsStore.onlineAssistantEnabled || SettingsStore.isProActive)) {
@@ -405,8 +412,7 @@ class VoiceAudioArbiter(
             minConfidence = minConfidence,
             avgConfidence = avgConfidence,
             lowestConfidenceWord = lowestConfidenceWord,
-            confidentPrefix = confidentPrefix,
-            allowHdRetry = true
+            confidentPrefix = confidentPrefix
         )
     }
 
@@ -416,8 +422,7 @@ class VoiceAudioArbiter(
         minConfidence: Float,
         avgConfidence: Float,
         lowestConfidenceWord: String,
-        confidentPrefix: String,
-        allowHdRetry: Boolean
+        confidentPrefix: String
     ) {
         val now = System.currentTimeMillis()
         val wakeWord = normalizePhrase(SettingsStore.voiceWakeWord).ifBlank { "марчик" }
@@ -460,7 +465,7 @@ class VoiceAudioArbiter(
         }
 
         // 3. Низкая уверенность Vosk — переспрашиваем через HD-распознаватель
-        val isLowConfidence = (minConfidence < 0.56f && avgConfidence < 0.68f)
+        val isLowConfidence = (minConfidence < 0.52f && avgConfidence < 0.64f)
         if (isLowConfidence && clarificationAttemptCount < 1) {
             engageVoiceDucking(timeoutMs = 15_000L)
             val safePrefix = cleanPrefixFromWakeWord(confidentPrefix, wakeWord)
@@ -480,7 +485,7 @@ class VoiceAudioArbiter(
             return
         }
 
-        // 4. Передача вопроса в онлайн-помощник (оставляем даккинг до окончания озвучки ответа!)
+        // 4. Передача вопроса в онлайн-помощник (оставляем музыку приглушённой до окончания речи!)
         if (SettingsStore.onlineAssistantEnabled || SettingsStore.isProActive) {
             engageVoiceDucking(timeoutMs = 25_000L)
             AppLog.i("VOICE", "Передаю запрос в онлайн-помощник: «$extractedCommand»")
@@ -814,18 +819,18 @@ class VoiceAudioArbiter(
                 savedDisplayVol = if (curDisplay > 2) curDisplay else -1
                 savedMusicStreamVol = if (curStream > 2) curStream else -1
 
-                // Мягкое приглушение до ~22% (а не в 0/1 с двойным делением!),
-                // чтобы музыка не пропадала в полную тишину и не перебивала ответ ассистента
+                // Приглушаем музыку до ~20%, чтобы ответ ассистента было чётко слышно,
+                // но сохраняем исходную громкость без перезаписи SettingsStore.baseVolume
                 if (curDisplay > 2) {
-                    val duckTarget = (curDisplay * 0.22f).roundToInt().coerceAtLeast(2)
-                    VolumeController.setExactVolume(appCtx, duckTarget, showUi = false)
+                    val duckTarget = (curDisplay * 0.20f).roundToInt().coerceAtLeast(2)
+                    VolumeController.setDuckVolumeTemporary(appCtx, duckTarget)
                 } else if (curStream > 2) {
-                    val duckStream = (curStream * 0.22f).roundToInt().coerceAtLeast(2)
+                    val duckStream = (curStream * 0.20f).roundToInt().coerceAtLeast(2)
                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, duckStream, 0)
                 }
 
                 isDucked = true
-                AppLog.i("VOICE", "Музыка мягко приглушена (исходная: display=$savedDisplayVol, stream=$savedMusicStreamVol)")
+                AppLog.i("VOICE", "Музыка приглушена (исходная: display=$savedDisplayVol, stream=$savedMusicStreamVol)")
             } catch (t: Throwable) {
                 AppLog.w("VOICE", "Не удалось приглушить звук: ${t.message}")
             }
@@ -847,7 +852,7 @@ class VoiceAudioArbiter(
                 if (restoreVolume && !SettingsStore.isMuted) {
                     if (savedDisplayVol > 2) {
                         SettingsStore.baseVolume = savedBaseVol.coerceAtLeast(1)
-                        VolumeController.setExactVolume(appCtx, savedDisplayVol, showUi = false)
+                        VolumeController.setDuckVolumeTemporary(appCtx, savedDisplayVol)
                     } else if (savedMusicStreamVol > 2) {
                         audioManager.setStreamVolume(
                             AudioManager.STREAM_MUSIC,
@@ -909,7 +914,8 @@ class VoiceAudioArbiter(
             "громч", "тиш", "звук", "автомобил", "машин", "точк", "интернет",
             "зеркал", "айфон", "airplay", "эйрплей", "аирплей", "карплей", "carplay", "андроид авто", "android auto",
             "лимит", "трасс", "поехал", "заправк", "заметк", "радио", "запис", "инцидент",
-            "погод", "курс", "сколько", "какой", "какая", "где", "что", "кто", "как", "почему", "зачем",
+            "погод", "курс", "сколько", "какой", "какая", "какое", "какие", "где", "что", "кто", "как", "почему", "зачем", "когда",
+            "расскаж", "объясн", "подскаж", "перевед", "посчита",
             "play", "pause", "stop", "next", "previous", "volume", "mute", "hotspot", "mirror"
         )
     }
@@ -928,8 +934,8 @@ class VoiceAudioArbiter(
             )
             "марчик", "marchik" -> base.addAll(
                 listOf(
-                    "мальчик", "марсик", "марк", "марш", "арчик", "барсик",
-                    "матч", "мячик", "майчик", "нарчик", "моржик", "марчик", "marchik"
+                    "мальчик", "марсик", "марк", "марш", "марч", "арчик", "барсик", "барчик",
+                    "парчик", "карчик", "матч", "мячик", "майчик", "нарчик", "моржик", "марчик", "marchik"
                 )
             )
             "кеша", "kesha" -> base.addAll(
