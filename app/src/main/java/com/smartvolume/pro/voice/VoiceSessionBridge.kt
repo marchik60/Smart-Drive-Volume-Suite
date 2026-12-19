@@ -11,6 +11,13 @@ object VoiceSessionBridge {
     @Volatile
     var isListeningOnline: Boolean = false
 
+    @Volatile
+    private var onPauseVoskHook: ((Boolean) -> Unit)? = null
+
+    fun bindVoskPauseHook(hook: ((Boolean) -> Unit)?) {
+        onPauseVoskHook = hook
+    }
+
     fun setBusy(busy: Boolean) {
         isBusy = busy
     }
@@ -23,9 +30,22 @@ object VoiceSessionBridge {
         isListeningOnline = listening
     }
 
+    fun pauseListening() {
+        isBusy = true
+        isListeningOnline = true
+        onPauseVoskHook?.invoke(true)
+    }
+
+    fun resumeListening() {
+        isListeningOnline = false
+        isBusy = false
+        onPauseVoskHook?.invoke(false)
+    }
+
     fun resetAll() {
         isBusy = false
         isSpeaking = false
         isListeningOnline = false
+        onPauseVoskHook?.invoke(false)
     }
 }
