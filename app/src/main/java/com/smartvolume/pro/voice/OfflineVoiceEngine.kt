@@ -5,8 +5,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioRecordingConfiguration
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
@@ -66,35 +66,32 @@ class OfflineVoiceEngine(private val context: Context) {
         }
     )
 
-    // Мониторинг сторонней записи микрофона (Telegram, WhatsApp, Звонки),
-    // чтобы мгновенно освобождать AudioRecord и не искажать голосовые сообщения
-    private val recordingCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-        object : AudioManager.AudioRecordingCallback() {
-            override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
-                val activeList = configs.orEmpty()
-                // Если в системе активно больше 1 записи (наш Vosk + Telegram/WhatsApp)
-                // ИЛИ активна запись, когда наш Vosk на паузе — уступаем микрофон
-                val otherAppRecording = if (paused.get() || externalMicInUse.get()) {
-                    activeList.isNotEmpty()
-                } else {
-                    activeList.size > 1
-                }
-                if (otherAppRecording && !externalMicInUse.getAndSet(true)) {
-                    AppLog.i("VOICE", "Обнаружена запись микрофона в другом приложении — уступаю тракт")
-                    SettingsStore.voiceEngineStatus = AppStrings.tr(
-                        "Микрофон уступлен другому приложению...",
-                        "Mic yielded to another app..."
-                    )
-                } else if (!otherAppRecording && externalMicInUse.getAndSet(false)) {
-                    AppLog.i("VOICE", "Сторонняя запись завершена — возвращаю микрофон ассистенту")
+    // Явная типизация AudioManager.AudioRecordingCallback? исключает рекурсивный вывод типов Kotlin
+    private val recordingCallback: AudioManager.AudioRecordingCallback? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            object : AudioManager.AudioRecordingCallback() {
+                override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+                    val activeList = configs.orEmpty()
+                    val otherAppRecording = if (paused.get() || externalMicInUse.get()) {
+                        activeList.isNotEmpty()
+                    } else {
+                        activeList.size > 1
+                    }
+                    if (otherAppRecording && !externalMicInUse.getAndSet(true)) {
+                        AppLog.i("VOICE", "Обнаружена запись микрофона в другом приложении — уступаю тракт")
+                        SettingsStore.voiceEngineStatus = AppStrings.tr(
+                            "Микрофон уступлен другому приложению...",
+                            "Mic yielded to another app..."
+                        )
+                    } else if (!otherAppRecording && externalMicInUse.getAndSet(false)) {
+                        AppLog.i("VOICE", "Сторонняя запись завершена — возвращаю микрофон ассистенту")
+                    }
                 }
             }
+        } else {
+            null
         }
-    } else {
-        null
-    }
 
-    // DSP состояние для фильтрации шума воды (ванная) и музыки
     private var prevRawSample = 0f
     private var prevFilteredSample = 0f
     private var noiseFloorRms = 140.0
@@ -121,13 +118,16 @@ class OfflineVoiceEngine(private val context: Context) {
         if (running.getAndSet(true)) return
         paused.set(false)
         externalMicInUse.set(false)
+        VoiceSessionBridge.bindVoskPauseHook { isPaused -> setPaused(isPaused) }
         arbiter.start()
         ProDriveFeaturesManager.initTts(appCtx)
         getOrCreateOnlineAssistant()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && recordingCallback != null) {
-            runCatching {
-                audioManager.registerAudioRecordingCallback(recordingCallback, mainHandler)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            recordingCallback?.let { cb ->
+                runCatching {
+                    audioManager.registerAudioRecordingCallback(cb, mainHandler)
+                }
             }
         }
 
@@ -141,9 +141,12 @@ class OfflineVoiceEngine(private val context: Context) {
         running.set(false)
         paused.set(false)
         externalMicInUse.set(false)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && recordingCallback != null) {
-            runCatching {
-                audioManager.unregisterAudioRecordingCallback(recordingCallback)
+        VoiceSessionBridge.bindVoskPauseHook(null)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            recordingCallback?.let { cb ->
+                runCatching {
+                    audioManager.unregisterAudioRecordingCallback(cb)
+                }
             }
         }
         arbiter.stop()
@@ -164,8 +167,7 @@ class OfflineVoiceEngine(private val context: Context) {
     }
 
     fun forceResetAfterStuck() {
-        VoiceSessionBridge.setBusy(false)
-        VoiceSessionBridge.setSpeaking(false)
+        VoiceSessionBridge.resetAll()
         paused.set(false)
         externalMicInUse.set(false)
         arbiter.onAssistantCycleFinished()
@@ -281,8 +283,6 @@ class OfflineVoiceEngine(private val context: Context) {
             var lastPartialSentAt = 0L
 
             while (running.get() && !Thread.currentThread().isInterrupted) {
-                // Если работает HD-распознаватель, ассистент говорит ИЛИ пользователь записывает
-                // голосовое в Telegram/WhatsApp — физически освобождаем микрофон!
                 val mustYieldMic = (paused.get() || VoiceSessionBridge.isBusy || externalMicInUse.get()) &&
                     !SettingsStore.isInspectorRecordingNow
 
@@ -353,13 +353,11 @@ class OfflineVoiceEngine(private val context: Context) {
                         }
                     }
                 } else {
-                    // Ошибка чтения (например, другое приложение перехватило микрофон)
                     releaseRecorderHardware()
                     Thread.sleep(250)
                 }
             }
         } catch (_: InterruptedException) {
-            // Корректная остановка потока
         } catch (t: Throwable) {
             AppLog.e("VOICE", "Сбой офлайн-движка Vosk: ${t.message}")
             SettingsStore.voiceEngineStatus = AppStrings.tr(
@@ -375,26 +373,19 @@ class OfflineVoiceEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Адаптивный голосовой DSP-фильтр для сложных условий (шум воды в ванной, музыка, трасса):
-     * 1. High-Pass фильтр (~145 Гц) срезает низкочастотный гул воды и басы музыки.
-     * 2. Устойчивая оценка шумовой полки (не задирается выше 1350 RMS при монотонном шуме воды).
-     * 3. Мягкий компандер (подтягивает согласные при шуме, не клиппируя пики).
-     */
     private fun processSpeechDsp(pcmBytes: ByteArray, bytesRead: Int): Boolean {
         val sampleCount = bytesRead / 2
         if (sampleCount <= 0) return false
 
         val samples = FloatArray(sampleCount)
         var filteredSumSq = 0.0
-        val hpAlpha = 0.945f // ~145 Гц при 16000 Гц дискретизации
+        val hpAlpha = 0.945f
 
         for (i in 0 until sampleCount) {
             val lo = pcmBytes[i * 2].toInt() and 0xFF
             val hi = pcmBytes[i * 2 + 1].toInt()
             val raw = ((hi shl 8) or lo).toShort().toFloat()
 
-            // High-Pass фильтр убирает низкий гул воды и сабвуфер
             val hp = hpAlpha * (prevFilteredSample + raw - prevRawSample)
             prevRawSample = raw
             prevFilteredSample = hp
@@ -405,11 +396,9 @@ class OfflineVoiceEngine(private val context: Context) {
 
         val currentRms = sqrt(filteredSumSq / sampleCount)
 
-        // Ограничиваем потолок шума (1350.0), чтобы сильный шум воды не заглушил распознавание имени
         if (currentRms < noiseFloorRms * 1.65) {
             noiseFloorRms = (noiseFloorRms * 0.97 + currentRms * 0.03).coerceIn(55.0, 1350.0)
         } else {
-            // Медленная адаптация вверх на случай внезапного включения воды/вентилятора
             noiseFloorRms = (noiseFloorRms * 0.992 + min(currentRms, 1350.0) * 0.008).coerceIn(55.0, 1350.0)
         }
 
@@ -426,8 +415,6 @@ class OfflineVoiceEngine(private val context: Context) {
         val speechDetectedInChunk = isSpeech || speechHangoverFrames > 0
         val userGain = SettingsStore.micGain.coerceIn(1.2f, 4.0f)
 
-        // При высоком фоновом шуме (шум воды) автоматически добавляем усиление голоса,
-        // а в паузах не давим сигнал слишком сильно (0.55f), чтобы первые слоги имени не съедались
         val noiseBoost = if (noiseFloorRms > 450.0) 1.35f else 1.0f
         val effectiveGain = if (speechDetectedInChunk) {
             (userGain * noiseBoost).coerceAtMost(4.8f)
@@ -457,7 +444,6 @@ class OfflineVoiceEngine(private val context: Context) {
     }
 
     private fun createAudioRecord(sampleRate: Int, bufferSize: Int): AudioRecord? {
-        // VOICE_RECOGNITION отключает системную агрессивную АРУ, мешающую Vosk при шуме воды/музыки
         val sources = intArrayOf(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
@@ -482,7 +468,6 @@ class OfflineVoiceEngine(private val context: Context) {
     }
 
     private fun resolveOrExtractModelDir(): File? {
-        // Сначала проверяем модель, скачанную через WakewordModelManager
         WakewordModelManager.getModelDir(appCtx)?.let { return it }
 
         val baseDir = File(appCtx.filesDir, "vosk_models")
