@@ -1191,6 +1191,3 @@ class OnlineAssistantHelper(private val context: Context) {
         return keys.any { text.contains(it) }
     }
 }
-```[cite: 23]
-
-Напиши «дальше», и я выведу полные файлы **Части 2** (`OfflineVoiceEngine.kt` и `ProDriveFeaturesManager.kt`)[cite: 22, 27].
