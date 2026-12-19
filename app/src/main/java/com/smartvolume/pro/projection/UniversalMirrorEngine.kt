@@ -3,6 +3,7 @@ package com.smartvolume.pro.projection
 import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.os.Build
 import android.util.Base64
 import android.view.Surface
 import com.smartvolume.pro.data.AppLog
@@ -12,6 +13,9 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -26,11 +30,12 @@ import kotlin.math.min
 
 /**
  * Универсальный движок приёма изображения без сторонних библиотек и Google-сервисов:
- * 1. Аппаратный H.264 MediaCodec декодер на SurfaceView (TCP 5278 и AirPlay Mirroring 7100)
+ * 1. UDP-маяк автопоиска (порт 5279) — телефон сам находит магнитолу в 1 касание без ручного ввода IP.
+ * 2. Аппаратный H.264 MediaCodec декодер на SurfaceView (TCP 5278 и AirPlay Mirroring 7100)
  *    с передачей реального разрешения кадра (onVideoSizeChanged) для сохранения пропорций.
- * 2. Двусторонний канал управления касаниями и кнопками (BACK / HOME / RECENTS)
+ * 3. Двусторонний канал управления касаниями и кнопками (BACK / HOME / RECENTS / NOTIFICATIONS)
  *    напрямую по TCP 5278 (для Android / Huawei без Google) и WebSocket (порт 8088).
- * 3. Информационная HTTP-страница (порт 8088) и встроенный чистый Kotlin QR-генератор.
+ * 4. Встроенный NTP-сервер AirPlay (UDP 7010) и генератор QR-кода.
  */
 class UniversalMirrorEngine(
     private val onStreamStateChanged: (active: Boolean, sourceLabel: String) -> Unit,
@@ -41,6 +46,8 @@ class UniversalMirrorEngine(
         const val WEB_MIRROR_PORT = 8088
         const val AIRPLAY_MIRROR_VIDEO_PORT = 7100
         const val DIRECT_H264_TCP_PORT = 5278
+        const val DISCOVERY_UDP_PORT = 5279
+        const val DISCOVERY_MAGIC = "SMART_DRIVE_HU_BEACON_V1"
     }
 
     private val running = AtomicBoolean(false)
@@ -48,6 +55,12 @@ class UniversalMirrorEngine(
     private val serverSockets = CopyOnWriteArrayList<ServerSocket>()
     private val wsClients = CopyOnWriteArrayList<OutputStream>()
     private val directControlClients = CopyOnWriteArrayList<DataOutputStream>()
+
+    @Volatile
+    private var discoveryUdpSocket: DatagramSocket? = null
+
+    @Volatile
+    private var airPlayNtpSocket: DatagramSocket? = null
 
     @Volatile
     private var targetSurface: Surface? = null
@@ -75,12 +88,18 @@ class UniversalMirrorEngine(
         startHttpWebSocketMirrorServer(WEB_MIRROR_PORT)
         startAirPlayMirrorVideoServer(AIRPLAY_MIRROR_VIDEO_PORT)
         startDirectH264Server(DIRECT_H264_TCP_PORT)
+        startDiscoveryBeaconServer(DISCOVERY_UDP_PORT)
+        airPlayNtpSocket = AirPlayProtocolHelper.startNtpTimingServer(running)
     }
 
     fun stop() {
         running.set(false)
         serverSockets.forEach { runCatching { it.close() } }
         serverSockets.clear()
+        runCatching { discoveryUdpSocket?.close() }
+        discoveryUdpSocket = null
+        runCatching { airPlayNtpSocket?.close() }
+        airPlayNtpSocket = null
         wsClients.clear()
         directControlClients.clear()
         releaseDecoder()
@@ -113,7 +132,7 @@ class UniversalMirrorEngine(
     }
 
     /**
-     * Отправка системной кнопки на смартфон: "BACK", "HOME", "RECENTS".
+     * Отправка системной кнопки на смартфон: "BACK", "HOME", "RECENTS", "NOTIFICATIONS".
      */
     fun sendKeyToPhone(key: String) {
         val json = """{"type":"key","key":"$key"}"""
@@ -190,6 +209,37 @@ class UniversalMirrorEngine(
     }
 
     // =========================================================================
+    // 0. UDP-маяк автообнаружения магнитолы в локальной сети (порт 5279)
+    // =========================================================================
+    private fun startDiscoveryBeaconServer(port: Int) {
+        executor.execute {
+            runCatching {
+                val udp = DatagramSocket(port).apply {
+                    reuseAddress = true
+                    broadcast = true
+                }
+                discoveryUdpSocket = udp
+                AppLog.i("MIRROR", "UDP-маяк автопоиска ГУ запущен на порту $port")
+
+                val buf = ByteArray(256)
+                val packet = DatagramPacket(buf, buf.size)
+                while (running.get() && !udp.isClosed) {
+                    udp.receive(packet)
+                    val msg = String(packet.data, 0, packet.length, StandardCharsets.UTF_8).trim()
+                    if (msg.startsWith("DISCOVER_SMART_DRIVE_HU")) {
+                        val huName = Build.MODEL.ifBlank { "Android Head Unit" }
+                        val reply = "$DISCOVERY_MAGIC|$huName|$DIRECT_H264_TCP_PORT|$WEB_MIRROR_PORT"
+                        val outBytes = reply.toByteArray(StandardCharsets.UTF_8)
+                        udp.send(DatagramPacket(outBytes, outBytes.size, packet.address, packet.port))
+                    }
+                }
+            }.onFailure {
+                AppLog.w("MIRROR", "UDP-маяк ($port): ${it.message}")
+            }
+        }
+    }
+
+    // =========================================================================
     // 1. Информационный HTTP + WebSocket сервер (порт 8088)
     // =========================================================================
     private fun startHttpWebSocketMirrorServer(port: Int) {
@@ -203,7 +253,7 @@ class UniversalMirrorEngine(
                     executor.execute { handleHttpOrWsClient(client) }
                 }
             }.onFailure {
-                AppLog.w("MIRROR", "Web-сервер ($port):${it.message}")
+                AppLog.w("MIRROR", "Web-сервер ($port): ${it.message}")
             }
         }
     }
@@ -363,16 +413,16 @@ class UniversalMirrorEngine(
           .card{background:#0f172a;border:1px solid #1e293b;border-radius:20px;padding:24px;max-width:420px;width:100%;box-shadow:0 20px 40px rgba(0,0,0,.4)}
           h1{font-size:20px;margin:0 0 8px}
           p{color:#94a3b8;font-size:14px;line-height:1.5;margin:0 0 16px}
-          .badge{display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(251,191,36,.15);color:#fbbf24;font-size:12px;font-weight:700;margin-bottom:12px}
-          .ip{font-family:monospace;font-size:18px;font-weight:700;color:#38bdf8;padding:10px;border-radius:12px;background:#020617;border:1px solid #1e293b}
+          .badge{display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(56,189,248,.15);color:#38bdf8;font-size:12px;font-weight:700;margin-bottom:12px}
+          .ip{font-family:monospace;font-size:16px;font-weight:700;color:#34d399;padding:10px;border-radius:12px;background:#020617;border:1px solid #1e293b}
         </style>
         </head>
         <body>
         <div class="card">
           <div class="badge">SMART DRIVE PRO</div>
-          <h1>Трансляция экрана</h1>
-          <p>Для Android: откройте <b>Smart Drive Suite (PRO)</b> на телефоне, введите IP магнитолы и нажмите «Транслировать экран».<br><br>
-          Для iPhone: откройте <b>Пункт управления → Повтор экрана</b> и выберите <b>Smart Drive CarPlay</b>.</p>
+          <h1>Беспроводная проекция</h1>
+          <p><b>Для Android / Huawei:</b> откройте <b>Smart Drive Suite</b> на телефоне — магнитола определится автоматически в разделе «Проекция».<br><br>
+          <b>Для iPhone:</b> откройте <b>Пункт управления → Повтор экрана</b> и выберите <b>Smart Drive CarPlay</b>.</p>
           <div class="ip">H.264: $DIRECT_H264_TCP_PORT • AirPlay: $AIRPLAY_MIRROR_VIDEO_PORT</div>
         </div>
         </body>
@@ -393,7 +443,7 @@ class UniversalMirrorEngine(
                     executor.execute { handleAirPlayVideoStream(client) }
                 }
             }.onFailure {
-                AppLog.w("MIRROR", "AirPlay видео-порт ($port):${it.message}")
+                AppLog.w("MIRROR", "AirPlay видео-порт ($port): ${it.message}")
             }
         }
     }
@@ -449,7 +499,7 @@ class UniversalMirrorEngine(
                         if (dos != null) directControlClients.add(dos)
 
                         releaseDecoder()
-                        updateStreamState(true, "Direct H.264 ($ip)")
+                        updateStreamState(true, "Android ($ip)")
                         try {
                             val dis = DataInputStream(BufferedInputStream(client.getInputStream()))
                             while (running.get() && !client.isClosed) {
@@ -470,7 +520,7 @@ class UniversalMirrorEngine(
                     }
                 }
             }.onFailure {
-                AppLog.w("MIRROR", "Direct H.264 ($port):${it.message}")
+                AppLog.w("MIRROR", "Direct H.264 ($port): ${it.message}")
             }
         }
     }
