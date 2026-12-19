@@ -22,16 +22,8 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          api-level: 34
-          build-tools: 34.0.0
-
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: '8.7'
 
       - name: Decode Release Keystore
         env:
@@ -52,12 +44,21 @@ jobs:
           if [ -z "$PROJECT_DIR" ]; then
             PROJECT_DIR="."
           fi
+          echo "Working in project directory: $PROJECT_DIR"
           cd "$PROJECT_DIR"
-          if [ ! -f "./gradlew" ]; then
-            gradle wrapper --gradle-version 8.7 --distribution-type bin --no-daemon
+
+          if [ -f "./gradlew" ]; then
+            chmod +x gradlew
+            ./gradlew assembleRelease
+          else
+            gradle wrapper || true
+            if [ -f "./gradlew" ]; then
+              chmod +x gradlew
+              ./gradlew assembleRelease
+            else
+              gradle assembleRelease
+            fi
           fi
-          chmod +x gradlew
-          ./gradlew --no-daemon --stacktrace assembleRelease
 
       - name: Prepare Release APK
         run: |
@@ -69,14 +70,8 @@ jobs:
           fi
           cp "$APK_PATH" release_out/SmartDriveSuite-v3.0.apk
 
-      - name: Upload Build Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: SmartDriveSuite-v3.0
-          path: release_out/SmartDriveSuite-v3.0.apk
-
       - name: Upload APK to Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v3.0-latest
           name: Smart Drive Suite v. 3.0 (Latest Build)
