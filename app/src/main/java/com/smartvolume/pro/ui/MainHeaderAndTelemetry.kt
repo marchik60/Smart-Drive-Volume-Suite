@@ -513,6 +513,6 @@ private fun resolveAppVersionLabel(context: Context): String {
             context.packageManager.getPackageInfo(context.packageName, 0)
         }
         val ver = pkgInfo.versionName?.trim().orEmpty()
-        if (ver.isNotEmpty()) "v. $ver" else "v. 2.0"
-    }.getOrDefault("v. 2.0")
+        if (ver.isNotEmpty()) "v. $ver" else "v. 3.0"
+    }.getOrDefault("v. 3.0")
 }
