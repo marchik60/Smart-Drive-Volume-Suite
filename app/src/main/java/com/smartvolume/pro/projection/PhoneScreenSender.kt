@@ -71,11 +71,8 @@ class PhoneScreenSender(
         }
     }
 
-    /**
-     * Быстрый UDP-поиск магнитол Smart Drive в локальной сети / точке доступа (порт 5279).
-     */
     fun discoverHeadUnits(
-        timeoutMs: Int = 1100,
+        timeoutMs: Int = 1000,
         onResult: (List<DiscoveredHeadUnit>) -> Unit
     ) {
         executor.execute {
@@ -91,15 +88,13 @@ class PhoneScreenSender(
                     runCatching { targets.add(InetAddress.getByName("192.168.43.1")) }
                     runCatching { targets.add(InetAddress.getByName("192.168.43.255")) }
 
-                    // Добавляем broadcast-адреса всех активных сетевых интерфейсов (Wi-Fi / Hotspot / USB)
                     runCatching {
                         val interfaces = NetworkInterface.getNetworkInterfaces()
                         while (interfaces != null && interfaces.hasMoreElements()) {
                             val intf = interfaces.nextElement()
                             if (!intf.isUp || intf.isLoopback) continue
                             for (addr in intf.interfaceAddresses) {
-                                val inet = addr.address
-                                if (inet is Inet4Address) {
+                                if (addr.address is Inet4Address) {
                                     addr.broadcast?.let { targets.add(it) }
                                 }
                             }
@@ -191,7 +186,7 @@ class PhoneScreenSender(
     private fun configureAndStartCodec(width: Int, height: Int): MediaCodec {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, 2_800_000)
+            setInteger(MediaFormat.KEY_BIT_RATE, 3_000_000)
             setInteger(MediaFormat.KEY_FRAME_RATE, 30)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
@@ -199,6 +194,15 @@ class PhoneScreenSender(
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         return codec
+    }
+
+    private fun requestSyncFrame(codec: MediaCodec) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            runCatching {
+                val sync = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
+                codec.setParameters(sync)
+            }
+        }
     }
 
     private fun beginProjectionLoop(
@@ -214,10 +218,7 @@ class PhoneScreenSender(
             socket = sock
             val dos = DataOutputStream(sock.getOutputStream())
 
-            // Запускаем фоновый поток приёма команд управления (тапы и системные кнопки с магнитолы)
-            executor.execute {
-                readControlCommandsLoop(sock)
-            }
+            executor.execute { readControlCommandsLoop(sock) }
 
             val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val projection = mpm.getMediaProjection(resultCode, resultData)
@@ -242,14 +243,7 @@ class PhoneScreenSender(
                 mainHandler
             )
             virtualDisplay = vDisplay
-
-            // Запрашиваем немедленный ключевой кадр (IDR)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-                runCatching {
-                    val sync = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
-                    codec.setParameters(sync)
-                }
-            }
+            requestSyncFrame(codec)
 
             notifyState(true, "Трансляция экрана идёт (${curW}x${curH})")
             AppLog.i("SENDER", "H.264 стрим запущен -> $targetHost:$targetPort (${curW}x${curH})")
@@ -259,9 +253,8 @@ class PhoneScreenSender(
             var lastOrientationCheckMs = System.currentTimeMillis()
 
             while (running.get() && !sock.isClosed) {
-                // Проверяем смену ориентации экрана телефона раз в 600 мс
                 val now = System.currentTimeMillis()
-                if (now - lastOrientationCheckMs >= 600L) {
+                if (now - lastOrientationCheckMs >= 250L) {
                     lastOrientationCheckMs = now
                     val (newW, newH, newDpi) = resolveTargetResolution()
                     if (newW != curW || newH != curH) {
@@ -280,12 +273,14 @@ class PhoneScreenSender(
 
                         vDisplay?.resize(curW, curH, dpi)
                         vDisplay?.surface = inputSurface
+                        requestSyncFrame(codec)
+
                         notifyState(true, "Трансляция экрана идёт (${curW}x${curH})")
                         AppLog.i("SENDER", "Адаптация поворота экрана: ${curW}x${curH}")
                     }
                 }
 
-                val outIdx = codec.dequeueOutputBuffer(info, 15_000L)
+                val outIdx = codec.dequeueOutputBuffer(info, 12_000L)
                 if (outIdx >= 0) {
                     val outBuf = codec.getOutputBuffer(outIdx)
                     if (outBuf != null && info.size > 0) {
@@ -308,6 +303,7 @@ class PhoneScreenSender(
                                     dos.writeByte(1)
                                     dos.writeInt(cfg.size)
                                     dos.write(cfg)
+                                    dos.flush()
                                     configSent = true
                                 }
                             }
@@ -339,12 +335,10 @@ class PhoneScreenSender(
                 dis.readFully(payload)
 
                 if (packetType == 0x02) {
-                    val jsonText = String(payload, StandardCharsets.UTF_8)
-                    handleControlJson(jsonText)
+                    handleControlJson(String(payload, StandardCharsets.UTF_8))
                 }
             }
         } catch (_: Exception) {
-            // Сокет закрыт — выходим из цикла
         }
     }
 
@@ -352,16 +346,12 @@ class PhoneScreenSender(
         runCatching {
             val obj = JSONObject(jsonText)
             when (obj.optString("type")) {
-                "touch" -> {
-                    val action = obj.optString("action")
-                    val x = obj.optDouble("x", 0.0).toFloat()
-                    val y = obj.optDouble("y", 0.0).toFloat()
-                    RemoteControlAccessibilityService.dispatchTouch(action, x, y)
-                }
-                "key" -> {
-                    val key = obj.optString("key")
-                    RemoteControlAccessibilityService.performSystemKey(key)
-                }
+                "touch" -> RemoteControlAccessibilityService.dispatchTouch(
+                    action = obj.optString("action"),
+                    normX = obj.optDouble("x", 0.0).toFloat(),
+                    normY = obj.optDouble("y", 0.0).toFloat()
+                )
+                "key" -> RemoteControlAccessibilityService.performSystemKey(obj.optString("key"))
             }
         }.onFailure {
             AppLog.w("SENDER", "Ошибка разбора команды управления: ${it.message}")
