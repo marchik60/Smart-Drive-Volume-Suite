@@ -70,6 +70,13 @@ import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+private fun androidx.compose.ui.graphics.Path.quadraticTo(
+    x1: Float,
+    y1: Float,
+    x2: Float,
+    y2: Float
+) = quadraticBezierTo(x1, y1, x2, y2)
+
 @Composable
 fun SplashOverlayScreen(
     visible: Boolean,
