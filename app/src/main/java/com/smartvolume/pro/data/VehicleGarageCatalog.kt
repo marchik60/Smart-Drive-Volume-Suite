@@ -2,273 +2,224 @@ package com.smartvolume.pro.data
 
 import android.content.Context
 import org.json.JSONObject
+import java.text.Collator
+import java.util.Locale
 
-enum class VehicleModelPreset {
-    BASE_GENERIC,
-    CITY_LINE,
-    SPORT_TOURING,
-    AERO_GT,
-    EXEC_AERO,
-    CROSS_LINE,
-    OFFROAD_PRO,
-    VAN_MATRIX,
-    HEAVY_RIG
-}
-
-data class VehicleModelEntry(
+data class VehicleModelItem(
     val id: String,
-    val nameRu: String,
-    val nameEn: String,
-    val allowedBodies: List<VehicleBodyType>,
-    val preset: VehicleModelPreset
-) {
-    fun displayName(): String = if (AppStrings.isRu()) nameRu else nameEn
-}
+    val name: String,
+    val allowedBodies: List<VehicleBodyType>
+)
 
-data class VehicleBrandEntry(
+data class VehicleBrandItem(
     val id: String,
-    val nameRu: String,
-    val nameEn: String,
-    val models: List<VehicleModelEntry>
-) {
-    fun displayName(): String = if (AppStrings.isRu()) nameRu else nameEn
-}
-
-data class EffectiveVehicleRenderSpec(
-    val bodyType: VehicleBodyType,
-    val preset: VehicleModelPreset,
-    val hasModelEnhancements: Boolean,
-    val displayTitle: String,
-    val modelSignature: String
+    val name: String,
+    val popular: Boolean,
+    val models: List<VehicleModelItem>
 )
 
 object VehicleGarageCatalog {
 
-    private const val ASSET_FILE = "vehicle_catalog.json"
+    val freeGeneralBodies: List<VehicleBodyType> = listOf(
+        VehicleBodyType.SEDAN,
+        VehicleBodyType.HATCHBACK_5D,
+        VehicleBodyType.WAGON,
+        VehicleBodyType.CROSSOVER,
+        VehicleBodyType.SUV
+    )
 
     @Volatile
-    private var cachedBrands: List<VehicleBrandEntry>? = null
+    private var cachedBrands: List<VehicleBrandItem>? = null
 
-    fun ensureLoaded(context: Context): List<VehicleBrandEntry> {
-        cachedBrands?.let { return it }
-        val parsed = runCatching {
-            val raw = context.assets.open(ASSET_FILE).bufferedReader(Charsets.UTF_8).use { it.readText() }
-            parseCatalogJson(raw)
-        }.getOrNull()?.takeIf { it.isNotEmpty() }
-
-        val resolved = parsed ?: parseCatalogJson(FALLBACK_JSON)
-        cachedBrands = resolved
-        return resolved
+    private val naturalCollator: Collator by lazy {
+        Collator.getInstance(Locale("ru", "RU")).apply {
+            strength = Collator.PRIMARY
+        }
     }
 
-    fun getBrands(context: Context? = null): List<VehicleBrandEntry> {
-        cachedBrands?.let { return it }
-        if (context != null) return ensureLoaded(context)
-        val fallback = parseCatalogJson(FALLBACK_JSON)
-        cachedBrands = fallback
-        return fallback
+    private val naturalNameComparator = Comparator<String> { a, b ->
+        compareNatural(a.trim(), b.trim())
     }
 
-    fun findBrand(brandId: String, context: Context? = null): VehicleBrandEntry? {
+    private fun compareNatural(a: String, b: String): Int {
+        var i = 0
+        var j = 0
+        while (i < a.length && j < b.length) {
+            val ca = a[i]
+            val cb = b[j]
+            if (ca.isDigit() && cb.isDigit()) {
+                var endA = i
+                while (endA < a.length && a[endA].isDigit()) endA++
+                var endB = j
+                while (endB < b.length && b[endB].isDigit()) endB++
+
+                val numA = a.substring(i, endA).toLongOrNull() ?: 0L
+                val numB = b.substring(j, endB).toLongOrNull() ?: 0L
+                if (numA != numB) return numA.compareTo(numB)
+
+                i = endA
+                j = endB
+            } else {
+                var endA = i
+                while (endA < a.length && !a[endA].isDigit()) endA++
+                var endB = j
+                while (endB < b.length && !b[endB].isDigit()) endB++
+
+                val chunkA = a.substring(i, endA)
+                val chunkB = b.substring(j, endB)
+                val cmp = naturalCollator.compare(chunkA, chunkB)
+                if (cmp != 0) return cmp
+
+                i = endA
+                j = endB
+            }
+        }
+        return a.length.compareTo(b.length)
+    }
+
+    fun ensureLoaded(context: Context): List<VehicleBrandItem> {
+        cachedBrands?.let { return it }
+        synchronized(this) {
+            cachedBrands?.let { return it }
+            val loaded = parseFromAssets(context)
+            cachedBrands = loaded
+            return loaded
+        }
+    }
+
+    fun getBrands(context: Context): List<VehicleBrandItem> = ensureLoaded(context)
+
+    fun findBrand(context: Context, brandId: String): VehicleBrandItem? {
         if (brandId.isBlank()) return null
-        return getBrands(context).firstOrNull { it.id == brandId }
+        return ensureLoaded(context).firstOrNull { it.id == brandId }
     }
 
-    fun findModel(brandId: String, modelId: String, context: Context? = null): VehicleModelEntry? {
+    fun findModel(context: Context, brandId: String, modelId: String): VehicleModelItem? {
         if (brandId.isBlank() || modelId.isBlank()) return null
-        return findBrand(brandId, context)?.models?.firstOrNull { it.id == modelId }
+        return findBrand(context, brandId)?.models?.firstOrNull { it.id == modelId }
     }
 
-    fun getAllowedBodiesForSelection(
-        brandId: String,
-        modelId: String,
-        isCustomRare: Boolean,
-        context: Context? = null
-    ): List<VehicleBodyType> {
-        if (isCustomRare) return VehicleBodyType.entries
-        val model = findModel(brandId, modelId, context)
-        return model?.allowedBodies?.takeIf { it.isNotEmpty() } ?: VehicleBodyType.entries
-    }
-
-    /**
-     * Гарантирует валидность сохранённой связки Марка -> Модель -> Кузов.
-     */
-    fun normalizeStoredSelection(context: Context? = null) {
+    fun normalizeStoredSelection(context: Context) {
+        val isPro = SettingsStore.isProActive
         if (SettingsStore.vehicleIsCustomRare) {
-            return
-        }
-        val brands = getBrands(context)
-        if (brands.isEmpty()) return
-
-        if (SettingsStore.vehicleBrandId.isBlank() && SettingsStore.vehicleModelId.isBlank()) {
+            if (!isPro && SettingsStore.vehicleBodyType !in freeGeneralBodies) {
+                SettingsStore.vehicleBodyType = VehicleBodyType.SEDAN
+            }
             return
         }
 
-        val brand = brands.firstOrNull { it.id == SettingsStore.vehicleBrandId }
+        val brand = findBrand(context, SettingsStore.vehicleBrandId)
         if (brand == null) {
             SettingsStore.vehicleBrandId = ""
             SettingsStore.vehicleModelId = ""
+            if (!isPro && SettingsStore.vehicleBodyType !in freeGeneralBodies) {
+                SettingsStore.vehicleBodyType = VehicleBodyType.SEDAN
+            }
             return
         }
 
         val model = brand.models.firstOrNull { it.id == SettingsStore.vehicleModelId }
             ?: brand.models.firstOrNull()
-
         if (model == null) {
             SettingsStore.vehicleModelId = ""
             return
         }
 
         SettingsStore.vehicleModelId = model.id
-        if (SettingsStore.vehicleBodyType !in model.allowedBodies) {
+        if (model.allowedBodies.isNotEmpty() && SettingsStore.vehicleBodyType !in model.allowedBodies) {
             SettingsStore.vehicleBodyType = model.allowedBodies.first()
         }
     }
 
-    /**
-     * Возвращает итоговую конфигурацию для 2D/3D-рендера.
-     * Если PRO не активен — сохраняет выбранные марку/модель в настройках,
-     * но откатывает визуализацию на базовый кузов VehicleBodyType без модельного обвеса.
-     */
-    fun resolveEffectiveRenderSpec(isPro: Boolean = SettingsStore.isProActive): EffectiveVehicleRenderSpec {
-        val baseBody = SettingsStore.vehicleBodyType
-        val baseBodyName = AppStrings.vehicleBodyName(baseBody)
-
-        if (!isPro) {
-            return EffectiveVehicleRenderSpec(
-                bodyType = baseBody,
-                preset = VehicleModelPreset.BASE_GENERIC,
-                hasModelEnhancements = false,
-                displayTitle = baseBodyName,
-                modelSignature = "BASE_${baseBody.name}"
-            )
-        }
-
+    fun formatSelectedVehicleSummary(context: Context): String {
+        val bodyLabel = bodyDisplayName(SettingsStore.vehicleBodyType)
         if (SettingsStore.vehicleIsCustomRare) {
-            val rareName = SettingsStore.vehicleCustomLabel.trim()
-            val title = if (rareName.isNotEmpty()) "$rareName • $baseBodyName" else baseBodyName
-            return EffectiveVehicleRenderSpec(
-                bodyType = baseBody,
-                preset = VehicleModelPreset.BASE_GENERIC,
-                hasModelEnhancements = false,
-                displayTitle = title,
-                modelSignature = "RARE_${baseBody.name}"
-            )
+            val custom = SettingsStore.vehicleCustomLabel.trim()
+            return if (custom.isNotEmpty() && SettingsStore.isProActive) {
+                "$custom • $bodyLabel"
+            } else {
+                "${AppStrings.tr("Другой транспорт", "Custom Vehicle")} • $bodyLabel"
+            }
         }
 
-        val brand = findBrand(SettingsStore.vehicleBrandId)
-        val model = findModel(SettingsStore.vehicleBrandId, SettingsStore.vehicleModelId)
-        if (brand != null && model != null) {
-            val safeBody = if (baseBody in model.allowedBodies) baseBody else model.allowedBodies.first()
-            val safeBodyName = AppStrings.vehicleBodyName(safeBody)
-            return EffectiveVehicleRenderSpec(
-                bodyType = safeBody,
-                preset = model.preset,
-                hasModelEnhancements = true,
-                displayTitle = "${brand.displayName()} ${model.displayName()} ($safeBodyName)",
-                modelSignature = "PRO_${brand.id}_${model.id}_${safeBody.name}"
-            )
+        val brand = findBrand(context, SettingsStore.vehicleBrandId)
+        val model = findModel(context, SettingsStore.vehicleBrandId, SettingsStore.vehicleModelId)
+        return when {
+            brand != null && model != null -> "${brand.name} ${model.name} • $bodyLabel"
+            brand != null -> "${brand.name} • $bodyLabel"
+            else -> bodyLabel
         }
-
-        return EffectiveVehicleRenderSpec(
-            bodyType = baseBody,
-            preset = VehicleModelPreset.BASE_GENERIC,
-            hasModelEnhancements = false,
-            displayTitle = baseBodyName,
-            modelSignature = "BASE_${baseBody.name}"
-        )
     }
 
-    private fun parseCatalogJson(rawJson: String): List<VehicleBrandEntry> {
-        val root = JSONObject(rawJson)
-        val brandsArr = root.optJSONArray("brands") ?: return emptyList()
-        val result = ArrayList<VehicleBrandEntry>(brandsArr.length())
+    fun bodyDisplayName(type: VehicleBodyType): String {
+        return when (type) {
+            VehicleBodyType.MOTORCYCLE -> AppStrings.tr("Мотоцикл", "Motorcycle")
+            VehicleBodyType.SEDAN -> AppStrings.tr("Седан", "Sedan")
+            VehicleBodyType.COUPE -> AppStrings.tr("Купе / Спорткар", "Coupe / Sport")
+            VehicleBodyType.HATCHBACK_5D -> AppStrings.tr("Хэтчбек 5 дв. / Лифтбек", "5-Door Hatchback")
+            VehicleBodyType.HATCHBACK_3D -> AppStrings.tr("Хэтчбек 3 дв.", "3-Door Hatchback")
+            VehicleBodyType.WAGON -> AppStrings.tr("Универсал", "Station Wagon")
+            VehicleBodyType.CROSSOVER -> AppStrings.tr("Кроссовер", "Crossover")
+            VehicleBodyType.SUV -> AppStrings.tr("Внедорожник", "SUV")
+            VehicleBodyType.PICKUP -> AppStrings.tr("Пикап", "Pickup Truck")
+            VehicleBodyType.MINIVAN -> AppStrings.tr("Минивэн / Микроавтобус", "Minivan / Van")
+            VehicleBodyType.CAMPER -> AppStrings.tr("Автодом / Кемпер", "Camper / RV")
+            VehicleBodyType.TRACTOR_TRUCK -> AppStrings.tr("Седельный тягач (Фура)", "Semi-Tractor Truck")
+            VehicleBodyType.CARGO_TRUCK -> AppStrings.tr("Грузовик / Фургон", "Cargo Box Truck")
+        }
+    }
 
-        for (i in 0 until brandsArr.length()) {
-            val bObj = brandsArr.optJSONObject(i) ?: continue
-            val bId = bObj.optString("id").trim()
-            val bRu = bObj.optString("nameRu").trim()
-            val bEn = bObj.optString("nameEn").trim().ifEmpty { bRu }
-            if (bId.isEmpty() || bRu.isEmpty()) continue
+    private fun parseFromAssets(context: Context): List<VehicleBrandItem> {
+        return runCatching {
+            val raw = context.assets.open("vehicle_catalog.json")
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+            val root = JSONObject(raw)
+            val brandsArr = root.getJSONArray("brands")
+            val result = ArrayList<VehicleBrandItem>(brandsArr.length())
 
-            val modelsArr = bObj.optJSONArray("models") ?: continue
-            val models = ArrayList<VehicleModelEntry>(modelsArr.length())
-            for (j in 0 until modelsArr.length()) {
-                val mObj = modelsArr.optJSONObject(j) ?: continue
-                val mId = mObj.optString("id").trim()
-                val mRu = mObj.optString("nameRu").trim()
-                val mEn = mObj.optString("nameEn").trim().ifEmpty { mRu }
-                if (mId.isEmpty() || mRu.isEmpty()) continue
+            for (i in 0 until brandsArr.length()) {
+                val bObj = brandsArr.getJSONObject(i)
+                val bId = bObj.getString("id")
+                val bName = bObj.getString("name")
+                val popular = bObj.optBoolean("popular", false)
+                val modelsArr = bObj.getJSONArray("models")
+                val models = ArrayList<VehicleModelItem>(modelsArr.length())
 
-                val bodiesArr = mObj.optJSONArray("allowedBodies") ?: continue
-                val bodies = ArrayList<VehicleBodyType>(bodiesArr.length())
-                for (k in 0 until bodiesArr.length()) {
-                    val bodyName = bodiesArr.optString(k).trim()
-                    val parsedBody = runCatching { VehicleBodyType.valueOf(bodyName) }.getOrNull()
-                    if (parsedBody != null && parsedBody !in bodies) {
-                        bodies.add(parsedBody)
+                for (j in 0 until modelsArr.length()) {
+                    val mObj = modelsArr.getJSONObject(j)
+                    val mId = mObj.getString("id")
+                    val mName = mObj.getString("name")
+                    val bodiesArr = mObj.getJSONArray("bodies")
+                    val bodies = ArrayList<VehicleBodyType>(bodiesArr.length())
+                    for (k in 0 until bodiesArr.length()) {
+                        runCatching {
+                            VehicleBodyType.valueOf(bodiesArr.getString(k))
+                        }.getOrNull()?.let { bodies.add(it) }
+                    }
+                    if (bodies.isNotEmpty()) {
+                        models.add(VehicleModelItem(id = mId, name = mName, allowedBodies = bodies))
                     }
                 }
-                if (bodies.isEmpty()) continue
 
-                val presetRaw = mObj.optString("preset", VehicleModelPreset.BASE_GENERIC.name)
-                val preset = runCatching { VehicleModelPreset.valueOf(presetRaw) }
-                    .getOrDefault(VehicleModelPreset.BASE_GENERIC)
-
-                models.add(
-                    VehicleModelEntry(
-                        id = mId,
-                        nameRu = mRu,
-                        nameEn = mEn,
-                        allowedBodies = bodies,
-                        preset = preset
+                if (models.isNotEmpty()) {
+                    val sortedModels = models.sortedWith { m1, m2 ->
+                        naturalNameComparator.compare(m1.name, m2.name)
+                    }
+                    result.add(
+                        VehicleBrandItem(
+                            id = bId,
+                            name = bName,
+                            popular = popular,
+                            models = sortedModels
+                        )
                     )
-                )
+                }
             }
-            if (models.isNotEmpty()) {
-                result.add(
-                    VehicleBrandEntry(
-                        id = bId,
-                        nameRu = bRu,
-                        nameEn = bEn,
-                        models = models
-                    )
-                )
-            }
-        }
-        return result
-    }
 
-    private const val FALLBACK_JSON = """
-    {
-      "version": 1,
-      "brands": [
-        {
-          "id": "chevrolet",
-          "nameRu": "Chevrolet",
-          "nameEn": "Chevrolet",
-          "models": [
-            { "id": "cruze", "nameRu": "Cruze", "nameEn": "Cruze", "allowedBodies": ["SEDAN", "HATCHBACK_5D", "WAGON"], "preset": "SPORT_TOURING" }
-          ]
-        },
-        {
-          "id": "lada",
-          "nameRu": "LADA (ВАЗ)",
-          "nameEn": "LADA",
-          "models": [
-            { "id": "vesta", "nameRu": "Vesta", "nameEn": "Vesta", "allowedBodies": ["SEDAN", "WAGON", "CROSSOVER"], "preset": "CROSS_LINE" }
-          ]
-        },
-        {
-          "id": "toyota",
-          "nameRu": "Toyota",
-          "nameEn": "Toyota",
-          "models": [
-            { "id": "camry", "nameRu": "Camry", "nameEn": "Camry", "allowedBodies": ["SEDAN"], "preset": "EXEC_AERO" },
-            { "id": "rav4", "nameRu": "RAV4", "nameEn": "RAV4", "allowedBodies": ["CROSSOVER"], "preset": "CROSS_LINE" }
-          ]
-        }
-      ]
+            result.sortedWith { b1, b2 ->
+                naturalNameComparator.compare(b1.name, b2.name)
+            }
+        }.getOrElse { emptyList() }
     }
-    """
 }
