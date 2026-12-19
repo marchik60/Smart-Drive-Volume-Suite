@@ -10,6 +10,8 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.DisplayMetrics
@@ -20,10 +22,22 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+
+data class DiscoveredHeadUnit(
+    val name: String,
+    val ipAddress: String,
+    val videoPort: Int,
+    val webPort: Int
+)
 
 class PhoneScreenSender(
     private val context: Context,
@@ -57,6 +71,87 @@ class PhoneScreenSender(
         }
     }
 
+    /**
+     * Быстрый UDP-поиск магнитол Smart Drive в локальной сети / точке доступа (порт 5279).
+     */
+    fun discoverHeadUnits(
+        timeoutMs: Int = 1100,
+        onResult: (List<DiscoveredHeadUnit>) -> Unit
+    ) {
+        executor.execute {
+            val found = linkedMapOf<String, DiscoveredHeadUnit>()
+            runCatching {
+                DatagramSocket().use { udp ->
+                    udp.broadcast = true
+                    udp.soTimeout = 350
+
+                    val probeBytes = "DISCOVER_SMART_DRIVE_HU".toByteArray(StandardCharsets.UTF_8)
+                    val targets = linkedSetOf<InetAddress>()
+                    runCatching { targets.add(InetAddress.getByName("255.255.255.255")) }
+                    runCatching { targets.add(InetAddress.getByName("192.168.43.1")) }
+                    runCatching { targets.add(InetAddress.getByName("192.168.43.255")) }
+
+                    // Добавляем broadcast-адреса всех активных сетевых интерфейсов (Wi-Fi / Hotspot / USB)
+                    runCatching {
+                        val interfaces = NetworkInterface.getNetworkInterfaces()
+                        while (interfaces != null && interfaces.hasMoreElements()) {
+                            val intf = interfaces.nextElement()
+                            if (!intf.isUp || intf.isLoopback) continue
+                            for (addr in intf.interfaceAddresses) {
+                                val inet = addr.address
+                                if (inet is Inet4Address) {
+                                    addr.broadcast?.let { targets.add(it) }
+                                }
+                            }
+                        }
+                    }
+
+                    repeat(2) {
+                        for (dest in targets) {
+                            runCatching {
+                                udp.send(
+                                    DatagramPacket(
+                                        probeBytes,
+                                        probeBytes.size,
+                                        dest,
+                                        UniversalMirrorEngine.DISCOVERY_UDP_PORT
+                                    )
+                                )
+                            }
+                        }
+
+                        val deadline = System.currentTimeMillis() + (timeoutMs / 2)
+                        val buf = ByteArray(512)
+                        while (System.currentTimeMillis() < deadline) {
+                            val pkt = DatagramPacket(buf, buf.size)
+                            val received = runCatching {
+                                udp.receive(pkt)
+                                true
+                            }.getOrDefault(false)
+                            if (!received) break
+
+                            val text = String(pkt.data, 0, pkt.length, StandardCharsets.UTF_8).trim()
+                            if (text.startsWith(UniversalMirrorEngine.DISCOVERY_MAGIC)) {
+                                val parts = text.split("|")
+                                val huName = parts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: "Smart Drive HU"
+                                val vPort = parts.getOrNull(2)?.toIntOrNull()
+                                    ?: UniversalMirrorEngine.DIRECT_H264_TCP_PORT
+                                val wPort = parts.getOrNull(3)?.toIntOrNull()
+                                    ?: UniversalMirrorEngine.WEB_MIRROR_PORT
+                                val ip = pkt.address?.hostAddress.orEmpty()
+                                if (ip.isNotBlank()) {
+                                    found[ip] = DiscoveredHeadUnit(huName, ip, vPort, wPort)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val list = found.values.toList()
+            mainHandler.post { onResult(list) }
+        }
+    }
+
     fun startStreaming(
         resultCode: Int,
         resultData: Intent,
@@ -73,13 +168,37 @@ class PhoneScreenSender(
         }
         if (running.getAndSet(true)) return
 
-        notifyState(true, "Запуск сервиса захвата экрана...")
+        notifyState(true, "Запуск службы захвата экрана...")
 
         ScreenCaptureService.start(context) {
             executor.execute {
                 beginProjectionLoop(resultCode, resultData, targetHost, targetPort)
             }
         }
+    }
+
+    private fun resolveTargetResolution(): Triple<Int, Int, Int> {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(metrics)
+        val isPortrait = metrics.heightPixels >= metrics.widthPixels
+        val width = if (isPortrait) 720 else 1280
+        val height = if (isPortrait) 1280 else 720
+        return Triple(width, height, metrics.densityDpi)
+    }
+
+    private fun configureAndStartCodec(width: Int, height: Int): MediaCodec {
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, 2_800_000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+        }
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        return codec
     }
 
     private fun beginProjectionLoop(
@@ -95,7 +214,7 @@ class PhoneScreenSender(
             socket = sock
             val dos = DataOutputStream(sock.getOutputStream())
 
-            // Запускаем фоновый поток приёма команд управления (тапы и системные кнопки)
+            // Запускаем фоновый поток приёма команд управления (тапы и системные кнопки с магнитолы)
             executor.execute {
                 readControlCommandsLoop(sock)
             }
@@ -104,50 +223,68 @@ class PhoneScreenSender(
             val projection = mpm.getMediaProjection(resultCode, resultData)
                 ?: throw IllegalStateException("getMediaProjection вернул null")
             mediaProjection = projection
-            // Обязательно регистрируем Callback ДО createVirtualDisplay (Android 14+)
             projection.registerCallback(projectionCallback, mainHandler)
 
-            val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            wm.defaultDisplay.getRealMetrics(metrics)
-
-            val isPortrait = metrics.heightPixels > metrics.widthPixels
-            val width = if (isPortrait) 720 else 1280
-            val height = if (isPortrait) 1280 else 720
-            val dpi = metrics.densityDpi
-
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, 2_000_000)
-                setInteger(MediaFormat.KEY_FRAME_RATE, 24)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
-            }
-
-            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            val inputSurface = codec.createInputSurface()
+            var (curW, curH, dpi) = resolveTargetResolution()
+            var codec = configureAndStartCodec(curW, curH)
+            var inputSurface = codec.createInputSurface()
             codec.start()
             mediaCodec = codec
 
-            virtualDisplay = projection.createVirtualDisplay(
+            var vDisplay = projection.createVirtualDisplay(
                 "SmartDriveSender",
-                width,
-                height,
+                curW,
+                curH,
                 dpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 inputSurface,
                 null,
                 mainHandler
             )
+            virtualDisplay = vDisplay
 
-            notifyState(true, "Трансляция экрана идёт (${width}x${height})")
-            AppLog.i("SENDER", "H.264 стрим запущен -> $targetHost:$targetPort (${width}x${height})")
+            // Запрашиваем немедленный ключевой кадр (IDR)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                runCatching {
+                    val sync = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
+                    codec.setParameters(sync)
+                }
+            }
+
+            notifyState(true, "Трансляция экрана идёт (${curW}x${curH})")
+            AppLog.i("SENDER", "H.264 стрим запущен -> $targetHost:$targetPort (${curW}x${curH})")
 
             val info = MediaCodec.BufferInfo()
             var configSent = false
+            var lastOrientationCheckMs = System.currentTimeMillis()
+
             while (running.get() && !sock.isClosed) {
+                // Проверяем смену ориентации экрана телефона раз в 600 мс
+                val now = System.currentTimeMillis()
+                if (now - lastOrientationCheckMs >= 600L) {
+                    lastOrientationCheckMs = now
+                    val (newW, newH, newDpi) = resolveTargetResolution()
+                    if (newW != curW || newH != curH) {
+                        curW = newW
+                        curH = newH
+                        dpi = newDpi
+                        configSent = false
+                        cachedConfigData = null
+
+                        runCatching { codec.stop() }
+                        runCatching { codec.release() }
+                        codec = configureAndStartCodec(curW, curH)
+                        inputSurface = codec.createInputSurface()
+                        codec.start()
+                        mediaCodec = codec
+
+                        vDisplay?.resize(curW, curH, dpi)
+                        vDisplay?.surface = inputSurface
+                        notifyState(true, "Трансляция экрана идёт (${curW}x${curH})")
+                        AppLog.i("SENDER", "Адаптация поворота экрана: ${curW}x${curH}")
+                    }
+                }
+
                 val outIdx = codec.dequeueOutputBuffer(info, 15_000L)
                 if (outIdx >= 0) {
                     val outBuf = codec.getOutputBuffer(outIdx)
