@@ -60,7 +60,7 @@ jobs:
             fi
           fi
 
-      - name: Prepare Release APK
+           - name: Prepare Release APK
         run: |
           mkdir -p release_out
           APK_PATH=$(find . -path "*/build/outputs/apk/release/*.apk" | head -n 1)
@@ -68,13 +68,14 @@ jobs:
             echo "Release APK not found!"
             exit 1
           fi
-          cp "$APK_PATH" release_out/SmartDriveSuite-v2.0.apk
+          cp "$APK_PATH" release_out/SmartDriveSuite-v3.0.apk
 
       - name: Upload APK to Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0-latest
-          name: Smart Drive Suite v. 2.0 (Latest Build)
-          files: release_out/SmartDriveSuite-v2.0.apk
+          tag_name: v3.0-latest
+          name: Smart Drive Suite v. 3.0 (Latest Build)
+          files: release_out/SmartDriveSuite-v3.0.apk
           overwrite_files: true
           make_latest: true
+
