@@ -23,8 +23,14 @@ import org.vosk.Recognizer
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 class OfflineVoiceEngine(private val context: Context) {
@@ -63,16 +69,34 @@ class OfflineVoiceEngine(private val context: Context) {
     @Volatile
     private var workerThread: Thread? = null
 
-    private var dcPrevInput = 0f
-    private var dcPrevOutput = 0f
-    private var bassPrevInput = 0f
-    private var bassPrevOutput = 0f
-    private var hissLowPassPrev = 0f
-
-    // Состояние адаптивного шумоподавления (музыка + стационарный шум воды / дороги)
-    private var noiseFloorRms = 120f
-    private var gateEnvelope = 0.12f
+    // Каскадный полосовой фильтр 2-го порядка (280 Гц – 3500 Гц)
+    private var hp1PrevIn = 0f
+    private var hp1PrevOut = 0f
+    private var hp2PrevIn = 0f
+    private var hp2PrevOut = 0f
+    private var lp1Prev = 0f
+    private var lp2Prev = 0f
     private var preEmphPrev = 0f
+
+    // Спектральный шумоподавитель (FFT 256 точек с 50% перекрытием)
+    private val fftSize = 256
+    private val halfFft = fftSize / 2
+    private val hannWindow = FloatArray(fftSize) { i ->
+        (0.5 * (1.0 - cos(2.0 * PI * i / (fftSize - 1)))).toFloat()
+    }
+    private val cosTable = FloatArray(halfFft) { k -> cos(2.0 * PI * k / fftSize).toFloat() }
+    private val sinTable = FloatArray(halfFft) { k -> sin(2.0 * PI * k / fftSize).toFloat() }
+
+    private val prevInputHalf = FloatArray(halfFft)
+    private val overlapTail = FloatArray(halfFft)
+    private val noiseProfileMag = FloatArray(halfFft + 1) { 180f }
+    private val prevCleanMag = FloatArray(halfFft + 1)
+    private val fftReal = FloatArray(fftSize)
+    private val fftImag = FloatArray(fftSize)
+
+    // Динамическая АРУ (AGC) для вытягивания тихой речи на расстоянии от телефона/ГУ
+    private var agcEnvelope = 1.0f
+    private var speechHangoverFrames = 0
 
     private val onlineAssistant by lazy { OnlineAssistantHelper(appCtx) }
 
@@ -200,17 +224,26 @@ class OfflineVoiceEngine(private val context: Context) {
         workerThread = null
     }
 
+    private fun resetDspState() {
+        hp1PrevIn = 0f
+        hp1PrevOut = 0f
+        hp2PrevIn = 0f
+        hp2PrevOut = 0f
+        lp1Prev = 0f
+        lp2Prev = 0f
+        preEmphPrev = 0f
+        prevInputHalf.fill(0f)
+        overlapTail.fill(0f)
+        noiseProfileMag.fill(180f)
+        prevCleanMag.fill(0f)
+        agcEnvelope = 1.0f
+        speechHangoverFrames = 0
+    }
+
     @SuppressLint("MissingPermission")
     private fun runCaptureLoop(targetLang: String) {
         var recognizer: Recognizer? = null
-        dcPrevInput = 0f
-        dcPrevOutput = 0f
-        bassPrevInput = 0f
-        bassPrevOutput = 0f
-        hissLowPassPrev = 0f
-        noiseFloorRms = 120f
-        gateEnvelope = 0.12f
-        preEmphPrev = 0f
+        resetDspState()
 
         try {
             if (model == null || loadedLangKey != targetLang) {
@@ -289,12 +322,13 @@ class OfflineVoiceEngine(private val context: Context) {
 
             val gainPct = (SettingsStore.micGain * 100f).roundToInt()
             SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Микрофон активен ($gainPct%) — жду «${SettingsStore.voiceWakeWord}»",
+                "Микрофон активен ($gainPct\%) — жду «${SettingsStore.voiceWakeWord}»",
                 "Mic active ($gainPct%) — waiting for \"${SettingsStore.voiceWakeWord}\""
             )
-            AppLog.i("VOICE", "Микрофон запущен (16 kHz, gain=$gainPct%, wakeWord='${SettingsStore.voiceWakeWord}')")
+            AppLog.i("VOICE", "Микрофон запущен (16 kHz, gain=$gainPct\%, wakeWord='${SettingsStore.voiceWakeWord}')")
 
-            val buffer = ShortArray(2048)
+            // Кратно halfFft (128): 1024 сэмпла = 64 мс для минимальной задержки
+            val buffer = ShortArray(1024)
             while (isRunning.get() && !Thread.currentThread().isInterrupted) {
                 if (isPaused.get()) {
                     SettingsStore.currentMicLevel = 0f
@@ -310,7 +344,7 @@ class OfflineVoiceEngine(private val context: Context) {
 
                 val read = rec.read(buffer, 0, buffer.size)
                 if (read > 0) {
-                    val rmsLevel = applyPreampAndLimiter(buffer, read, SettingsStore.micGain)
+                    val rmsLevel = processSpeechDsp(buffer, read, SettingsStore.micGain)
                     SettingsStore.currentMicLevel = rmsLevel
 
                     if (recognizer.acceptWaveForm(buffer, read)) {
@@ -336,7 +370,7 @@ class OfflineVoiceEngine(private val context: Context) {
                         }
                     }
                 } else {
-                    Thread.sleep(25L)
+                    Thread.sleep(20L)
                 }
             }
         } catch (_: InterruptedException) {
@@ -364,93 +398,166 @@ class OfflineVoiceEngine(private val context: Context) {
     }
 
     /**
-     * Адаптивный голосовой DSP-тракт для работы на фоне музыки и стационарного шума (вода, дорога, вентилятор):
-     * 1. Полосовая фильтрация (240 Гц – 3800 Гц): удаляет DC-смещение, гул/бас музыки и ВЧ-шипение воды.
-     * 2. Адаптивный шумовой гейт с оценкой речевой модуляции (ZCR): в паузах прижимает фон (не раздувая его на rawGain),
-     *    а при появлении голоса мгновенно открывается с полным усилением и мягким лимитером.
+     * Профессиональный DSP-конвейер для выделения речи из шума льющейся воды и фоновой музыки:
+     * 1. Каскадный полосовой фильтр 280–3500 Гц (срез гула труб/басов и ВЧ-шипения брызг воды).
+     * 2. Спектральное вычитание (FFT 256 точек, overlap-add 50%) с оценкой шумовой полки по каждому частотному бину
+     *    и решением Эфраима–Малаха (Decision-Directed Wiener Gain), которое сохраняет глухие согласные («к», «ч», «ш»).
+     * 3. Предыскажение формант (Pre-emphasis) + мягкая АРУ (AGC) с пиковым лимитером.
      */
-    private fun applyPreampAndLimiter(samples: ShortArray, count: Int, rawGain: Float): Float {
+    private fun processSpeechDsp(samples: ShortArray, count: Int, rawGain: Float): Float {
         if (count <= 0) return 0f
-        val userGain = rawGain.coerceIn(1.0f, 3.0f)
-        val threshold = 23500f
-        val maxVal = 32767f
-        val headroom = maxVal - threshold
+        val userGain = rawGain.coerceIn(1.0f, 3.5f)
+        val filtered = FloatArray(count)
 
-        var bandSumSq = 0.0
-        var zeroCrossings = 0
-        var prevSign = 0
-
-        // 1. Полосовая фильтрация: срез DC + бас/гул (< 240 Гц) + шипение воды (> 3800 Гц)
+        // Шаг 1: Каскадный полосовой фильтр (280 Гц .. 3500 Гц)
         for (i in 0 until count) {
             val x = samples[i].toFloat()
 
-            val hp1 = x - dcPrevInput + 0.992f * dcPrevOutput
-            dcPrevInput = x
-            dcPrevOutput = hp1
+            // HPF #1 (~260 Hz @ 16 kHz)
+            val hp1 = 0.902f * (hp1PrevOut + x - hp1PrevIn)
+            hp1PrevIn = x
+            hp1PrevOut = hp1
 
-            val hp2 = hp1 - bassPrevInput + 0.910f * bassPrevOutput
-            bassPrevInput = hp1
-            bassPrevOutput = hp2
+            // HPF #2 (~280 Hz @ 16 kHz) — крутой срез басов музыки и низкочастотного гула воды
+            val hp2 = 0.895f * (hp2PrevOut + hp1 - hp2PrevIn)
+            hp2PrevIn = hp1
+            hp2PrevOut = hp2
 
-            val lp = hissLowPassPrev + 0.56f * (hp2 - hissLowPassPrev)
-            hissLowPassPrev = lp
+            // LPF #1 + LPF #2 (~3500 Hz @ 16 kHz) — подавление шипения струй душа
+            val lp1 = lp1Prev + 0.54f * (hp2 - lp1Prev)
+            lp1Prev = lp1
+            val lp2 = lp2Prev + 0.54f * (lp1 - lp2Prev)
+            lp2Prev = lp2
 
-            samples[i] = lp.roundToInt().coerceIn(-32768, 32767).toShort()
-            bandSumSq += (lp * lp).toDouble()
+            filtered[i] = lp2
+        }
 
-            val sign = if (lp > 45f) 1 else if (lp < -45f) -1 else 0
-            if (sign != 0 && prevSign != 0 && sign != prevSign) {
-                zeroCrossings++
+        // Шаг 2: Пофреймовое спектральное шумоподавление (каждые 128 отсчётов = 8 мс)
+        val numHops = count / halfFft
+        val processedCount = numHops * halfFft
+        var speechDetectedInChunk = false
+
+        for (hop in 0 until numHops) {
+            val offset = hop * halfFft
+
+            // Собираем окно 256 отсчётов (прошлые 128 + текущие 128) с окном Ханна
+            for (i in 0 until halfFft) {
+                fftReal[i] = prevInputHalf[i] * hannWindow[i]
+                fftImag[i] = 0f
             }
-            if (sign != 0) prevSign = sign
+            for (i in 0 until halfFft) {
+                val cur = filtered[offset + i]
+                fftReal[halfFft + i] = cur * hannWindow[halfFft + i]
+                fftImag[halfFft + i] = 0f
+                prevInputHalf[i] = cur
+            }
+
+            fft(fftReal, fftImag, inverse = false)
+
+            // Оцениваем энергию в речевом диапазоне (бины 5..48 => 312..3000 Гц) vs шум
+            var speechBandEnergy = 0f
+            var noiseBandEnergy = 0f
+            for (k in 5..48) {
+                val mag = hypot(fftReal[k], fftImag[k])
+                speechBandEnergy += mag
+                noiseBandEnergy += noiseProfileMag[k]
+            }
+
+            val snrRatio = speechBandEnergy / max(noiseBandEnergy, 1f)
+            val isLikelySpeech = snrRatio > 1.48f
+            if (isLikelySpeech) {
+                speechHangoverFrames = 18 // ~144 мс удержания для глухих согласных на концах слов
+                speechDetectedInChunk = true
+            } else if (speechHangoverFrames > 0) {
+                speechHangoverFrames--
+            }
+
+            // Обновление спектрального профиля шума (быстро вниз, медленно вверх только в паузах)
+            val noiseAdaptUp = if (speechHangoverFrames == 0) 0.045f else 0.002f
+            val noiseAdaptDown = 0.22f
+            val overSubtraction = if (SettingsStore.isTrackPlaying) 1.55f else 1.35f
+            val spectralFloor = 0.09f // Не вырезаем в ноль, чтобы не ломать акустическую модель Vosk
+
+            for (k in 0..halfFft) {
+                val re = fftReal[k]
+                val im = fftImag[k]
+                val mag = hypot(re, im)
+
+                val nMag = noiseProfileMag[k]
+                noiseProfileMag[k] = if (mag < nMag) {
+                    nMag * (1f - noiseAdaptDown) + mag * noiseAdaptDown
+                } else {
+                    nMag * (1f - noiseAdaptUp) + mag * noiseAdaptUp
+                }.coerceAtLeast(15f)
+
+                val updatedNoise = noiseProfileMag[k]
+
+                // Decision-Directed Wiener Gain (Эфраим–Малах): сохраняет форманты голоса
+                val postSnr = max((mag * mag) / max(updatedNoise * updatedNoise * overSubtraction, 1f) - 1f, 0f)
+                val priorSnr = 0.82f * ((prevCleanMag[k] * prevCleanMag[k]) / max(updatedNoise * updatedNoise, 1f)) +
+                    0.18f * postSnr
+                val wienerGain = (priorSnr / (1f + priorSnr)).coerceIn(spectralFloor, 1.0f)
+
+                val cleanMag = mag * wienerGain
+                prevCleanMag[k] = cleanMag
+
+                fftReal[k] = re * wienerGain
+                fftImag[k] = im * wienerGain
+                if (k in 1 until halfFft) {
+                    val mirror = fftSize - k
+                    fftReal[mirror] = fftReal[mirror] * wienerGain
+                    fftImag[mirror] = fftImag[mirror] * wienerGain
+                }
+            }
+
+            fft(fftReal, fftImag, inverse = true)
+
+            // Overlap-Add синтез обратно во временную область
+            for (i in 0 until halfFft) {
+                filtered[offset + i] = overlapTail[i] + fftReal[i]
+                overlapTail[i] = fftReal[halfFft + i]
+            }
         }
 
-        val frameRms = sqrt(bandSumSq / count.toDouble()).toFloat()
-        val zcr = zeroCrossings.toFloat() / count.toFloat()
-
-        // Для речи характерен ZCR 0.04..0.33. Шум воды даёт > 0.38, гул/бас — < 0.035.
-        val voiceLikelihood = when {
-            zcr in 0.04f..0.33f -> 1.0f
-            zcr in 0.028f..0.39f -> 0.55f
-            else -> 0.18f
+        // Если в шуме начался голос — мгновенно просим арбитр приглушить музыку ещё до ответа Vosk
+        if (speechDetectedInChunk && SettingsStore.isTrackPlaying) {
+            arbiter.onFastVoiceActivityHint()
         }
 
-        val minFloor = if (SettingsStore.isTrackPlaying) 210f else 120f
-
-        // 2. Быстрее подстраиваем шумовую полку под стационарный шум воды/музыки
-        if (frameRms < noiseFloorRms) {
-            noiseFloorRms = noiseFloorRms * 0.72f + frameRms * 0.28f
-        } else if (frameRms < noiseFloorRms * 1.85f) {
-            noiseFloorRms = noiseFloorRms * 0.93f + frameRms * 0.07f
+        // Шаг 3: Вычисление RMS очищенной речи и мягкая АРУ (AGC) + Pre-emphasis + лимитер
+        var cleanSumSq = 0.0
+        for (i in 0 until count) {
+            val v = filtered[i]
+            cleanSumSq += (v * v).toDouble()
         }
-        noiseFloorRms = noiseFloorRms.coerceIn(minFloor, 5200f)
+        val cleanRms = sqrt(cleanSumSq / count.toDouble()).toFloat()
 
-        // 3. Строгий речевой порог: не открываем гейт на шипении воды при высоком micGain
-        val speechThreshold = noiseFloorRms * (if (SettingsStore.isTrackPlaying) 1.90f else 1.70f) + 65f
-        val effectiveSnr = (frameRms / speechThreshold) * voiceLikelihood
-
-        val targetGate = when {
-            effectiveSnr >= 1.0f -> 1.0f
-            effectiveSnr >= 0.72f -> 0.28f + 0.72f * ((effectiveSnr - 0.72f) / 0.28f)
-            else -> 0.05f
-        }
-
-        gateEnvelope = if (targetGate > gateEnvelope) {
-            gateEnvelope * 0.25f + targetGate * 0.75f
+        // Целевой RMS для Vosk ~4200..6500 при наличии голоса
+        val targetSpeechRms = 4800f
+        val desiredAgc = if (speechHangoverFrames > 0 && cleanRms > 120f) {
+            (targetSpeechRms / cleanRms).coerceIn(0.85f, 3.2f)
         } else {
-            gateEnvelope * 0.68f + targetGate * 0.32f
+            1.0f
+        }
+        agcEnvelope = if (desiredAgc > agcEnvelope) {
+            agcEnvelope * 0.78f + desiredAgc * 0.22f
+        } else {
+            agcEnvelope * 0.60f + desiredAgc * 0.40f
         }
 
-        val effectiveGain = 0.08f + (userGain - 0.08f) * gateEnvelope
+        val totalGain = (userGain * agcEnvelope).coerceIn(0.75f, 4.5f)
+        val threshold = 24000f
+        val maxVal = 32767f
+        val headroom = maxVal - threshold
 
-        // 4. Усиление речи и мягкий лимитер
         var outSumSq = 0.0
         for (i in 0 until count) {
-            val s = samples[i].toFloat()
-            val emphasized = s - 0.16f * preEmphPrev
+            val s = filtered[i]
+            // Лёгкий подъём высоких речевых формант (1.5–3.2 кГц) для чёткости согласных
+            val emphasized = s - 0.24f * preEmphPrev
             preEmphPrev = s
 
-            var amplified = emphasized * effectiveGain
+            var amplified = emphasized * totalGain
             val absAmp = abs(amplified)
             if (absAmp > threshold) {
                 val excess = absAmp - threshold
@@ -464,7 +571,65 @@ class OfflineVoiceEngine(private val context: Context) {
         }
 
         val outRms = sqrt(outSumSq / count.toDouble()).toFloat()
-        return (outRms / 12000f).coerceIn(0f, 1f)
+        return (outRms / 11000f).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Быстрое преобразование Фурье на месте (Radix-2 Cooley-Tukey, N = 256).
+     */
+    private fun fft(real: FloatArray, imag: FloatArray, inverse: Boolean) {
+        val n = fftSize
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while (j and bit != 0) {
+                j = j xor bit
+                bit = bit shr 1
+            }
+            j = j xor bit
+            if (i < j) {
+                val tr = real[i]
+                real[i] = real[j]
+                real[j] = tr
+                val ti = imag[i]
+                imag[i] = imag[j]
+                imag[j] = ti
+            }
+        }
+
+        var len = 2
+        while (len <= n) {
+            val halfLen = len shr 1
+            val step = n / len
+            for (i in 0 until n step len) {
+                var tableIdx = 0
+                for (k in 0 until halfLen) {
+                    val wr = cosTable[tableIdx]
+                    val wi = if (inverse) sinTable[tableIdx] else -sinTable[tableIdx]
+                    val evenIdx = i + k
+                    val oddIdx = evenIdx + halfLen
+
+                    val tr = wr * real[oddIdx] - wi * imag[oddIdx]
+                    val ti = wr * imag[oddIdx] + wi * real[oddIdx]
+
+                    real[oddIdx] = real[evenIdx] - tr
+                    imag[oddIdx] = imag[evenIdx] - ti
+                    real[evenIdx] += tr
+                    imag[evenIdx] += ti
+
+                    tableIdx += step
+                }
+            }
+            len = len shl 1
+        }
+
+        if (inverse) {
+            val invN = 1f / n.toFloat()
+            for (i in 0 until n) {
+                real[i] *= invN
+                imag[i] *= invN
+            }
+        }
     }
 
     private fun parseVoskResult(json: String?): VoskParsedResult {
@@ -520,27 +685,15 @@ class OfflineVoiceEngine(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun createBestAudioRecord(sampleRate: Int, bufferSize: Int): AudioRecord? {
-        val highGainMode = SettingsStore.micGain > 1.30f
+        // Всегда ставим VOICE_COMMUNICATION первым, чтобы работал аппаратный эхоподавитель (AEC)
+        // и вычитал музыку устройства из микрофона ещё до программного DSP.
         val sources = buildList {
-            if (highGainMode) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    add(MediaRecorder.AudioSource.UNPROCESSED)
-                }
-                add(MediaRecorder.AudioSource.MIC)
-                add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-                if (SettingsStore.micEchoCanceler) {
-                    add(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-                }
-            } else {
-                if (SettingsStore.micEchoCanceler) {
-                    add(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-                }
-                add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    add(MediaRecorder.AudioSource.UNPROCESSED)
-                }
-                add(MediaRecorder.AudioSource.MIC)
+            add(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                add(MediaRecorder.AudioSource.UNPROCESSED)
             }
+            add(MediaRecorder.AudioSource.MIC)
             add(MediaRecorder.AudioSource.DEFAULT)
         }.distinct()
 
@@ -555,27 +708,24 @@ class OfflineVoiceEngine(private val context: Context) {
                 )
                 if (candidate.state == AudioRecord.STATE_INITIALIZED) {
                     val sessionId = candidate.audioSessionId
-                    val useHardwareAgc = SettingsStore.micGain <= 1.15f
                     if (AutomaticGainControl.isAvailable()) {
                         runCatching {
                             agcEffect = AutomaticGainControl.create(sessionId)?.apply {
-                                enabled = useHardwareAgc
+                                enabled = true
                             }
                         }
                     }
-                    val enableNsEffect = SettingsStore.micNoiseSuppression &&
-                        src != MediaRecorder.AudioSource.VOICE_COMMUNICATION
                     if (NoiseSuppressor.isAvailable()) {
                         runCatching {
                             nsEffect = NoiseSuppressor.create(sessionId)?.apply {
-                                enabled = enableNsEffect
+                                enabled = true
                             }
                         }
                     }
                     if (AcousticEchoCanceler.isAvailable()) {
                         runCatching {
                             aecEffect = AcousticEchoCanceler.create(sessionId)?.apply {
-                                enabled = SettingsStore.micEchoCanceler
+                                enabled = true
                             }
                         }
                     }
