@@ -310,7 +310,9 @@ fun SettingsModalDialog(
                                 color = textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
                             )
                             if (!isPro && selectedTab != 6) {
                                 OutlinedButton(
@@ -320,7 +322,12 @@ fun SettingsModalDialog(
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                 ) {
-                                    Text("PRO / ID", color = accentAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = "PRO / ID",
+                                        color = accentAmber,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }
@@ -748,7 +755,6 @@ fun SettingsModalDialog(
                                             }
                                         )
                                     }
-                                    Unit
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -1398,7 +1404,6 @@ fun SettingsModalDialog(
                                             }
                                         )
                                     }
-                                    Unit
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -1425,7 +1430,6 @@ fun SettingsModalDialog(
                             OutlinedButton(
                                 onClick = {
                                     CarFinderHelper.findMyCar(context)
-                                    Unit
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -1610,7 +1614,12 @@ fun SettingsModalDialog(
 
                             if (isPro) {
                                 InspectorDictaphoneRecordsBlock(
-                                    isFeatureEnabled = SettingsStore.inspectorRecorderEnabled
+                                    isFeatureEnabled = SettingsStore.inspectorRecorderEnabled,
+                                    isNight = isNight,
+                                    cardBorder = cardBorder,
+                                    textPrimary = textPrimary,
+                                    textSecondary = textSecondary,
+                                    accentBlue = accentBlue
                                 )
                             }
 
@@ -1821,7 +1830,6 @@ fun SettingsModalDialog(
                                                 ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                                             )
                                         }
-                                        Unit
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
