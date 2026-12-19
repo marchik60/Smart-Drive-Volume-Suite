@@ -289,10 +289,10 @@ class OfflineVoiceEngine(private val context: Context) {
 
             val gainPct = (SettingsStore.micGain * 100f).roundToInt()
             SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Микрофон активен ($gainPct%) — жду «${SettingsStore.voiceWakeWord}»",
+                "Микрофон активен ($gainPct\%) — жду «${SettingsStore.voiceWakeWord}»",
                 "Mic active ($gainPct%) — waiting for \"${SettingsStore.voiceWakeWord}\""
             )
-            AppLog.i("VOICE", "Микрофон запущен (16 kHz, gain=$gainPct%, wakeWord='${SettingsStore.voiceWakeWord}')")
+            AppLog.i("VOICE", "Микрофон запущен (16 kHz, gain=$gainPct\%, wakeWord='${SettingsStore.voiceWakeWord}')")
 
             val buffer = ShortArray(2048)
             while (isRunning.get() && !Thread.currentThread().isInterrupted) {
@@ -380,28 +380,25 @@ class OfflineVoiceEngine(private val context: Context) {
         var zeroCrossings = 0
         var prevSign = 0
 
-        // 1. Полосовая фильтрация: срез DC + бас/гул (< 240 Гц) + шипение воды (> 3800 Гц при 16 кГц)
+        // 1. Полосовая фильтрация: срез DC + бас/гул (< 240 Гц) + шипение воды (> 3800 Гц)
         for (i in 0 until count) {
             val x = samples[i].toFloat()
 
-            // DC-блокер
             val hp1 = x - dcPrevInput + 0.992f * dcPrevOutput
             dcPrevInput = x
             dcPrevOutput = hp1
 
-            // ФВЧ ~240 Гц (режет сабвуфер, мидбас музыки и гул дороги)
             val hp2 = hp1 - bassPrevInput + 0.910f * bassPrevOutput
             bassPrevInput = hp1
             bassPrevOutput = hp2
 
-            // ФНЧ ~3800 Гц (режет высокочастотное шипение воды и тарелки)
-            val lp = hissLowPassPrev + 0.60f * (hp2 - hissLowPassPrev)
+            val lp = hissLowPassPrev + 0.56f * (hp2 - hissLowPassPrev)
             hissLowPassPrev = lp
 
             samples[i] = lp.roundToInt().coerceIn(-32768, 32767).toShort()
             bandSumSq += (lp * lp).toDouble()
 
-            val sign = if (lp > 35f) 1 else if (lp < -35f) -1 else 0
+            val sign = if (lp > 45f) 1 else if (lp < -45f) -1 else 0
             if (sign != 0 && prevSign != 0 && sign != prevSign) {
                 zeroCrossings++
             }
@@ -411,47 +408,46 @@ class OfflineVoiceEngine(private val context: Context) {
         val frameRms = sqrt(bandSumSq / count.toDouble()).toFloat()
         val zcr = zeroCrossings.toFloat() / count.toFloat()
 
-        // Для речи характерна умеренная плотность пересечений нуля (0.04..0.35).
-        // Сплошное шипение воды даёт ZCR > 0.42, чистый бас — < 0.03.
+        // Для речи характерен ZCR 0.04..0.33. Шум воды даёт > 0.38, гул/бас — < 0.035.
         val voiceLikelihood = when {
-            zcr in 0.04f..0.35f -> 1.0f
-            zcr in 0.025f..0.42f -> 0.65f
-            else -> 0.25f
+            zcr in 0.04f..0.33f -> 1.0f
+            zcr in 0.028f..0.39f -> 0.55f
+            else -> 0.18f
         }
 
-        val minFloor = if (SettingsStore.isTrackPlaying) 170f else 90f
+        val minFloor = if (SettingsStore.isTrackPlaying) 210f else 120f
 
-        // 2. Адаптивная шумовая полка (подстраивается под фон музыки + воды)
+        // 2. Быстрее подстраиваем шумовую полку под стационарный шум воды/музыки
         if (frameRms < noiseFloorRms) {
-            noiseFloorRms = noiseFloorRms * 0.80f + frameRms * 0.20f
-        } else if (frameRms < noiseFloorRms * 1.70f) {
-            noiseFloorRms = noiseFloorRms * 0.955f + frameRms * 0.045f
+            noiseFloorRms = noiseFloorRms * 0.72f + frameRms * 0.28f
+        } else if (frameRms < noiseFloorRms * 1.85f) {
+            noiseFloorRms = noiseFloorRms * 0.93f + frameRms * 0.07f
         }
-        noiseFloorRms = noiseFloorRms.coerceIn(minFloor, 4800f)
+        noiseFloorRms = noiseFloorRms.coerceIn(minFloor, 5200f)
 
-        // 3. Проверка превышения речевого порога с учётом спектрального профиля (voiceLikelihood)
-        val speechThreshold = noiseFloorRms * (if (SettingsStore.isTrackPlaying) 1.75f else 1.55f) + 50f
+        // 3. Строгий речевой порог: не открываем гейт на шипении воды при высоком micGain
+        val speechThreshold = noiseFloorRms * (if (SettingsStore.isTrackPlaying) 1.90f else 1.70f) + 65f
         val effectiveSnr = (frameRms / speechThreshold) * voiceLikelihood
 
         val targetGate = when {
-            effectiveSnr >= 0.95f -> 1.0f
-            effectiveSnr >= 0.68f -> 0.35f + 0.65f * ((effectiveSnr - 0.68f) / 0.27f)
-            else -> 0.08f
+            effectiveSnr >= 1.0f -> 1.0f
+            effectiveSnr >= 0.72f -> 0.28f + 0.72f * ((effectiveSnr - 0.72f) / 0.28f)
+            else -> 0.05f
         }
 
         gateEnvelope = if (targetGate > gateEnvelope) {
-            gateEnvelope * 0.22f + targetGate * 0.78f
+            gateEnvelope * 0.25f + targetGate * 0.75f
         } else {
-            gateEnvelope * 0.76f + targetGate * 0.24f
+            gateEnvelope * 0.68f + targetGate * 0.32f
         }
 
-        val effectiveGain = 0.10f + (userGain - 0.10f) * gateEnvelope
+        val effectiveGain = 0.08f + (userGain - 0.08f) * gateEnvelope
 
         // 4. Усиление речи и мягкий лимитер
         var outSumSq = 0.0
         for (i in 0 until count) {
             val s = samples[i].toFloat()
-            val emphasized = s - 0.14f * preEmphPrev
+            val emphasized = s - 0.16f * preEmphPrev
             preEmphPrev = s
 
             var amplified = emphasized * effectiveGain
