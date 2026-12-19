@@ -1,340 +1,745 @@
 {
-  "version": 1,
+  "version": 2,
   "brands": [
     {
       "id": "chevrolet",
-      "nameRu": "Chevrolet",
-      "nameEn": "Chevrolet",
+      "name": "Chevrolet",
+      "popular": true,
       "models": [
-        {
-          "id": "cruze",
-          "nameRu": "Cruze",
-          "nameEn": "Cruze",
-          "allowedBodies": ["SEDAN", "HATCHBACK_5D", "WAGON"],
-          "preset": "SPORT_TOURING"
-        },
-        {
-          "id": "tahoe",
-          "nameRu": "Tahoe",
-          "nameEn": "Tahoe",
-          "allowedBodies": ["SUV"],
-          "preset": "OFFROAD_PRO"
-        },
-        {
-          "id": "camaro",
-          "nameRu": "Camaro",
-          "nameEn": "Camaro",
-          "allowedBodies": ["COUPE"],
-          "preset": "AERO_GT"
-        }
+        { "id": "cruze", "name": "Cruze", "bodies": ["SEDAN", "HATCHBACK_5D", "WAGON"] },
+        { "id": "aveo", "name": "Aveo", "bodies": ["SEDAN", "HATCHBACK_5D"] },
+        { "id": "lacetti", "name": "Lacetti", "bodies": ["SEDAN", "HATCHBACK_5D", "WAGON"] },
+        { "id": "cobalt", "name": "Cobalt", "bodies": ["SEDAN"] },
+        { "id": "lanos", "name": "Lanos", "bodies": ["SEDAN", "HATCHBACK_5D"] },
+        { "id": "spark", "name": "Spark", "bodies": ["HATCHBACK_5D"] },
+        { "id": "malibu", "name": "Malibu", "bodies": ["SEDAN"] },
+        { "id": "epica", "name": "Epica", "bodies": ["SEDAN"] },
+        { "id": "camaro", "name": "Camaro", "bodies": ["COUPE"] },
+        { "id": "corvette", "name": "Corvette", "bodies": ["COUPE"] },
+        { "id": "orlando", "name": "Orlando", "bodies": ["MINIVAN"] },
+        { "id": "captiva", "name": "Captiva", "bodies": ["CROSSOVER"] },
+        { "id": "tracker", "name": "Tracker", "bodies": ["CROSSOVER"] },
+        { "id": "equinox", "name": "Equinox", "bodies": ["CROSSOVER"] },
+        { "id": "trailblazer", "name": "TrailBlazer", "bodies": ["SUV"] },
+        { "id": "tahoe", "name": "Tahoe", "bodies": ["SUV"] },
+        { "id": "suburban", "name": "Suburban", "bodies": ["SUV"] },
+        { "id": "niva_chev", "name": "Niva", "bodies": ["SUV"] },
+        { "id": "silverado", "name": "Silverado", "bodies": ["PICKUP"] }
       ]
     },
     {
       "id": "lada",
-      "nameRu": "LADA (ВАЗ)",
-      "nameEn": "LADA",
+      "name": "LADA (ВАЗ)",
+      "popular": true,
       "models": [
-        {
-          "id": "vesta",
-          "nameRu": "Vesta",
-          "nameEn": "Vesta",
-          "allowedBodies": ["SEDAN", "WAGON", "CROSSOVER"],
-          "preset": "CROSS_LINE"
-        },
-        {
-          "id": "granta",
-          "nameRu": "Granta",
-          "nameEn": "Granta",
-          "allowedBodies": ["SEDAN", "HATCHBACK_5D", "WAGON"],
-          "preset": "CITY_LINE"
-        },
-        {
-          "id": "niva_legend",
-          "nameRu": "Niva Legend / Travel",
-          "nameEn": "Niva Legend / Travel",
-          "allowedBodies": ["SUV"],
-          "preset": "OFFROAD_PRO"
-        }
-      ]
-    },
-    {
-      "id": "toyota",
-      "nameRu": "Toyota",
-      "nameEn": "Toyota",
-      "models": [
-        {
-          "id": "camry",
-          "nameRu": "Camry",
-          "nameEn": "Camry",
-          "allowedBodies": ["SEDAN"],
-          "preset": "EXEC_AERO"
-        },
-        {
-          "id": "corolla",
-          "nameRu": "Corolla",
-          "nameEn": "Corolla",
-          "allowedBodies": ["SEDAN", "HATCHBACK_5D", "WAGON"],
-          "preset": "SPORT_TOURING"
-        },
-        {
-          "id": "rav4",
-          "nameRu": "RAV4",
-          "nameEn": "RAV4",
-          "allowedBodies": ["CROSSOVER"],
-          "preset": "CROSS_LINE"
-        },
-        {
-          "id": "land_cruiser",
-          "nameRu": "Land Cruiser 300 / Prado",
-          "nameEn": "Land Cruiser 300 / Prado",
-          "allowedBodies": ["SUV"],
-          "preset": "OFFROAD_PRO"
-        },
-        {
-          "id": "hilux",
-          "nameRu": "Hilux",
-          "nameEn": "Hilux",
-          "allowedBodies": ["PICKUP"],
-          "preset": "OFFROAD_PRO"
-        }
-      ]
-    },
-    {
-      "id": "hyundai",
-      "nameRu": "Hyundai",
-      "nameEn": "Hyundai",
-      "models": [
-        {
-          "id": "solaris",
-          "nameRu": "Solaris",
-          "nameEn": "Solaris",
-          "allowedBodies": ["SEDAN", "HATCHBACK_5D"],
-          "preset": "CITY_LINE"
-        },
-        {
-          "id": "creta",
-          "nameRu": "Creta",
-          "nameEn": "Creta",
-          "allowedBodies": ["CROSSOVER"],
-          "preset": "CROSS_LINE"
-        },
-        {
-          "id": "santa_fe",
-          "nameRu": "Santa Fe",
-          "nameEn": "Santa Fe",
-          "allowedBodies": ["CROSSOVER", "SUV"],
-          "preset": "EXEC_AERO"
-        },
-        {
-          "id": "staria",
-          "nameRu": "Staria / H-1",
-          "nameEn": "Staria / H-1",
-          "allowedBodies": ["MINIVAN"],
-          "preset": "VAN_MATRIX"
-        }
+        { "id": "vesta", "name": "Vesta", "bodies": ["SEDAN", "WAGON"] },
+        { "id": "granta", "name": "Granta", "bodies": ["SEDAN", "HATCHBACK_5D", "WAGON"] },
+        { "id": "largus", "name": "Largus", "bodies": ["WAGON", "MINIVAN"] },
+        { "id": "xray", "name": "XRAY", "bodies": ["HATCHBACK_5D", "CROSSOVER"] },
+        { "id": "priora", "name": "Priora", "bodies": ["SEDAN", "HATCHBACK_5D", "WAGON", "COUPE"] },
+        { "id": "kalina", "name": "Kalina", "bodies": ["SEDAN", "HATCHBACK_5D", "WAGON"] },
+        { "id": "niva_legend", "name": "Niva Legend (4x4)", "bodies": ["SUV", "HATCHBACK_3D", "PICKUP"] },
+        { "id": "niva_travel", "name": "Niva Travel", "bodies": ["SUV"] },
+        { "id": "2114", "name": "2114 / 2115 / 2113", "bodies": ["HATCHBACK_5D", "SEDAN", "HATCHBACK_3D"] },
+        { "id": "2110", "name": "2110 / 2111 / 2112", "bodies": ["SEDAN", "WAGON", "HATCHBACK_5D"] },
+        { "id": "2107", "name": "2107 / 2106 / 2105", "bodies": ["SEDAN"] },
+        { "id": "2109", "name": "2109 / 21099 / 2108", "bodies": ["HATCHBACK_5D", "SEDAN", "HATCHBACK_3D"] }
       ]
     },
     {
       "id": "kia",
-      "nameRu": "Kia",
-      "nameEn": "Kia",
+      "name": "Kia",
+      "popular": true,
       "models": [
-        {
-          "id": "rio",
-          "nameRu": "Rio",
-          "nameEn": "Rio",
-          "allowedBodies": ["SEDAN", "HATCHBACK_5D"],
-          "preset": "CITY_LINE"
-        },
-        {
-          "id": "k5",
-          "nameRu": "K5 / Optima",
-          "nameEn": "K5 / Optima",
-          "allowedBodies": ["SEDAN"],
-          "preset": "EXEC_AERO"
-        },
-        {
-          "id": "ceed",
-          "nameRu": "Ceed",
-          "nameEn": "Ceed",
-          "allowedBodies": ["HATCHBACK_5D", "WAGON"],
-          "preset": "SPORT_TOURING"
-        },
-        {
-          "id": "sportage",
-          "nameRu": "Sportage",
-          "nameEn": "Sportage",
-          "allowedBodies": ["CROSSOVER"],
-          "preset": "CROSS_LINE"
-        },
-        {
-          "id": "carnival",
-          "nameRu": "Carnival",
-          "nameEn": "Carnival",
-          "allowedBodies": ["MINIVAN"],
-          "preset": "VAN_MATRIX"
-        }
+        { "id": "rio", "name": "Rio", "bodies": ["SEDAN", "HATCHBACK_5D"] },
+        { "id": "ceed", "name": "Ceed", "bodies": ["HATCHBACK_5D", "WAGON", "HATCHBACK_3D"] },
+        { "id": "cerato", "name": "Cerato", "bodies": ["SEDAN", "COUPE"] },
+        { "id": "k5", "name": "K5", "bodies": ["SEDAN"] },
+        { "id": "optima", "name": "Optima", "bodies": ["SEDAN", "WAGON"] },
+        { "id": "stinger", "name": "Stinger", "bodies": ["HATCHBACK_5D"] },
+        { "id": "picanto", "name": "Picanto", "bodies": ["HATCHBACK_5D", "HATCHBACK_3D"] },
+        { "id": "soul", "name": "Soul", "bodies": ["HATCHBACK_5D", "CROSSOVER"] },
+        { "id": "seltos", "name": "Seltos", "bodies": ["CROSSOVER"] },
+        { "id": "sportage", "name": "Sportage", "bodies": ["CROSSOVER"] },
+        { "id": "sorento", "name": "Sorento", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "mohave", "name": "Mohave", "bodies": ["SUV"] },
+        { "id": "carnival", "name": "Carnival", "bodies": ["MINIVAN"] }
+      ]
+    },
+    {
+      "id": "hyundai",
+      "name": "Hyundai",
+      "popular": true,
+      "models": [
+        { "id": "solaris", "name": "Solaris", "bodies": ["SEDAN", "HATCHBACK_5D"] },
+        { "id": "elantra", "name": "Elantra", "bodies": ["SEDAN"] },
+        { "id": "sonata", "name": "Sonata", "bodies": ["SEDAN"] },
+        { "id": "i30", "name": "i30", "bodies": ["HATCHBACK_5D", "WAGON", "HATCHBACK_3D"] },
+        { "id": "i40", "name": "i40", "bodies": ["SEDAN", "WAGON"] },
+        { "id": "accent", "name": "Accent", "bodies": ["SEDAN", "HATCHBACK_5D"] },
+        { "id": "getz", "name": "Getz", "bodies": ["HATCHBACK_5D", "HATCHBACK_3D"] },
+        { "id": "creta", "name": "Creta", "bodies": ["CROSSOVER"] },
+        { "id": "tucson", "name": "Tucson", "bodies": ["CROSSOVER"] },
+        { "id": "ix35", "name": "ix35", "bodies": ["CROSSOVER"] },
+        { "id": "santa_fe", "name": "Santa Fe", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "palisade", "name": "Palisade", "bodies": ["SUV"] },
+        { "id": "starex", "name": "H-1 / Grand Starex / Staria", "bodies": ["MINIVAN"] }
+      ]
+    },
+    {
+      "id": "toyota",
+      "name": "Toyota",
+      "popular": true,
+      "models": [
+        { "id": "camry", "name": "Camry", "bodies": ["SEDAN"] },
+        { "id": "corolla", "name": "Corolla", "bodies": ["SEDAN", "HATCHBACK_5D", "WAGON"] },
+        { "id": "avensis", "name": "Avensis", "bodies": ["SEDAN", "WAGON", "HATCHBACK_5D"] },
+        { "id": "prius", "name": "Prius", "bodies": ["HATCHBACK_5D"] },
+        { "id": "yaris", "name": "Yaris", "bodies": ["HATCHBACK_5D", "HATCHBACK_3D", "SEDAN"] },
+        { "id": "mark2", "name": "Mark II / Chaser / Crown", "bodies": ["SEDAN"] },
+        { "id": "chr", "name": "C-HR", "bodies": ["CROSSOVER"] },
+        { "id": "rav4", "name": "RAV4", "bodies": ["CROSSOVER"] },
+        { "id": "highlander", "name": "Highlander", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "harrier", "name": "Harrier / Venza", "bodies": ["CROSSOVER"] },
+        { "id": "lc_prado", "name": "Land Cruiser Prado", "bodies": ["SUV", "HATCHBACK_3D"] },
+        { "id": "lc_200_300", "name": "Land Cruiser 100 / 200 / 300", "bodies": ["SUV"] },
+        { "id": "fortuner", "name": "Fortuner", "bodies": ["SUV"] },
+        { "id": "hilux", "name": "Hilux / Tundra", "bodies": ["PICKUP"] },
+        { "id": "alphard", "name": "Alphard / Noah / Voxy / Sienna", "bodies": ["MINIVAN"] }
       ]
     },
     {
       "id": "volkswagen",
-      "nameRu": "Volkswagen",
-      "nameEn": "Volkswagen",
+      "name": "Volkswagen",
+      "popular": true,
       "models": [
-        {
-          "id": "polo",
-          "nameRu": "Polo",
-          "nameEn": "Polo",
-          "allowedBodies": ["SEDAN", "HATCHBACK_5D"],
-          "preset": "CITY_LINE"
-        },
-        {
-          "id": "golf",
-          "nameRu": "Golf",
-          "nameEn": "Golf",
-          "allowedBodies": ["HATCHBACK_5D", "HATCHBACK_3D", "WAGON"],
-          "preset": "SPORT_TOURING"
-        },
-        {
-          "id": "passat",
-          "nameRu": "Passat",
-          "nameEn": "Passat",
-          "allowedBodies": ["SEDAN", "WAGON"],
-          "preset": "EXEC_AERO"
-        },
-        {
-          "id": "tiguan",
-          "nameRu": "Tiguan",
-          "nameEn": "Tiguan",
-          "allowedBodies": ["CROSSOVER"],
-          "preset": "CROSS_LINE"
-        },
-        {
-          "id": "california",
-          "nameRu": "California / Crafter",
-          "nameEn": "California / Crafter",
-          "allowedBodies": ["CAMPER", "MINIVAN"],
-          "preset": "VAN_MATRIX"
-        }
+        { "id": "polo", "name": "Polo", "bodies": ["SEDAN", "HATCHBACK_5D", "HATCHBACK_3D"] },
+        { "id": "jetta", "name": "Jetta", "bodies": ["SEDAN", "WAGON"] },
+        { "id": "golf", "name": "Golf", "bodies": ["HATCHBACK_5D", "HATCHBACK_3D", "WAGON"] },
+        { "id": "passat", "name": "Passat / Passat CC", "bodies": ["SEDAN", "WAGON", "COUPE"] },
+        { "id": "arteon", "name": "Arteon", "bodies": ["HATCHBACK_5D", "WAGON"] },
+        { "id": "taos", "name": "Taos / T-Roc", "bodies": ["CROSSOVER"] },
+        { "id": "tiguan", "name": "Tiguan", "bodies": ["CROSSOVER"] },
+        { "id": "touareg", "name": "Touareg", "bodies": ["SUV", "CROSSOVER"] },
+        { "id": "teramont", "name": "Teramont / Atlas", "bodies": ["SUV"] },
+        { "id": "caddy", "name": "Caddy", "bodies": ["MINIVAN", "WAGON"] },
+        { "id": "touran", "name": "Touran / Sharan", "bodies": ["MINIVAN"] },
+        { "id": "multivan", "name": "Multivan / Caravelle / Transporter", "bodies": ["MINIVAN"] },
+        { "id": "amarok", "name": "Amarok", "bodies": ["PICKUP"] },
+        { "id": "crafter", "name": "Crafter", "bodies": ["CARGO_TRUCK", "MINIVAN"] }
       ]
     },
     {
       "id": "skoda",
-      "nameRu": "Škoda",
-      "nameEn": "Škoda",
+      "name": "Skoda",
+      "popular": true,
       "models": [
-        {
-          "id": "octavia",
-          "nameRu": "Octavia",
-          "nameEn": "Octavia",
-          "allowedBodies": ["SEDAN", "WAGON"],
-          "preset": "SPORT_TOURING"
-        },
-        {
-          "id": "rapid",
-          "nameRu": "Rapid",
-          "nameEn": "Rapid",
-          "allowedBodies": ["SEDAN"],
-          "preset": "CITY_LINE"
-        },
-        {
-          "id": "kodiaq",
-          "nameRu": "Kodiaq",
-          "nameEn": "Kodiaq",
-          "allowedBodies": ["CROSSOVER", "SUV"],
-          "preset": "CROSS_LINE"
-        }
+        { "id": "rapid", "name": "Rapid", "bodies": ["HATCHBACK_5D", "SEDAN"] },
+        { "id": "octavia", "name": "Octavia", "bodies": ["HATCHBACK_5D", "WAGON"] },
+        { "id": "superb", "name": "Superb", "bodies": ["HATCHBACK_5D", "WAGON", "SEDAN"] },
+        { "id": "fabia", "name": "Fabia", "bodies": ["HATCHBACK_5D", "WAGON", "SEDAN"] },
+        { "id": "roomster", "name": "Roomster / Yeti", "bodies": ["CROSSOVER", "MINIVAN"] },
+        { "id": "karoq", "name": "Karoq / Kamiq", "bodies": ["CROSSOVER"] },
+        { "id": "kodiaq", "name": "Kodiaq", "bodies": ["CROSSOVER", "SUV"] }
       ]
     },
     {
       "id": "bmw",
-      "nameRu": "BMW",
-      "nameEn": "BMW",
+      "name": "BMW",
+      "popular": true,
       "models": [
-        {
-          "id": "series3",
-          "nameRu": "3 Series",
-          "nameEn": "3 Series",
-          "allowedBodies": ["SEDAN", "WAGON"],
-          "preset": "AERO_GT"
-        },
-        {
-          "id": "series4",
-          "nameRu": "4 Series",
-          "nameEn": "4 Series",
-          "allowedBodies": ["COUPE"],
-          "preset": "AERO_GT"
-        },
-        {
-          "id": "x5",
-          "nameRu": "X5",
-          "nameEn": "X5",
-          "allowedBodies": ["CROSSOVER", "SUV"],
-          "preset": "EXEC_AERO"
-        },
-        {
-          "id": "s1000rr",
-          "nameRu": "S 1000 RR",
-          "nameEn": "S 1000 RR",
-          "allowedBodies": ["MOTORCYCLE"],
-          "preset": "AERO_GT"
-        }
+        { "id": "1_series", "name": "1 Series", "bodies": ["HATCHBACK_5D", "HATCHBACK_3D", "SEDAN", "COUPE"] },
+        { "id": "2_series", "name": "2 Series", "bodies": ["COUPE", "SEDAN", "MINIVAN"] },
+        { "id": "3_series", "name": "3 Series", "bodies": ["SEDAN", "WAGON", "HATCHBACK_5D"] },
+        { "id": "4_series", "name": "4 Series", "bodies": ["COUPE", "HATCHBACK_5D"] },
+        { "id": "5_series", "name": "5 Series", "bodies": ["SEDAN", "WAGON", "HATCHBACK_5D"] },
+        { "id": "6_series", "name": "6 Series", "bodies": ["COUPE", "HATCHBACK_5D"] },
+        { "id": "7_series", "name": "7 Series", "bodies": ["SEDAN"] },
+        { "id": "x1", "name": "X1 / X2", "bodies": ["CROSSOVER"] },
+        { "id": "x3", "name": "X3 / X4", "bodies": ["CROSSOVER"] },
+        { "id": "x5", "name": "X5 / X6", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "x7", "name": "X7", "bodies": ["SUV"] }
       ]
     },
     {
-      "id": "geely_haval_chery",
-      "nameRu": "Geely / Haval / Chery",
-      "nameEn": "Geely / Haval / Chery",
+      "id": "mercedes",
+      "name": "Mercedes-Benz",
+      "popular": true,
       "models": [
-        {
-          "id": "monjaro",
-          "nameRu": "Geely Monjaro",
-          "nameEn": "Geely Monjaro",
-          "allowedBodies": ["CROSSOVER"],
-          "preset": "EXEC_AERO"
-        },
-        {
-          "id": "coolray",
-          "nameRu": "Geely Coolray",
-          "nameEn": "Geely Coolray",
-          "allowedBodies": ["CROSSOVER"],
-          "preset": "AERO_GT"
-        },
-        {
-          "id": "jolion",
-          "nameRu": "Haval Jolion",
-          "nameEn": "Haval Jolion",
-          "allowedBodies": ["CROSSOVER"],
-          "preset": "CROSS_LINE"
-        },
-        {
-          "id": "tiggo7",
-          "nameRu": "Chery Tiggo 7 Pro",
-          "nameEn": "Chery Tiggo 7 Pro",
-          "allowedBodies": ["CROSSOVER"],
-          "preset": "CROSS_LINE"
-        }
+        { "id": "a_class", "name": "A-Class", "bodies": ["HATCHBACK_5D", "SEDAN", "HATCHBACK_3D"] },
+        { "id": "b_class", "name": "B-Class", "bodies": ["MINIVAN", "HATCHBACK_5D"] },
+        { "id": "c_class", "name": "C-Class", "bodies": ["SEDAN", "WAGON", "COUPE"] },
+        { "id": "cla", "name": "CLA / CLS", "bodies": ["SEDAN", "COUPE", "WAGON"] },
+        { "id": "e_class", "name": "E-Class", "bodies": ["SEDAN", "WAGON", "COUPE"] },
+        { "id": "s_class", "name": "S-Class", "bodies": ["SEDAN", "COUPE"] },
+        { "id": "gla", "name": "GLA / GLB", "bodies": ["CROSSOVER"] },
+        { "id": "glc", "name": "GLC / GLK", "bodies": ["CROSSOVER"] },
+        { "id": "gle", "name": "GLE / ML", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "gls", "name": "GLS / GL", "bodies": ["SUV"] },
+        { "id": "g_class", "name": "G-Class (Geländewagen)", "bodies": ["SUV"] },
+        { "id": "v_class", "name": "V-Class / Vito", "bodies": ["MINIVAN"] },
+        { "id": "sprinter", "name": "Sprinter", "bodies": ["MINIVAN", "CARGO_TRUCK"] },
+        { "id": "actros", "name": "Actros / Axor / Atego", "bodies": ["TRACTOR_TRUCK", "CARGO_TRUCK"] }
       ]
     },
     {
-      "id": "commercial_trucks",
-      "nameRu": "КАМАЗ / GAZ / Volvo Trucks",
-      "nameEn": "KAMAZ / GAZ / Volvo Trucks",
+      "id": "audi",
+      "name": "Audi",
+      "popular": true,
       "models": [
-        {
-          "id": "kamaz_54901",
-          "nameRu": "КАМАЗ-54901 / Volvo FH",
-          "nameEn": "KAMAZ-54901 / Volvo FH",
-          "allowedBodies": ["TRACTOR_TRUCK"],
-          "preset": "HEAVY_RIG"
-        },
-        {
-          "id": "gazelle_next",
-          "nameRu": "ГАЗель NEXT Фургон",
-          "nameEn": "GAZelle NEXT Box",
-          "allowedBodies": ["CARGO_TRUCK"],
-          "preset": "HEAVY_RIG"
-        }
+        { "id": "a1", "name": "A1", "bodies": ["HATCHBACK_5D", "HATCHBACK_3D"] },
+        { "id": "a3", "name": "A3", "bodies": ["SEDAN", "HATCHBACK_5D", "HATCHBACK_3D"] },
+        { "id": "a4", "name": "A4", "bodies": ["SEDAN", "WAGON"] },
+        { "id": "a5", "name": "A5", "bodies": ["COUPE", "HATCHBACK_5D"] },
+        { "id": "a6", "name": "A6", "bodies": ["SEDAN", "WAGON"] },
+        { "id": "a7", "name": "A7", "bodies": ["HATCHBACK_5D"] },
+        { "id": "a8", "name": "A8", "bodies": ["SEDAN"] },
+        { "id": "tt", "name": "TT", "bodies": ["COUPE"] },
+        { "id": "q3", "name": "Q2 / Q3", "bodies": ["CROSSOVER"] },
+        { "id": "q5", "name": "Q5", "bodies": ["CROSSOVER"] },
+        { "id": "q7", "name": "Q7 / Q8", "bodies": ["CROSSOVER", "SUV"] }
+      ]
+    },
+    {
+      "id": "renault",
+      "name": "Renault",
+      "popular": true,
+      "models": [
+        { "id": "logan", "name": "Logan", "bodies": ["SEDAN"] },
+        { "id": "sandero", "name": "Sandero / Stepway", "bodies": ["HATCHBACK_5D"] },
+        { "id": "megane", "name": "Megane", "bodies": ["HATCHBACK_5D", "WAGON", "SEDAN", "HATCHBACK_3D"] },
+        { "id": "fluence", "name": "Fluence", "bodies": ["SEDAN"] },
+        { "id": "laguna", "name": "Laguna / Talisman", "bodies": ["HATCHBACK_5D", "WAGON", "SEDAN"] },
+        { "id": "clio", "name": "Clio / Symbol", "bodies": ["HATCHBACK_5D", "SEDAN", "WAGON"] },
+        { "id": "duster", "name": "Duster", "bodies": ["CROSSOVER"] },
+        { "id": "kaptur", "name": "Kaptur / Captur", "bodies": ["CROSSOVER"] },
+        { "id": "arkana", "name": "Arkana", "bodies": ["CROSSOVER"] },
+        { "id": "koleos", "name": "Koleos", "bodies": ["CROSSOVER"] },
+        { "id": "scenic", "name": "Scenic / Espace / Kangoo", "bodies": ["MINIVAN"] },
+        { "id": "trafic", "name": "Trafic / Master", "bodies": ["MINIVAN", "CARGO_TRUCK"] }
+      ]
+    },
+    {
+      "id": "nissan",
+      "name": "Nissan",
+      "popular": true,
+      "models": [
+        { "id": "almera", "name": "Almera", "bodies": ["SEDAN", "HATCHBACK_5D"] },
+        { "id": "tiida", "name": "Tiida / Note", "bodies": ["HATCHBACK_5D", "SEDAN"] },
+        { "id": "teana", "name": "Teana / Maxima", "bodies": ["SEDAN"] },
+        { "id": "sentra", "name": "Sentra / Primera", "bodies": ["SEDAN", "WAGON", "HATCHBACK_5D"] },
+        { "id": "leaf", "name": "Leaf", "bodies": ["HATCHBACK_5D"] },
+        { "id": "juke", "name": "Juke", "bodies": ["CROSSOVER"] },
+        { "id": "qashqai", "name": "Qashqai", "bodies": ["CROSSOVER"] },
+        { "id": "xtrail", "name": "X-Trail", "bodies": ["CROSSOVER"] },
+        { "id": "terrano", "name": "Terrano", "bodies": ["CROSSOVER"] },
+        { "id": "murano", "name": "Murano", "bodies": ["CROSSOVER"] },
+        { "id": "pathfinder", "name": "Pathfinder / Patrol", "bodies": ["SUV"] },
+        { "id": "navara", "name": "Navara", "bodies": ["PICKUP"] },
+        { "id": "serena", "name": "Serena / Elgrand", "bodies": ["MINIVAN"] }
+      ]
+    },
+    {
+      "id": "geely",
+      "name": "Geely",
+      "popular": true,
+      "models": [
+        { "id": "emgrand", "name": "Emgrand / Preface", "bodies": ["SEDAN"] },
+        { "id": "coolray", "name": "Coolray", "bodies": ["CROSSOVER"] },
+        { "id": "atlas", "name": "Atlas / Atlas Pro", "bodies": ["CROSSOVER"] },
+        { "id": "tugella", "name": "Tugella", "bodies": ["CROSSOVER"] },
+        { "id": "monjaro", "name": "Monjaro", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "okavango", "name": "Okavango", "bodies": ["CROSSOVER", "MINIVAN"] },
+        { "id": "cityray", "name": "Cityray", "bodies": ["CROSSOVER"] }
+      ]
+    },
+    {
+      "id": "chery",
+      "name": "Chery",
+      "popular": true,
+      "models": [
+        { "id": "arrizo8", "name": "Arrizo 8", "bodies": ["SEDAN"] },
+        { "id": "tiggo4", "name": "Tiggo 4 / Tiggo 4 Pro", "bodies": ["CROSSOVER"] },
+        { "id": "tiggo7", "name": "Tiggo 7 / Tiggo 7 Pro Max", "bodies": ["CROSSOVER"] },
+        { "id": "tiggo8", "name": "Tiggo 8 / Tiggo 8 Pro Max", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "tiggo9", "name": "Tiggo 9", "bodies": ["SUV"] },
+        { "id": "bonus", "name": "Bonus / Amulet / M11", "bodies": ["SEDAN", "HATCHBACK_5D"] }
+      ]
+    },
+    {
+      "id": "haval",
+      "name": "Haval",
+      "popular": true,
+      "models": [
+        { "id": "jolion", "name": "Jolion", "bodies": ["CROSSOVER"] },
+        { "id": "f7", "name": "F7 / F7x", "bodies": ["CROSSOVER"] },
+        { "id": "dargo", "name": "Dargo / Dargo X", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "m6", "name": "M6", "bodies": ["CROSSOVER"] },
+        { "id": "h3", "name": "H3 / H6", "bodies": ["CROSSOVER"] },
+        { "id": "h5", "name": "H5 / H9", "bodies": ["SUV"] }
+      ]
+    },
+    {
+      "id": "ford",
+      "name": "Ford",
+      "popular": false,
+      "models": [
+        { "id": "focus", "name": "Focus", "bodies": ["SEDAN", "HATCHBACK_5D", "WAGON", "HATCHBACK_3D"] },
+        { "id": "mondeo", "name": "Mondeo / Fusion", "bodies": ["SEDAN", "WAGON", "HATCHBACK_5D"] },
+        { "id": "fiesta", "name": "Fiesta", "bodies": ["HATCHBACK_5D", "SEDAN", "HATCHBACK_3D"] },
+        { "id": "mustang", "name": "Mustang", "bodies": ["COUPE"] },
+        { "id": "ecosport", "name": "EcoSport", "bodies": ["CROSSOVER"] },
+        { "id": "kuga", "name": "Kuga / Escape", "bodies": ["CROSSOVER"] },
+        { "id": "explorer", "name": "Explorer", "bodies": ["SUV"] },
+        { "id": "smax", "name": "S-MAX / Galaxy / C-MAX", "bodies": ["MINIVAN"] },
+        { "id": "ranger", "name": "Ranger / F-150", "bodies": ["PICKUP"] },
+        { "id": "transit", "name": "Transit / Tourneo", "bodies": ["MINIVAN", "CARGO_TRUCK"] }
+      ]
+    },
+    {
+      "id": "mazda",
+      "name": "Mazda",
+      "popular": false,
+      "models": [
+        { "id": "mazda3", "name": "Mazda3", "bodies": ["SEDAN", "HATCHBACK_5D"] },
+        { "id": "mazda6", "name": "Mazda6", "bodies": ["SEDAN", "WAGON"] },
+        { "id": "mazda2", "name": "Mazda2 / Demio", "bodies": ["HATCHBACK_5D"] },
+        { "id": "cx3", "name": "CX-3 / CX-30", "bodies": ["CROSSOVER"] },
+        { "id": "cx5", "name": "CX-5", "bodies": ["CROSSOVER"] },
+        { "id": "cx7", "name": "CX-7", "bodies": ["CROSSOVER"] },
+        { "id": "cx9", "name": "CX-9 / CX-90", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "bt50", "name": "BT-50", "bodies": ["PICKUP"] }
+      ]
+    },
+    {
+      "id": "mitsubishi",
+      "name": "Mitsubishi",
+      "popular": false,
+      "models": [
+        { "id": "lancer", "name": "Lancer", "bodies": ["SEDAN", "WAGON", "HATCHBACK_5D"] },
+        { "id": "galant", "name": "Galant", "bodies": ["SEDAN", "WAGON"] },
+        { "id": "colt", "name": "Colt", "bodies": ["HATCHBACK_5D", "HATCHBACK_3D"] },
+        { "id": "asx", "name": "ASX / Eclipse Cross", "bodies": ["CROSSOVER"] },
+        { "id": "outlander", "name": "Outlander", "bodies": ["CROSSOVER"] },
+        { "id": "pajero_sport", "name": "Pajero Sport", "bodies": ["SUV"] },
+        { "id": "pajero", "name": "Pajero", "bodies": ["SUV", "HATCHBACK_3D"] },
+        { "id": "l200", "name": "L200", "bodies": ["PICKUP"] },
+        { "id": "delica", "name": "Delica / Grandis", "bodies": ["MINIVAN"] }
+      ]
+    },
+    {
+      "id": "honda",
+      "name": "Honda",
+      "popular": false,
+      "models": [
+        { "id": "civic", "name": "Civic", "bodies": ["SEDAN", "HATCHBACK_5D", "COUPE"] },
+        { "id": "accord", "name": "Accord", "bodies": ["SEDAN", "WAGON", "COUPE"] },
+        { "id": "fit", "name": "Fit / Jazz", "bodies": ["HATCHBACK_5D"] },
+        { "id": "hrv", "name": "HR-V / Vezel", "bodies": ["CROSSOVER"] },
+        { "id": "crv", "name": "CR-V", "bodies": ["CROSSOVER"] },
+        { "id": "pilot", "name": "Pilot", "bodies": ["SUV"] },
+        { "id": "freed", "name": "Freed / Stepwgn / Odyssey", "bodies": ["MINIVAN"] }
+      ]
+    },
+    {
+      "id": "lexus",
+      "name": "Lexus",
+      "popular": false,
+      "models": [
+        { "id": "is", "name": "IS", "bodies": ["SEDAN"] },
+        { "id": "es", "name": "ES", "bodies": ["SEDAN"] },
+        { "id": "gs", "name": "GS", "bodies": ["SEDAN"] },
+        { "id": "ls", "name": "LS", "bodies": ["SEDAN"] },
+        { "id": "ux", "name": "UX", "bodies": ["CROSSOVER"] },
+        { "id": "nx", "name": "NX", "bodies": ["CROSSOVER"] },
+        { "id": "rx", "name": "RX", "bodies": ["CROSSOVER"] },
+        { "id": "gx", "name": "GX", "bodies": ["SUV"] },
+        { "id": "lx", "name": "LX", "bodies": ["SUV"] }
+      ]
+    },
+    {
+      "id": "opel",
+      "name": "Opel",
+      "popular": false,
+      "models": [
+        { "id": "astra", "name": "Astra", "bodies": ["HATCHBACK_5D", "SEDAN", "WAGON", "HATCHBACK_3D"] },
+        { "id": "insignia", "name": "Insignia", "bodies": ["SEDAN", "HATCHBACK_5D", "WAGON"] },
+        { "id": "vectra", "name": "Vectra", "bodies": ["SEDAN", "WAGON", "HATCHBACK_5D"] },
+        { "id": "corsa", "name": "Corsa", "bodies": ["HATCHBACK_5D", "HATCHBACK_3D"] },
+        { "id": "mokka", "name": "Mokka / Grandland / Crossland", "bodies": ["CROSSOVER"] },
+        { "id": "antara", "name": "Antara", "bodies": ["CROSSOVER"] },
+        { "id": "zafira", "name": "Zafira / Meriva / Vivaro", "bodies": ["MINIVAN"] }
+      ]
+    },
+    {
+      "id": "peugeot",
+      "name": "Peugeot",
+      "popular": false,
+      "models": [
+        { "id": "206", "name": "206 / 207 / 208", "bodies": ["HATCHBACK_5D", "HATCHBACK_3D", "SEDAN", "WAGON"] },
+        { "id": "308", "name": "307 / 308", "bodies": ["HATCHBACK_5D", "WAGON", "SEDAN"] },
+        { "id": "408", "name": "408", "bodies": ["SEDAN", "HATCHBACK_5D"] },
+        { "id": "508", "name": "508", "bodies": ["SEDAN", "WAGON", "HATCHBACK_5D"] },
+        { "id": "2008", "name": "2008 / 3008 / 4007", "bodies": ["CROSSOVER"] },
+        { "id": "5008", "name": "5008", "bodies": ["CROSSOVER", "MINIVAN"] },
+        { "id": "partner", "name": "Partner / Traveller / Boxer", "bodies": ["MINIVAN", "CARGO_TRUCK"] }
+      ]
+    },
+    {
+      "id": "citroen",
+      "name": "Citroën",
+      "popular": false,
+      "models": [
+        { "id": "c3", "name": "C3 / C3 Aircross", "bodies": ["HATCHBACK_5D", "CROSSOVER"] },
+        { "id": "c4", "name": "C4", "bodies": ["SEDAN", "HATCHBACK_5D", "HATCHBACK_3D"] },
+        { "id": "c5", "name": "C5 / C5 Aircross", "bodies": ["SEDAN", "WAGON", "CROSSOVER"] },
+        { "id": "berlingo", "name": "Berlingo / SpaceTourer / Jumper", "bodies": ["MINIVAN", "CARGO_TRUCK"] }
+      ]
+    },
+    {
+      "id": "volvo",
+      "name": "Volvo",
+      "popular": false,
+      "models": [
+        { "id": "s40", "name": "S40 / V50", "bodies": ["SEDAN", "WAGON"] },
+        { "id": "s60", "name": "S60 / V60", "bodies": ["SEDAN", "WAGON"] },
+        { "id": "s80", "name": "S80 / S90 / V90", "bodies": ["SEDAN", "WAGON"] },
+        { "id": "xc40", "name": "XC40", "bodies": ["CROSSOVER"] },
+        { "id": "xc60", "name": "XC60", "bodies": ["CROSSOVER"] },
+        { "id": "xc70", "name": "XC70", "bodies": ["WAGON", "CROSSOVER"] },
+        { "id": "xc90", "name": "XC90", "bodies": ["SUV"] },
+        { "id": "fh", "name": "FH / FM", "bodies": ["TRACTOR_TRUCK", "CARGO_TRUCK"] }
+      ]
+    },
+    {
+      "id": "subaru",
+      "name": "Subaru",
+      "popular": false,
+      "models": [
+        { "id": "impreza", "name": "Impreza / WRX", "bodies": ["SEDAN", "HATCHBACK_5D", "WAGON"] },
+        { "id": "legacy", "name": "Legacy", "bodies": ["SEDAN", "WAGON"] },
+        { "id": "outback", "name": "Outback", "bodies": ["WAGON", "CROSSOVER"] },
+        { "id": "xv", "name": "XV / Crosstrek", "bodies": ["CROSSOVER"] },
+        { "id": "forester", "name": "Forester", "bodies": ["CROSSOVER"] }
+      ]
+    },
+    {
+      "id": "suzuki",
+      "name": "Suzuki",
+      "popular": false,
+      "models": [
+        { "id": "swift", "name": "Swift", "bodies": ["HATCHBACK_5D", "HATCHBACK_3D"] },
+        { "id": "sx4", "name": "SX4", "bodies": ["HATCHBACK_5D", "SEDAN", "CROSSOVER"] },
+        { "id": "vitara", "name": "Vitara / Grand Vitara", "bodies": ["CROSSOVER", "SUV", "HATCHBACK_3D"] },
+        { "id": "jimny", "name": "Jimny", "bodies": ["SUV", "HATCHBACK_3D"] }
+      ]
+    },
+    {
+      "id": "land_rover",
+      "name": "Land Rover",
+      "popular": false,
+      "models": [
+        { "id": "evoque", "name": "Range Rover Evoque", "bodies": ["CROSSOVER", "HATCHBACK_3D"] },
+        { "id": "velar", "name": "Range Rover Velar", "bodies": ["CROSSOVER"] },
+        { "id": "rr_sport", "name": "Range Rover Sport", "bodies": ["SUV"] },
+        { "id": "range_rover", "name": "Range Rover", "bodies": ["SUV"] },
+        { "id": "discovery", "name": "Discovery / Discovery Sport", "bodies": ["SUV", "CROSSOVER"] },
+        { "id": "freelander", "name": "Freelander 2", "bodies": ["CROSSOVER"] },
+        { "id": "defender", "name": "Defender", "bodies": ["SUV", "HATCHBACK_3D"] }
+      ]
+    },
+    {
+      "id": "jeep",
+      "name": "Jeep",
+      "popular": false,
+      "models": [
+        { "id": "compass", "name": "Compass / Renegade", "bodies": ["CROSSOVER"] },
+        { "id": "cherokee", "name": "Cherokee", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "grand_cherokee", "name": "Grand Cherokee", "bodies": ["SUV"] },
+        { "id": "wrangler", "name": "Wrangler", "bodies": ["SUV", "HATCHBACK_3D"] },
+        { "id": "gladiator", "name": "Gladiator", "bodies": ["PICKUP"] }
+      ]
+    },
+    {
+      "id": "porsche",
+      "name": "Porsche",
+      "popular": false,
+      "models": [
+        { "id": "911", "name": "911 / Cayman", "bodies": ["COUPE"] },
+        { "id": "panamera", "name": "Panamera", "bodies": ["HATCHBACK_5D", "WAGON"] },
+        { "id": "macan", "name": "Macan", "bodies": ["CROSSOVER"] },
+        { "id": "cayenne", "name": "Cayenne", "bodies": ["CROSSOVER", "SUV"] }
+      ]
+    },
+    {
+      "id": "infiniti",
+      "name": "Infiniti",
+      "popular": false,
+      "models": [
+        { "id": "g_q50", "name": "G25 / G35 / Q50 / Q70 / M", "bodies": ["SEDAN", "COUPE"] },
+        { "id": "qx50", "name": "EX / QX50 / QX55", "bodies": ["CROSSOVER"] },
+        { "id": "qx70", "name": "FX / QX70", "bodies": ["CROSSOVER"] },
+        { "id": "qx60", "name": "JX / QX60", "bodies": ["CROSSOVER"] },
+        { "id": "qx80", "name": "QX56 / QX80", "bodies": ["SUV"] }
+      ]
+    },
+    {
+      "id": "genesis",
+      "name": "Genesis",
+      "popular": false,
+      "models": [
+        { "id": "g70", "name": "G70 / G80 / G90", "bodies": ["SEDAN", "WAGON"] },
+        { "id": "gv70", "name": "GV60 / GV70 / GV80", "bodies": ["CROSSOVER", "SUV"] }
+      ]
+    },
+    {
+      "id": "exeed",
+      "name": "Exeed",
+      "popular": false,
+      "models": [
+        { "id": "lx", "name": "LX", "bodies": ["CROSSOVER"] },
+        { "id": "txl", "name": "TXL", "bodies": ["CROSSOVER"] },
+        { "id": "rx", "name": "RX", "bodies": ["CROSSOVER"] },
+        { "id": "vx", "name": "VX", "bodies": ["SUV"] }
+      ]
+    },
+    {
+      "id": "omoda",
+      "name": "Omoda / Jaecoo",
+      "popular": false,
+      "models": [
+        { "id": "s5", "name": "Omoda S5", "bodies": ["SEDAN"] },
+        { "id": "c5", "name": "Omoda C5", "bodies": ["CROSSOVER"] },
+        { "id": "j7", "name": "Jaecoo J7", "bodies": ["CROSSOVER"] },
+        { "id": "j8", "name": "Jaecoo J8", "bodies": ["CROSSOVER", "SUV"] }
+      ]
+    },
+    {
+      "id": "tank",
+      "name": "Tank",
+      "popular": false,
+      "models": [
+        { "id": "tank300", "name": "Tank 300", "bodies": ["SUV"] },
+        { "id": "tank400", "name": "Tank 400", "bodies": ["SUV"] },
+        { "id": "tank500", "name": "Tank 500", "bodies": ["SUV"] },
+        { "id": "tank700", "name": "Tank 700", "bodies": ["SUV"] }
+      ]
+    },
+    {
+      "id": "jetour",
+      "name": "Jetour",
+      "popular": false,
+      "models": [
+        { "id": "dashing", "name": "Dashing", "bodies": ["CROSSOVER"] },
+        { "id": "x70", "name": "X70 / X70 Plus", "bodies": ["CROSSOVER"] },
+        { "id": "x90", "name": "X90 Plus", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "t2", "name": "T2", "bodies": ["SUV"] }
+      ]
+    },
+    {
+      "id": "changan",
+      "name": "Changan",
+      "popular": false,
+      "models": [
+        { "id": "alsvin", "name": "Alsvin / Eado Plus / Lamore", "bodies": ["SEDAN"] },
+        { "id": "univ", "name": "UNI-V", "bodies": ["HATCHBACK_5D", "SEDAN"] },
+        { "id": "cs35", "name": "CS35 Plus / CS55 Plus", "bodies": ["CROSSOVER"] },
+        { "id": "cs75", "name": "CS75 Plus / CS85 / CS95", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "unit", "name": "UNI-T / UNI-K", "bodies": ["CROSSOVER"] },
+        { "id": "hunter", "name": "Hunter Plus", "bodies": ["PICKUP"] }
+      ]
+    },
+    {
+      "id": "li_auto",
+      "name": "Li Auto (Lixiang)",
+      "popular": false,
+      "models": [
+        { "id": "l6", "name": "L6", "bodies": ["CROSSOVER"] },
+        { "id": "l7", "name": "L7", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "l8", "name": "L8", "bodies": ["SUV"] },
+        { "id": "l9", "name": "L9", "bodies": ["SUV"] },
+        { "id": "mega", "name": "MEGA", "bodies": ["MINIVAN"] }
+      ]
+    },
+    {
+      "id": "voyah",
+      "name": "Voyah",
+      "popular": false,
+      "models": [
+        { "id": "passion", "name": "Passion", "bodies": ["SEDAN"] },
+        { "id": "free", "name": "Free", "bodies": ["CROSSOVER"] },
+        { "id": "dream", "name": "Dream", "bodies": ["MINIVAN"] }
+      ]
+    },
+    {
+      "id": "zeekr",
+      "name": "Zeekr",
+      "popular": false,
+      "models": [
+        { "id": "001", "name": "001", "bodies": ["HATCHBACK_5D", "WAGON"] },
+        { "id": "007", "name": "007", "bodies": ["SEDAN"] },
+        { "id": "x", "name": "X / 7X", "bodies": ["CROSSOVER"] },
+        { "id": "009", "name": "009", "bodies": ["MINIVAN"] }
+      ]
+    },
+    {
+      "id": "byd",
+      "name": "BYD",
+      "popular": false,
+      "models": [
+        { "id": "qin", "name": "Qin Plus / Seal / Han", "bodies": ["SEDAN"] },
+        { "id": "dolphin", "name": "Dolphin / Seagull", "bodies": ["HATCHBACK_5D"] },
+        { "id": "song", "name": "Song Plus / Yuan Plus / Tang", "bodies": ["CROSSOVER", "SUV"] }
+      ]
+    },
+    {
+      "id": "gac",
+      "name": "GAC",
+      "popular": false,
+      "models": [
+        { "id": "empow", "name": "Empow", "bodies": ["SEDAN"] },
+        { "id": "gs3", "name": "GS3 / Emkoo", "bodies": ["CROSSOVER"] },
+        { "id": "gs8", "name": "GS8", "bodies": ["SUV"] },
+        { "id": "gn8", "name": "GN8 / M8", "bodies": ["MINIVAN"] }
+      ]
+    },
+    {
+      "id": "great_wall",
+      "name": "Great Wall",
+      "popular": false,
+      "models": [
+        { "id": "hover", "name": "Hover H3 / H5 / H6", "bodies": ["SUV", "CROSSOVER"] },
+        { "id": "poer", "name": "Poer / Poer KingKong / Wingle", "bodies": ["PICKUP"] }
+      ]
+    },
+    {
+      "id": "belgee",
+      "name": "Belgee",
+      "popular": false,
+      "models": [
+        { "id": "s50", "name": "S50", "bodies": ["SEDAN"] },
+        { "id": "x50", "name": "X50", "bodies": ["CROSSOVER"] },
+        { "id": "x70", "name": "X70", "bodies": ["CROSSOVER"] }
+      ]
+    },
+    {
+      "id": "moskvich",
+      "name": "Москвич",
+      "popular": false,
+      "models": [
+        { "id": "m6", "name": "Москвич 6", "bodies": ["HATCHBACK_5D", "SEDAN"] },
+        { "id": "m3", "name": "Москвич 3 / 3e", "bodies": ["CROSSOVER"] },
+        { "id": "m8", "name": "Москвич 8", "bodies": ["CROSSOVER", "SUV"] }
+      ]
+    },
+    {
+      "id": "uaz",
+      "name": "УАЗ",
+      "popular": false,
+      "models": [
+        { "id": "patriot", "name": "Патриот", "bodies": ["SUV"] },
+        { "id": "hunter", "name": "Хантер / 469", "bodies": ["SUV"] },
+        { "id": "pickup", "name": "Пикап", "bodies": ["PICKUP"] },
+        { "id": "buhanka", "name": "СГР (Буханка) / Профи", "bodies": ["MINIVAN", "CARGO_TRUCK"] }
+      ]
+    },
+    {
+      "id": "gaz",
+      "name": "ГАЗ",
+      "popular": false,
+      "models": [
+        { "id": "volga", "name": "Волга (31105 / 3110 / Siber)", "bodies": ["SEDAN", "WAGON"] },
+        { "id": "gazelle", "name": "ГАЗель NEXT / Бизнес", "bodies": ["CARGO_TRUCK", "MINIVAN"] },
+        { "id": "sobol", "name": "Соболь NN / Бизнес", "bodies": ["MINIVAN", "CARGO_TRUCK"] },
+        { "id": "gazon", "name": "ГАЗон NEXT / Валдай", "bodies": ["CARGO_TRUCK"] }
+      ]
+    },
+    {
+      "id": "kamaz",
+      "name": "КАМАЗ / МАЗ / Scania / MAN",
+      "popular": false,
+      "models": [
+        { "id": "kamaz_5490", "name": "КАМАЗ 5490 / 54901 / 65115", "bodies": ["TRACTOR_TRUCK", "CARGO_TRUCK"] },
+        { "id": "maz", "name": "МАЗ", "bodies": ["TRACTOR_TRUCK", "CARGO_TRUCK"] },
+        { "id": "scania", "name": "Scania R / S / G", "bodies": ["TRACTOR_TRUCK", "CARGO_TRUCK"] },
+        { "id": "man_tgx", "name": "MAN TGX / TGS / TGL", "bodies": ["TRACTOR_TRUCK", "CARGO_TRUCK"] },
+        { "id": "daf_xf", "name": "DAF XF / XG", "bodies": ["TRACTOR_TRUCK", "CARGO_TRUCK"] },
+        { "id": "sitrak", "name": "Sitrak C7H / Shacman / FAW", "bodies": ["TRACTOR_TRUCK", "CARGO_TRUCK"] }
+      ]
+    },
+    {
+      "id": "tesla",
+      "name": "Tesla",
+      "popular": false,
+      "models": [
+        { "id": "model_3", "name": "Model 3", "bodies": ["SEDAN"] },
+        { "id": "model_s", "name": "Model S", "bodies": ["HATCHBACK_5D"] },
+        { "id": "model_y", "name": "Model Y", "bodies": ["CROSSOVER"] },
+        { "id": "model_x", "name": "Model X", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "cybertruck", "name": "Cybertruck", "bodies": ["PICKUP"] }
+      ]
+    },
+    {
+      "id": "daewoo",
+      "name": "Daewoo / Ravon",
+      "popular": false,
+      "models": [
+        { "id": "nexia", "name": "Nexia / R3", "bodies": ["SEDAN"] },
+        { "id": "matiz", "name": "Matiz / R2", "bodies": ["HATCHBACK_5D"] },
+        { "id": "gentra", "name": "Gentra / R4", "bodies": ["SEDAN"] }
+      ]
+    },
+    {
+      "id": "ssangyong",
+      "name": "SsangYong (KGM)",
+      "popular": false,
+      "models": [
+        { "id": "actyon", "name": "Actyon / Korando / Tivoli", "bodies": ["CROSSOVER"] },
+        { "id": "kyron", "name": "Kyron / Rexton", "bodies": ["SUV"] },
+        { "id": "actyon_sports", "name": "Actyon Sports / Musso", "bodies": ["PICKUP"] }
+      ]
+    },
+    {
+      "id": "fiat",
+      "name": "Fiat",
+      "popular": false,
+      "models": [
+        { "id": "punto", "name": "Punto / 500 / Tipo", "bodies": ["HATCHBACK_5D", "HATCHBACK_3D", "SEDAN", "WAGON"] },
+        { "id": "doblo", "name": "Doblo / Ducato", "bodies": ["MINIVAN", "CARGO_TRUCK", "CAMPER"] }
+      ]
+    },
+    {
+      "id": "seat",
+      "name": "SEAT",
+      "popular": false,
+      "models": [
+        { "id": "ibiza", "name": "Ibiza / Leon", "bodies": ["HATCHBACK_5D", "HATCHBACK_3D", "WAGON"] },
+        { "id": "ateca", "name": "Arona / Ateca / Tarraco", "bodies": ["CROSSOVER", "SUV"] }
+      ]
+    },
+    {
+      "id": "dodge",
+      "name": "Dodge / Chrysler",
+      "popular": false,
+      "models": [
+        { "id": "charger", "name": "Charger / 300C", "bodies": ["SEDAN"] },
+        { "id": "challenger", "name": "Challenger", "bodies": ["COUPE"] },
+        { "id": "durango", "name": "Journey / Durango", "bodies": ["CROSSOVER", "SUV"] },
+        { "id": "ram", "name": "RAM 1500", "bodies": ["PICKUP"] },
+        { "id": "caravan", "name": "Grand Caravan / Pacifica", "bodies": ["MINIVAN"] }
+      ]
+    },
+    {
+      "id": "moto",
+      "name": "Мотоциклы (Yamaha / Honda / BMW / KTM)",
+      "popular": false,
+      "models": [
+        { "id": "yamaha_moto", "name": "Yamaha (MT / R1 / R6 / Tracer)", "bodies": ["MOTORCYCLE"] },
+        { "id": "honda_moto", "name": "Honda (CBR / CB / Africa Twin / Gold Wing)", "bodies": ["MOTORCYCLE"] },
+        { "id": "bmw_moto", "name": "BMW Motorrad (S1000RR / R1250GS)", "bodies": ["MOTORCYCLE"] },
+        { "id": "kawasaki_moto", "name": "Kawasaki (Ninja / Z900 / Versys)", "bodies": ["MOTORCYCLE"] },
+        { "id": "suzuki_moto", "name": "Suzuki (GSX-R / Hayabusa / V-Strom)", "bodies": ["MOTORCYCLE"] },
+        { "id": "ktm_ducati", "name": "KTM / Ducati / Harley-Davidson / CFMoto", "bodies": ["MOTORCYCLE"] }
       ]
     }
   ]
