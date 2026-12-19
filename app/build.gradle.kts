@@ -1,22 +1,31 @@
+import java.io.File
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
+val releaseKeystoreFile: File? = System.getenv("KEYSTORE_FILE")
+    ?.takeIf { it.isNotBlank() }
+    ?.let { file(it) }
+    ?.takeIf { it.exists() }
+
 android {
+    namespace = "com.smartvolume.pro"
+    compileSdk = 34
+
     defaultConfig {
         applicationId = "com.smartvolume.pro"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 34
-        versionCode = 30          // увеличьте номер сборки
-        versionName = "3.0"       // было "2.0"
+        versionCode = 3
+        versionName = "3.0"
     }
 
-       signingConfigs {
+    signingConfigs {
         create("release") {
-            val keystorePath = System.getenv("KEYSTORE_FILE")
-            if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
-                storeFile = file(keystorePath)
+            if (releaseKeystoreFile != null) {
+                storeFile = releaseKeystoreFile
                 storePassword = System.getenv("KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("KEY_ALIAS")
                 keyPassword = System.getenv("KEY_PASSWORD")
@@ -27,7 +36,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = if (!System.getenv("KEYSTORE_FILE").isNullOrBlank()) {
+            signingConfig = if (releaseKeystoreFile != null) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")
@@ -39,16 +48,15 @@ android {
         }
     }
 
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-   kotlinOptions {
-    jvmTarget = "17"
-    freeCompilerArgs += "-XXLanguage:+UnitConversionsOnArbitraryExpressions"
-}
+    kotlinOptions {
+        jvmTarget = "17"
+        freeCompilerArgs += "-XXLanguage:+UnitConversionsOnArbitraryExpressions"
+    }
 
     buildFeatures {
         compose = true
@@ -82,4 +90,3 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.14.0@aar")
     implementation("com.alphacephei:vosk-android:0.3.47@aar")
 }
-
