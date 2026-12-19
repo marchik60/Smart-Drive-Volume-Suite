@@ -32,6 +32,7 @@ class VoiceAudioArbiter(
     private val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val duckLock = Any()
+    private val hdSpeechHelper by lazy { OnlineSpeechFallbackHelper(appCtx) }
 
     @Volatile
     private var isActive = false
@@ -44,6 +45,12 @@ class VoiceAudioArbiter(
 
     @Volatile
     private var lastFastHintAtMs = 0L
+
+    @Volatile
+    private var ignoreEchoUntilMs = 0L
+
+    @Volatile
+    private var isHdListeningActive = false
 
     @Volatile
     private var pendingClarificationPrefix: String = ""
@@ -75,7 +82,7 @@ class VoiceAudioArbiter(
     private var duckFocusRequest: AudioFocusRequest? = null
 
     private val autoRestoreRunnable = Runnable {
-        if (!VoiceSessionBridge.isSpeaking && !VoiceSessionBridge.isBusy) {
+        if (!VoiceSessionBridge.isSpeaking && !VoiceSessionBridge.isBusy && !isHdListeningActive) {
             releaseVoiceDucking(restoreVolume = true)
             if (isActive && SettingsStore.voiceAssistantEnabled) {
                 SettingsStore.voiceEngineStatus = AppStrings.tr(
@@ -91,6 +98,8 @@ class VoiceAudioArbiter(
         activeCommandWindowUntil = 0L
         partialWakeDetectedAtMs = 0L
         lastFastHintAtMs = 0L
+        ignoreEchoUntilMs = 0L
+        isHdListeningActive = false
         pendingClarificationPrefix = ""
         clarificationAttemptCount = 0
     }
@@ -100,20 +109,33 @@ class VoiceAudioArbiter(
         activeCommandWindowUntil = 0L
         partialWakeDetectedAtMs = 0L
         lastFastHintAtMs = 0L
+        isHdListeningActive = false
         pendingClarificationPrefix = ""
         clarificationAttemptCount = 0
+        hdSpeechHelper.cancel()
         releaseVoiceDucking(restoreVolume = true)
     }
 
     fun setPaused(paused: Boolean) {
         onPauseVosk(paused)
-        if (!paused && !VoiceSessionBridge.isSpeaking && !VoiceSessionBridge.isBusy && activeCommandWindowUntil <= System.currentTimeMillis()) {
+        if (!paused &&
+            !VoiceSessionBridge.isSpeaking &&
+            !VoiceSessionBridge.isBusy &&
+            !isHdListeningActive &&
+            activeCommandWindowUntil <= System.currentTimeMillis()
+        ) {
             releaseVoiceDucking(restoreVolume = true)
         }
     }
 
     fun onAssistantCycleFinished() {
-        if (!VoiceSessionBridge.isSpeaking && !VoiceSessionBridge.isBusy && activeCommandWindowUntil <= System.currentTimeMillis()) {
+        // Защита от реверберации/эха собственного ответа TTS в ванной или салоне (500 мс)
+        ignoreEchoUntilMs = System.currentTimeMillis() + 500L
+        if (!VoiceSessionBridge.isSpeaking &&
+            !VoiceSessionBridge.isBusy &&
+            !isHdListeningActive &&
+            activeCommandWindowUntil <= System.currentTimeMillis()
+        ) {
             releaseVoiceDucking(restoreVolume = true)
             if (isActive && SettingsStore.voiceAssistantEnabled) {
                 SettingsStore.voiceEngineStatus = AppStrings.tr(
@@ -125,17 +147,32 @@ class VoiceAudioArbiter(
     }
 
     /**
-     * Вызывается напрямую из DSP-потока при появлении формантной речи поверх шума/музыки,
-     * чтобы приглушить музыку ещё ДО того, как Vosk соберёт первую гипотезу (убирает задержку 300-500 мс).
+     * Скользящее окно даккинга: мгновенно приглушает музыку при начале речи
+     * и продлевает тишину каждые 400 мс, пока пользователь продолжает задавать длинный вопрос.
      */
     fun onFastVoiceActivityHint() {
         if (!isActive || !SettingsStore.voiceAssistantEnabled || SettingsStore.isInspectorRecordingNow) return
         val now = System.currentTimeMillis()
-        if (isDucked || (now - lastFastHintAtMs) < 2_500L) return
+        if (now < ignoreEchoUntilMs || VoiceSessionBridge.isSpeaking) return
+
+        if (isDucked) {
+            // Если пользователь продолжает говорить — продлеваем окно тишины ещё на 2.2 сек
+            if (now - lastFastHintAtMs >= 400L) {
+                lastFastHintAtMs = now
+                mainHandler.post {
+                    if (isDucked && isActive) {
+                        extendVoiceDucking(2_200L)
+                    }
+                }
+            }
+            return
+        }
+
+        if (now - lastFastHintAtMs < 2_200L) return
         lastFastHintAtMs = now
         mainHandler.post {
             if (!isDucked && isActive && SettingsStore.voiceAssistantEnabled) {
-                engageVoiceDucking(timeoutMs = 1_900L)
+                engageVoiceDucking(timeoutMs = 2_200L)
             }
         }
     }
@@ -177,22 +214,81 @@ class VoiceAudioArbiter(
         if (!isActive || !SettingsStore.voiceAssistantEnabled) return
         pendingClarificationPrefix = normalizePhrase(contextPrefix)
         clarificationAttemptCount++
-        engageVoiceDucking(timeoutMs = delayAfterSpeechMs + 9_000L)
+        engageVoiceDucking(timeoutMs = delayAfterSpeechMs + 9_500L)
+
+        val launchClarification = {
+            if (isActive && SettingsStore.voiceAssistantEnabled) {
+                if (hdSpeechHelper.isAvailable()) {
+                    startHdCommandListening(prefixToPrepend = pendingClarificationPrefix)
+                } else {
+                    activeCommandWindowUntil = System.currentTimeMillis() + 8_000L
+                    SettingsStore.voiceEngineStatus = AppStrings.tr(
+                        "Жду уточнение (8 сек)...",
+                        "Waiting for clarification (8s)..."
+                    )
+                }
+            }
+        }
+
         if (delayAfterSpeechMs <= 0L) {
-            activeCommandWindowUntil = System.currentTimeMillis() + 8_000L
-            SettingsStore.voiceEngineStatus = AppStrings.tr(
-                "Жду уточнение (8 сек)...",
-                "Waiting for clarification (8s)..."
-            )
+            launchClarification()
         } else {
-            mainHandler.postDelayed({
-                if (!isActive || !SettingsStore.voiceAssistantEnabled) return@postDelayed
-                activeCommandWindowUntil = System.currentTimeMillis() + 8_000L
+            mainHandler.postDelayed({ launchClarification() }, delayAfterSpeechMs.coerceIn(100L, 6_000L))
+        }
+    }
+
+    /**
+     * Запускает второй каскад (нейросетевой SpeechRecognizer) для безошибочного приёма
+     * сложных вопросов, названий городов и уточнений при наличии интернета.
+     */
+    private fun startHdCommandListening(prefixToPrepend: String = "") {
+        if (isHdListeningActive || !hdSpeechHelper.isAvailable()) return
+        isHdListeningActive = true
+        engageVoiceDucking(timeoutMs = 10_000L)
+
+        hdSpeechHelper.listenSingleCommand(maxDurationMs = 7_500L) { hdText ->
+            isHdListeningActive = false
+            if (!isActive || !SettingsStore.voiceAssistantEnabled) {
+                releaseVoiceDucking(restoreVolume = true)
+                return@listenSingleCommand
+            }
+
+            val norm = normalizePhrase(hdText.orEmpty())
+            if (norm.isBlank()) {
+                // Если HD-распознаватель ничего не поймал — даём ещё 4 секунды офлайн-Vosk
+                activeCommandWindowUntil = System.currentTimeMillis() + 4_000L
                 SettingsStore.voiceEngineStatus = AppStrings.tr(
-                    "Жду уточнение (8 сек)...",
-                    "Waiting for clarification (8s)..."
+                    "Слушаю команду (4 сек)...",
+                    "Listening for command (4s)..."
                 )
-            }, delayAfterSpeechMs.coerceIn(100L, 6_000L))
+                return@listenSingleCommand
+            }
+
+            val wakeWord = normalizePhrase(SettingsStore.voiceWakeWord).ifBlank { "марчик" }
+            val wakeMatch = matchWakeWordAnywhere(norm, wakeWord)
+            val pureCmd = if (wakeMatch.matched && wakeMatch.remainingCommand.isNotBlank()) {
+                wakeMatch.remainingCommand
+            } else {
+                norm
+            }
+
+            val finalQuery = if (prefixToPrepend.isNotBlank() && !pureCmd.startsWith(prefixToPrepend)) {
+                "$prefixToPrepend $pureCmd".trim()
+            } else {
+                pureCmd
+            }
+
+            pendingClarificationPrefix = ""
+            activeCommandWindowUntil = 0L
+            processRecognizedCommand(
+                extractedCommand = finalQuery,
+                isFollowUpReply = true,
+                minConfidence = 0.95f,
+                avgConfidence = 0.95f,
+                lowestConfidenceWord = "",
+                confidentPrefix = finalQuery,
+                allowHdRetry = false
+            )
         }
     }
 
@@ -204,12 +300,14 @@ class VoiceAudioArbiter(
         lowestConfidenceWord: String = "",
         confidentPrefix: String = ""
     ) {
-        if (!isActive || !SettingsStore.voiceAssistantEnabled) return
+        if (!isActive || !SettingsStore.voiceAssistantEnabled || isHdListeningActive) return
+
+        val now = System.currentTimeMillis()
+        if (now < ignoreEchoUntilMs) return
 
         val cleaned = normalizePhrase(rawText)
         if (cleaned.isBlank()) return
 
-        val now = System.currentTimeMillis()
         val wakeWord = normalizePhrase(SettingsStore.voiceWakeWord).ifBlank { "марчик" }
         val wakeMatch = matchWakeWordAnywhere(cleaned, wakeWord)
 
@@ -244,15 +342,15 @@ class VoiceAudioArbiter(
             return
         }
 
-        // Потоковая гипотеза
+        // Потоковая гипотеза: при обнаружении имени или продолжении речи продлеваем даккинг
         if (!isFinal) {
             val tokens = cleaned.split(" ").take(4)
             val partialHasPrefix = tokens.any { tok -> isPartialPrefixMatch(tok, wakeWord) }
             if (partialHasPrefix || wakeMatch.matched || now <= activeCommandWindowUntil) {
-                engageVoiceDucking(timeoutMs = 6_500L)
+                engageVoiceDucking(timeoutMs = 7_500L)
                 if (wakeMatch.matched) {
                     partialWakeDetectedAtMs = now
-                    activeCommandWindowUntil = now + 5_500L
+                    activeCommandWindowUntil = now + 6_500L
                 }
                 SettingsStore.voiceEngineStatus = AppStrings.tr(
                     "Слушаю команду...",
@@ -262,7 +360,7 @@ class VoiceAudioArbiter(
             return
         }
 
-        val hadRecentPartialWake = (now - partialWakeDetectedAtMs) in 1..3_800L
+        val hadRecentPartialWake = (now - partialWakeDetectedAtMs) in 1..4_200L
         partialWakeDetectedAtMs = 0L
 
         val isFollowUpReply = !wakeMatch.matched && (now <= activeCommandWindowUntil || hadRecentPartialWake)
@@ -270,14 +368,20 @@ class VoiceAudioArbiter(
         val extractedCommand: String? = when {
             wakeMatch.matched -> {
                 if (wakeMatch.remainingCommand.isBlank()) {
-                    engageVoiceDucking(timeoutMs = 6_500L)
-                    activeCommandWindowUntil = now + 5_500L
+                    engageVoiceDucking(timeoutMs = 8_000L)
                     SettingsStore.lastVoiceHeardText = SettingsStore.voiceWakeWord
-                    SettingsStore.voiceEngineStatus = AppStrings.tr(
-                        "Слушаю команду (5 сек)...",
-                        "Listening for command (5s)..."
-                    )
-                    AppLog.i("VOICE", "Активация по имени («$cleaned» -> «$wakeWord») — жду команду 5 сек (звук=1)")
+                    // Если сказали только «Марчик» и есть интернет — включаем HD-распознавание для вопроса
+                    if (hdSpeechHelper.isAvailable() && (SettingsStore.onlineAssistantEnabled || SettingsStore.isProActive)) {
+                        AppLog.i("VOICE", "Активация по имени «$wakeWord» → переключаюсь на HD-распознавание вопроса")
+                        startHdCommandListening()
+                    } else {
+                        activeCommandWindowUntil = now + 6_000L
+                        SettingsStore.voiceEngineStatus = AppStrings.tr(
+                            "Слушаю команду (6 сек)...",
+                            "Listening for command (6s)..."
+                        )
+                        AppLog.i("VOICE", "Активация по имени («$cleaned» -> «$wakeWord») — жду команду 6 сек")
+                    }
                     return
                 } else {
                     activeCommandWindowUntil = 0L
@@ -306,6 +410,29 @@ class VoiceAudioArbiter(
 
         if (extractedCommand.isNullOrBlank()) return
 
+        processRecognizedCommand(
+            extractedCommand = extractedCommand,
+            isFollowUpReply = isFollowUpReply,
+            minConfidence = minConfidence,
+            avgConfidence = avgConfidence,
+            lowestConfidenceWord = lowestConfidenceWord,
+            confidentPrefix = confidentPrefix,
+            allowHdRetry = true
+        )
+    }
+
+    private fun processRecognizedCommand(
+        extractedCommand: String,
+        isFollowUpReply: Boolean,
+        minConfidence: Float,
+        avgConfidence: Float,
+        lowestConfidenceWord: String,
+        confidentPrefix: String,
+        allowHdRetry: Boolean
+    ) {
+        val now = System.currentTimeMillis()
+        val wakeWord = normalizePhrase(SettingsStore.voiceWakeWord).ifBlank { "марчик" }
+
         if (extractedCommand == lastExecutedFingerprint && (now - lastExecutedAtMs) < 1_500L) {
             releaseVoiceDucking(restoreVolume = true)
             return
@@ -317,6 +444,7 @@ class VoiceAudioArbiter(
             "Mic active — waiting for \"${SettingsStore.voiceWakeWord}\""
         )
 
+        // 1. Мгновенные локальные команды (выполняются за 0.1 сек без задержки сети)
         val localResult = executeCommand(extractedCommand, allowShortAliases = isFollowUpReply)
         lastExecutedFingerprint = extractedCommand
         lastExecutedAtMs = now
@@ -330,6 +458,7 @@ class VoiceAudioArbiter(
             return
         }
 
+        // 2. Неполный запрос («погода в», «что такое»)
         if (isIncompleteQuery(extractedCommand) && clarificationAttemptCount < 1) {
             engageVoiceDucking(timeoutMs = 15_000L)
             val question = AppStrings.tr(
@@ -341,19 +470,20 @@ class VoiceAudioArbiter(
             return
         }
 
-        val isLowConfidence = (minConfidence < 0.42f && avgConfidence < 0.55f)
+        // 3. Низкая уверенность Vosk на длинном вопросе — если доступен HD-распознаватель, переспрашиваем через него
+        val isLowConfidence = (minConfidence < 0.50f && avgConfidence < 0.62f)
         if (isLowConfidence && clarificationAttemptCount < 1) {
             engageVoiceDucking(timeoutMs = 15_000L)
             val safePrefix = cleanPrefixFromWakeWord(confidentPrefix, wakeWord)
             val question = if (lowestConfidenceWord.length >= 3) {
                 AppStrings.tr(
-                    "Не совсем расслышал слово «$lowestConfidenceWord». Повторите, пожалуйста, чуть чётче.",
-                    "I didn't quite catch the word \"$lowestConfidenceWord\". Please repeat it clearly."
+                    "Не совсем расслышал слово «$lowestConfidenceWord». Повторите, пожалуйста.",
+                    "I didn't quite catch the word \"$lowestConfidenceWord\". Please repeat it."
                 )
             } else {
                 AppStrings.tr(
-                    "Не удалось чётко разобрать фразу. Повторите, пожалуйста.",
-                    "I couldn't hear that clearly. Please repeat."
+                    "Повторите, пожалуйста, вопрос чуть чётче.",
+                    "Please repeat your question a bit more clearly."
                 )
             }
             AppLog.i("VOICE", "Низкая уверенность Vosk (min=$minConfidence, word='$lowestConfidenceWord'), переспрашиваю")
@@ -361,9 +491,10 @@ class VoiceAudioArbiter(
             return
         }
 
+        // 4. Передача вопроса в онлайн-помощник (погода, курс валют, Википедия)
         if (SettingsStore.onlineAssistantEnabled || SettingsStore.isProActive) {
             engageVoiceDucking(timeoutMs = 25_000L)
-            AppLog.i("VOICE", "Передаю запрос в онлайн-помощник (музыка удерживается на 1): «$extractedCommand»")
+            AppLog.i("VOICE", "Передаю запрос в онлайн-помощник: «$extractedCommand»")
             onOnlineQuery(extractedCommand)
         } else {
             AppLog.w(
@@ -664,7 +795,15 @@ class VoiceAudioArbiter(
         return CommandExecResult(handled = false)
     }
 
-    private fun engageVoiceDucking(timeoutMs: Long = 6_000L) {
+    private fun extendVoiceDucking(extraMs: Long) {
+        synchronized(duckLock) {
+            if (!isDucked) return
+            mainHandler.removeCallbacks(autoRestoreRunnable)
+            mainHandler.postDelayed(autoRestoreRunnable, extraMs)
+        }
+    }
+
+    private fun engageVoiceDucking(timeoutMs: Long = 6_500L) {
         synchronized(duckLock) {
             mainHandler.removeCallbacks(autoRestoreRunnable)
             mainHandler.postDelayed(autoRestoreRunnable, timeoutMs)
