@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.pro.InspectorRecordItem
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
@@ -45,6 +46,11 @@ import com.smartvolume.pro.pro.ProDriveFeaturesManager
 @Composable
 fun InspectorDictaphoneRecordsBlock(
     isFeatureEnabled: Boolean,
+    isNight: Boolean = SettingsStore.isNightTheme,
+    cardBorder: Color = if (isNight) Color(0xFF1E293B) else Color(0xFFE2E6EC),
+    textPrimary: Color = if (isNight) Color(0xFFF8FAFC) else Color(0xFF111827),
+    textSecondary: Color = if (isNight) Color(0xFF94A3B8) else Color(0xFF6B7280),
+    accentBlue: Color = Color(0xFF38BDF8),
     modifier: Modifier = Modifier
 ) {
     if (!isFeatureEnabled) return
@@ -67,28 +73,31 @@ fun InspectorDictaphoneRecordsBlock(
         }
     }
 
+    val containerBg = if (isNight) Color(0xFF0F172A) else Color(0xFFF6F7F9)
+    val itemBg = if (isNight) Color(0xFF1E293B) else Color.White
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(top = 8.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFFF6F7F9))
-            .border(1.dp, Color(0xFFE2E6EC), RoundedCornerShape(14.dp))
+            .background(containerBg)
+            .border(1.dp, cardBorder, RoundedCornerShape(14.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = "Последние записи",
+            text = AppStrings.tr("Последние записи", "Recent recordings"),
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
-            color = Color(0xFF374151)
+            color = textPrimary
         )
 
         if (recentRecords.isEmpty()) {
             Text(
-                text = "Записей пока нет",
+                text = AppStrings.tr("Записей пока нет", "No recordings yet"),
                 fontSize = 13.sp,
-                color = Color(0xFF6B7280),
+                color = textSecondary,
                 modifier = Modifier.padding(vertical = 4.dp)
             )
         } else {
@@ -98,8 +107,8 @@ fun InspectorDictaphoneRecordsBlock(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White)
-                        .border(1.dp, Color(0xFFE5E7EB), RoundedCornerShape(10.dp))
+                        .background(itemBg)
+                        .border(1.dp, cardBorder, RoundedCornerShape(10.dp))
                         .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -108,12 +117,12 @@ fun InspectorDictaphoneRecordsBlock(
                             text = item.displayDateTime,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
-                            color = Color(0xFF111827)
+                            color = textPrimary
                         )
                         Text(
-                            text = "${item.sizeKb} КБ",
+                            text = "${item.sizeKb} " + AppStrings.tr("КБ", "KB"),
                             fontSize = 11.sp,
-                            color = Color(0xFF6B7280)
+                            color = textSecondary
                         )
                     }
 
@@ -125,8 +134,12 @@ fun InspectorDictaphoneRecordsBlock(
                     ) {
                         Icon(
                             imageVector = if (isPlayingThis) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlayingThis) "Пауза" else "Воспроизвести",
-                            tint = if (isPlayingThis) Color(0xFF0D9488) else Color(0xFF1F2937)
+                            contentDescription = if (isPlayingThis) {
+                                AppStrings.tr("Пауза", "Pause")
+                            } else {
+                                AppStrings.tr("Воспроизвести", "Play")
+                            },
+                            tint = if (isPlayingThis) Color(0xFF0D9488) else textPrimary
                         )
                     }
 
@@ -136,8 +149,8 @@ fun InspectorDictaphoneRecordsBlock(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Удалить запись",
-                            tint = Color(0xFFDC2626)
+                            contentDescription = AppStrings.tr("Удалить запись", "Delete recording"),
+                            tint = Color(0xFFEF4444)
                         )
                     }
                 }
@@ -151,19 +164,19 @@ fun InspectorDictaphoneRecordsBlock(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(10.dp),
             colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = Color.White,
-                contentColor = Color(0xFF111827)
+                containerColor = itemBg,
+                contentColor = textPrimary
             )
         ) {
             Icon(
                 imageVector = Icons.Rounded.FolderOpen,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
-                tint = Color(0xFF0D9488)
+                tint = accentBlue
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Открыть папку с записями",
+                text = AppStrings.tr("Открыть папку с записями", "Open recordings folder"),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium
             )
@@ -175,13 +188,16 @@ fun InspectorDictaphoneRecordsBlock(
             onDismissRequest = { recordToDelete = null },
             title = {
                 Text(
-                    text = "Удалить запись?",
+                    text = AppStrings.tr("Удалить запись?", "Delete recording?"),
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Text(
-                    text = "Вы действительно хотите удалить запись от ${pendingItem.displayDateTime}? Восстановить её будет невозможно."
+                    text = AppStrings.tr(
+                        "Вы действительно хотите удалить запись от ${pendingItem.displayDateTime}? Восстановить её будет невозможно.",
+                        "Are you sure you want to delete the recording from ${pendingItem.displayDateTime}? This cannot be undone."
+                    )
                 )
             },
             confirmButton = {
@@ -192,15 +208,15 @@ fun InspectorDictaphoneRecordsBlock(
                     }
                 ) {
                     Text(
-                        text = "Удалить",
-                        color = Color(0xFFDC2626),
+                        text = AppStrings.tr("Удалить", "Delete"),
+                        color = Color(0xFFEF4444),
                         fontWeight = FontWeight.SemiBold
                     )
                 }
             },
             dismissButton = {
                 TextButton(onClick = { recordToDelete = null }) {
-                    Text(text = "Отмена")
+                    Text(text = AppStrings.tr("Отмена", "Cancel"))
                 }
             }
         )
