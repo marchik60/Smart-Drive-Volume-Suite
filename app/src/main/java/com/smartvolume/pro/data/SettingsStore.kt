@@ -165,7 +165,13 @@ object SettingsStore {
     @Volatile var overlaySwipesEnabled: Boolean = true
     @Volatile var overlaySnapAnchor: SnapAnchor? = null
 
+    // Гараж, марка, модель и кузов транспорта
     @Volatile var vehicleBodyType: VehicleBodyType = VehicleBodyType.SEDAN
+    @Volatile var vehicleBrandId: String = ""
+    @Volatile var vehicleModelId: String = ""
+    @Volatile var vehicleIsCustomRare: Boolean = false
+    @Volatile var vehicleCustomLabel: String = ""
+    @Volatile var vehicleSetupCompleted: Boolean = false
 
     @Volatile var audioControlMethod: AudioControlMethod = AudioControlMethod.AUTO
 
@@ -499,6 +505,13 @@ object SettingsStore {
         vehicleBodyType = runCatching {
             VehicleBodyType.valueOf(prefs.getString("vehicleBodyType", VehicleBodyType.SEDAN.name)!!)
         }.getOrDefault(VehicleBodyType.SEDAN)
+        vehicleBrandId = prefs.getString("vehicleBrandId", "") ?: ""
+        vehicleModelId = prefs.getString("vehicleModelId", "") ?: ""
+        vehicleIsCustomRare = prefs.getBoolean("vehicleIsCustomRare", false)
+        vehicleCustomLabel = prefs.getString("vehicleCustomLabel", "") ?: ""
+        vehicleSetupCompleted = prefs.getBoolean("vehicleSetupCompleted", false)
+        VehicleGarageCatalog.ensureLoaded(context)
+        VehicleGarageCatalog.normalizeStoredSelection(context)
 
         audioControlMethod = runCatching {
             AudioControlMethod.valueOf(prefs.getString("audioControlMethod", AudioControlMethod.AUTO.name)!!)
@@ -639,6 +652,11 @@ object SettingsStore {
             .putBoolean("overlaySwipesEnabled", overlaySwipesEnabled)
             .putString("overlaySnapAnchor", overlaySnapAnchor?.name)
             .putString("vehicleBodyType", vehicleBodyType.name)
+            .putString("vehicleBrandId", vehicleBrandId)
+            .putString("vehicleModelId", vehicleModelId)
+            .putBoolean("vehicleIsCustomRare", vehicleIsCustomRare)
+            .putString("vehicleCustomLabel", vehicleCustomLabel)
+            .putBoolean("vehicleSetupCompleted", vehicleSetupCompleted)
             .putString("audioControlMethod", audioControlMethod.name)
             .putBoolean("safeStartEnabled", safeStartEnabled)
             .putInt("safeStartVolume", safeStartVolume)
