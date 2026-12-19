@@ -262,6 +262,7 @@ object BackupManager {
             if (root.has("vehicleIsCustomRare")) SettingsStore.vehicleIsCustomRare = root.optBoolean("vehicleIsCustomRare", false)
             if (root.has("vehicleCustomLabel")) SettingsStore.vehicleCustomLabel = root.optString("vehicleCustomLabel", "")
             if (root.has("vehicleSetupCompleted")) SettingsStore.vehicleSetupCompleted = root.optBoolean("vehicleSetupCompleted", false)
+            SettingsStore.vehicleNeedsAssemblyAnimation = true
             VehicleGarageCatalog.ensureLoaded(context)
             VehicleGarageCatalog.normalizeStoredSelection(context)
 
