@@ -2,30 +2,39 @@ package com.smartvolume.pro.ui
 
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,18 +46,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.smartvolume.pro.data.AppStrings
-import com.smartvolume.pro.data.EffectiveVehicleRenderSpec
-import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.VehicleBodyType
 import com.smartvolume.pro.data.VehicleGarageCatalog
@@ -60,301 +65,140 @@ fun VehicleFirstRunSetupDialog(
     isNight: Boolean,
     onCompleted: () -> Unit
 ) {
-    var shouldShow by remember { mutableStateOf(!SettingsStore.vehicleSetupCompleted) }
-    if (!shouldShow || splashVisible) return
+    if (splashVisible || SettingsStore.vehicleSetupCompleted) return
 
-    val isHeadUnit = remember { HardwareInfo.isHeadUnit() }
-    val brands = remember(context) { VehicleGarageCatalog.ensureLoaded(context) }
-
-    var selectedBrandId by remember {
-        mutableStateOf(SettingsStore.vehicleBrandId.ifEmpty { brands.firstOrNull()?.id.orEmpty() })
-    }
-    var selectedModelId by remember {
-        val defaultModel = VehicleGarageCatalog.findBrand(selectedBrandId, context)?.models?.firstOrNull()?.id.orEmpty()
-        mutableStateOf(SettingsStore.vehicleModelId.ifEmpty { defaultModel })
-    }
-    var isCustomRare by remember { mutableStateOf(SettingsStore.vehicleIsCustomRare) }
-    var customLabel by remember { mutableStateOf(SettingsStore.vehicleCustomLabel) }
-    var selectedBody by remember { mutableStateOf(SettingsStore.vehicleBodyType) }
-
-    val allowedBodies = remember(selectedBrandId, selectedModelId, isCustomRare, isHeadUnit) {
-        if (!isHeadUnit) {
-            VehicleBodyType.entries
-        } else {
-            VehicleGarageCatalog.getAllowedBodiesForSelection(
-                brandId = selectedBrandId,
-                modelId = selectedModelId,
-                isCustomRare = isCustomRare,
-                context = context
-            )
-        }
-    }
-
-    LaunchedEffect(allowedBodies) {
-        if (selectedBody !in allowedBodies && allowedBodies.isNotEmpty()) {
-            selectedBody = allowedBodies.first()
-        }
-    }
-
-    val cardBg = if (isNight) Color(0xFF0A1324) else Color(0xFFF8FAFC)
-    val borderCol = if (isNight) Color(0xFF1E3A5F) else Color(0xFFCBD5E1)
-    val textPrimary = if (isNight) Color(0xFFF1F5F9) else Color(0xFF0F172A)
+    val isPro = SettingsStore.isProActive
+    val cardBg = if (isNight) Color(0xFF0D1526) else Color(0xFFFFFFFF)
+    val cardBorder = if (isNight) Color(0xFF1D2C46) else Color(0xFFD8E1EB)
+    val textPrimary = if (isNight) Color(0xFFF8FAFC) else Color(0xFF0F172A)
     val textSecondary = if (isNight) Color(0xFF94A3B8) else Color(0xFF475569)
-    val accentBlue = Color(0xFF38BDF8)
+    val accentBlue = if (isNight) Color(0xFF38BDF8) else Color(0xFF2563EB)
+    val accentGreen = if (isNight) Color(0xFF34D399) else Color(0xFF059669)
+    val accentAmber = if (isNight) Color(0xFFFBBF24) else Color(0xFFD97706)
+
+    LaunchedEffect(Unit) {
+        VehicleGarageCatalog.ensureLoaded(context)
+    }
 
     Dialog(
-        onDismissRequest = { /* требуем подтверждения выбора при первом запуске */ },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = {
+            SettingsStore.vehicleSetupCompleted = true
+            SettingsStore.save(context)
+            onCompleted()
+        },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false
+        )
     ) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(22.dp),
             color = cardBg,
-            border = BorderStroke(1.2.dp, borderCol),
+            border = BorderStroke(1.dp, cardBorder),
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .padding(vertical = 12.dp)
+                .fillMaxWidth(0.95f)
+                .heightIn(max = 680.dp)
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.DirectionsCar,
-                        contentDescription = null,
-                        tint = accentBlue,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Column {
-                        Text(
-                            text = if (isHeadUnit) {
-                                AppStrings.tr("Настройка автомобиля для заставки", "Configure Vehicle for Cockpit")
-                            } else {
-                                AppStrings.tr("Выберите тип кузова", "Select Vehicle Body Type")
-                            },
-                            color = textPrimary,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 15.sp
-                        )
-                        Text(
-                            text = if (isHeadUnit) {
-                                AppStrings.tr(
-                                    "Выберите марку, модель и доступный кузов для 3D-голограммы",
-                                    "Select brand, model & valid body for 3D hologram"
-                                )
-                            } else {
-                                AppStrings.tr(
-                                    "Быстрый выбор силуэта для экрана запуска",
-                                    "Quick silhouette selection for splash screen"
-                                )
-                            },
-                            color = textSecondary,
-                            fontSize = 11.5.sp
-                        )
-                    }
-                }
-
-                // Превью кузова
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(84.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color(0xFF040A17), Color(0xFF0B1C38))
-                            )
-                        )
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val vW = (size.width * 0.58f).coerceIn(160f, 300f)
-                        val vH = vW * 0.36f
-                        val vLeft = (size.width - vW) * 0.44f
-                        val vTop = (size.height - vH) * 0.56f
-                        drawLine(
-                            color = Color(0xFF38BDF8).copy(alpha = 0.45f),
-                            start = Offset(0f, vTop + vH),
-                            end = Offset(size.width, vTop + vH),
-                            strokeWidth = 2f
-                        )
-                        val previewSpec = EffectiveVehicleRenderSpec(
-                            bodyType = selectedBody,
-                            preset = VehicleGarageCatalog.findModel(selectedBrandId, selectedModelId, context)?.preset
-                                ?: com.smartvolume.pro.data.VehicleModelPreset.BASE_GENERIC,
-                            hasModelEnhancements = isHeadUnit && !isCustomRare && SettingsStore.isProActive,
-                            displayTitle = "",
-                            modelSignature = ""
-                        )
-                        DrawDetailedVehicle(
-                            bodyType = selectedBody,
-                            left = vLeft,
-                            top = vTop,
-                            width = vW,
-                            height = vH,
-                            wheelRotation = 25f,
-                            canvasWidth = size.width,
-                            renderSpec = previewSpec
-                        )
-                    }
-                }
-
-                // Для автомагнитолы — полный каскад Марка -> Модель -> Допустимые кузова или Редкое авто
-                if (isHeadUnit) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = accentBlue.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.45f))
                     ) {
-                        FilterChip(
-                            selected = !isCustomRare,
-                            onClick = { isCustomRare = false },
-                            label = {
-                                Text(
-                                    AppStrings.tr("Каталог марок", "Brand Catalog"),
-                                    fontSize = 12.sp
-                                )
-                            }
-                        )
-                        FilterChip(
-                            selected = isCustomRare,
-                            onClick = { isCustomRare = true },
-                            label = {
-                                Text(
-                                    AppStrings.tr("Редкое авто", "Rare / Custom Car"),
-                                    fontSize = 12.sp
-                                )
-                            }
-                        )
-                    }
-
-                    if (isCustomRare) {
-                        OutlinedTextField(
-                            value = customLabel,
-                            onValueChange = { customLabel = it.take(36) },
-                            singleLine = true,
-                            label = {
-                                Text(
-                                    AppStrings.tr("Название авто (необязательно)", "Vehicle Name (optional)"),
-                                    fontSize = 12.sp
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    } else {
-                        Text(
-                            text = AppStrings.tr("1. Марка:", "1. Brand:"),
-                            color = textSecondary,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            brands.forEach { brand ->
-                                FilterChip(
-                                    selected = selectedBrandId == brand.id,
-                                    onClick = {
-                                        selectedBrandId = brand.id
-                                        val firstModel = brand.models.firstOrNull()
-                                        selectedModelId = firstModel?.id.orEmpty()
-                                        if (firstModel != null && selectedBody !in firstModel.allowedBodies) {
-                                            selectedBody = firstModel.allowedBodies.first()
-                                        }
-                                    },
-                                    label = { Text(brand.displayName(), fontSize = 12.sp) }
-                                )
-                            }
-                        }
-
-                        val currentBrand = VehicleGarageCatalog.findBrand(selectedBrandId, context)
-                        if (currentBrand != null) {
-                            Text(
-                                text = AppStrings.tr("2. Модель:", "2. Model:"),
-                                color = textSecondary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold
+                        Box(modifier = Modifier.padding(9.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.DirectionsCar,
+                                contentDescription = null,
+                                tint = accentBlue,
+                                modifier = Modifier.size(22.dp)
                             )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                currentBrand.models.forEach { model ->
-                                    FilterChip(
-                                        selected = selectedModelId == model.id,
-                                        onClick = {
-                                            selectedModelId = model.id
-                                            if (selectedBody !in model.allowedBodies) {
-                                                selectedBody = model.allowedBodies.first()
-                                            }
-                                        },
-                                        label = { Text(model.displayName(), fontSize = 12.sp) }
-                                    )
-                                }
-                            }
                         }
                     }
-                }
-
-                Text(
-                    text = if (isHeadUnit && !isCustomRare) {
-                        AppStrings.tr("3. Доступный тип кузова для модели:", "3. Available Body Type for Model:")
-                    } else {
-                        AppStrings.tr("Тип кузова:", "Body Type:")
-                    },
-                    color = textSecondary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    allowedBodies.forEach { body ->
-                        FilterChip(
-                            selected = selectedBody == body,
-                            onClick = { selectedBody = body },
-                            label = { Text(AppStrings.vehicleBodyName(body), fontSize = 12.sp) }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = AppStrings.tr("Настройка вашего транспорта", "Configure Your Vehicle"),
+                            color = textPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = AppStrings.tr(
+                                "1. Марка → 2. Модель → 3. Кузов (для 3D-голограммы)",
+                                "1. Brand → 2. Model → 3. Body style (for 3D hologram)"
+                            ),
+                            color = textSecondary,
+                            fontSize = 12.sp
                         )
                     }
                 }
 
-                Button(
-                    onClick = {
-                        if (isHeadUnit) {
-                            SettingsStore.vehicleIsCustomRare = isCustomRare
-                            SettingsStore.vehicleCustomLabel = customLabel.trim()
-                            SettingsStore.vehicleBrandId = if (isCustomRare) "" else selectedBrandId
-                            SettingsStore.vehicleModelId = if (isCustomRare) "" else selectedModelId
-                        } else {
-                            SettingsStore.vehicleIsCustomRare = false
-                            SettingsStore.vehicleCustomLabel = ""
-                            SettingsStore.vehicleBrandId = ""
-                            SettingsStore.vehicleModelId = ""
-                        }
-                        SettingsStore.vehicleBodyType = selectedBody
-                        SettingsStore.vehicleSetupCompleted = true
-                        VehicleGarageCatalog.normalizeStoredSelection(context)
-                        SettingsStore.save(context)
-                        shouldShow = false
-                        onCompleted()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = accentBlue),
-                    modifier = Modifier.fillMaxWidth()
+                VehicleStepByStepWizard(
+                    context = context,
+                    isPro = isPro,
+                    isNight = isNight,
+                    cardBorder = cardBorder,
+                    textPrimary = textPrimary,
+                    textSecondary = textSecondary,
+                    accentBlue = accentBlue,
+                    accentGreen = accentGreen,
+                    accentAmber = accentAmber,
+                    onSelectionChanged = {}
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = AppStrings.tr("Сохранить и продолжить", "Save & Continue"),
-                        color = Color(0xFF041022),
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    OutlinedButton(
+                        onClick = {
+                            SettingsStore.vehicleSetupCompleted = true
+                            SettingsStore.save(context)
+                            onCompleted()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = AppStrings.tr("Пропустить", "Skip"),
+                            color = textSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            SettingsStore.vehicleSetupCompleted = true
+                            SettingsStore.save(context)
+                            onCompleted()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accentBlue),
+                        modifier = Modifier.weight(1.4f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = AppStrings.tr("Сохранить и начать", "Save & Continue"),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
             }
         }
@@ -368,51 +212,28 @@ fun VehicleGarageSelectorCard(
     style: SettingsTabStyle,
     onUiChanged: () -> Unit
 ) {
-    val chipColors = style.chipColors()
-    val textFieldColors = style.textFieldColors()
-    val brands = remember(context) { VehicleGarageCatalog.ensureLoaded(context) }
+    var localTick by remember { mutableIntStateOf(0) }
+    var expandedWizard by remember { mutableStateOf(false) }
 
-    var tick by remember { mutableIntStateOf(0) }
-    var selectedBrandId by remember { mutableStateOf(SettingsStore.vehicleBrandId) }
-    var selectedModelId by remember { mutableStateOf(SettingsStore.vehicleModelId) }
-    var isCustomRare by remember { mutableStateOf(SettingsStore.vehicleIsCustomRare) }
-    var customLabel by remember { mutableStateOf(SettingsStore.vehicleCustomLabel) }
-    var selectedBody by remember { mutableStateOf(SettingsStore.vehicleBodyType) }
-
-    val allowedBodies = remember(selectedBrandId, selectedModelId, isCustomRare, tick) {
-        if (selectedBrandId.isBlank() && !isCustomRare) {
-            VehicleBodyType.entries
-        } else {
-            VehicleGarageCatalog.getAllowedBodiesForSelection(
-                brandId = selectedBrandId,
-                modelId = selectedModelId,
-                isCustomRare = isCustomRare,
-                context = context
-            )
-        }
+    LaunchedEffect(Unit) {
+        VehicleGarageCatalog.ensureLoaded(context)
     }
 
-    val effectiveSpec = remember(selectedBrandId, selectedModelId, isCustomRare, customLabel, selectedBody, isPro, tick) {
-        VehicleGarageCatalog.resolveEffectiveRenderSpec(isPro = isPro)
-    }
-
-    fun persistSelection() {
-        SettingsStore.vehicleIsCustomRare = isCustomRare
-        SettingsStore.vehicleCustomLabel = customLabel.trim()
-        SettingsStore.vehicleBrandId = if (isCustomRare) "" else selectedBrandId
-        SettingsStore.vehicleModelId = if (isCustomRare) "" else selectedModelId
-        SettingsStore.vehicleBodyType = selectedBody
-        SettingsStore.vehicleSetupCompleted = true
-        VehicleGarageCatalog.normalizeStoredSelection(context)
-        selectedBody = SettingsStore.vehicleBodyType
-        SettingsStore.save(context)
-        tick++
-        onUiChanged()
+    val currentSummary = remember(
+        localTick,
+        SettingsStore.vehicleBrandId,
+        SettingsStore.vehicleModelId,
+        SettingsStore.vehicleBodyType,
+        SettingsStore.vehicleIsCustomRare,
+        SettingsStore.vehicleCustomLabel,
+        SettingsStore.appLanguage
+    ) {
+        VehicleGarageCatalog.formatSelectedVehicleSummary(context)
     }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = style.cardBorder.copy(alpha = 0.22f),
+        color = style.cardBorder.copy(alpha = 0.25f),
         border = BorderStroke(1.dp, style.cardBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -434,244 +255,608 @@ fun VehicleGarageSelectorCard(
                         imageVector = Icons.Default.DirectionsCar,
                         contentDescription = null,
                         tint = style.accentBlue,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
-                    Text(
-                        text = AppStrings.tr("Транспорт и кузов в заставке", "Splash Vehicle & Body"),
-                        color = style.textPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
+                    Column {
+                        Text(
+                            text = AppStrings.tr("Мой транспорт (3D-голограмма)", "My Vehicle (3D Hologram)"),
+                            color = style.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = currentSummary,
+                            color = style.accentBlue,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-                Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = style.accentBlue.copy(alpha = 0.16f)
+
+                OutlinedButton(
+                    onClick = { expandedWizard = !expandedWizard }
                 ) {
                     Text(
-                        text = effectiveSpec.displayTitle,
+                        text = if (expandedWizard) {
+                            AppStrings.tr("Свернуть", "Collapse")
+                        } else {
+                            AppStrings.tr("Изменить", "Change")
+                        },
                         color = style.accentBlue,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        fontSize = 12.sp
                     )
                 }
             }
 
-            // Живое 2D-превью (нажатие переключает допустимый кузов)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(92.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color(0xFF040A17), Color(0xFF0B1C38))
-                        )
-                    )
-                    .clickable {
-                        if (allowedBodies.isNotEmpty()) {
-                            val idx = allowedBodies.indexOf(selectedBody).coerceAtLeast(0)
-                            selectedBody = allowedBodies[(idx + 1) % allowedBodies.size]
-                            persistSelection()
-                        }
+            if (expandedWizard) {
+                VehicleStepByStepWizard(
+                    context = context,
+                    isPro = isPro,
+                    isNight = style.isNight,
+                    cardBorder = style.cardBorder,
+                    textPrimary = style.textPrimary,
+                    textSecondary = style.textSecondary,
+                    accentBlue = style.accentBlue,
+                    accentGreen = style.accentGreen,
+                    accentAmber = style.accentAmber,
+                    onSelectionChanged = {
+                        localTick++
+                        onUiChanged()
                     }
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val vW = (size.width * 0.62f).coerceIn(170f, 320f)
-                    val vH = vW * 0.36f
-                    val vLeft = (size.width - vW) * 0.42f
-                    val vTop = (size.height - vH) * 0.56f
-                    drawLine(
-                        color = Color(0xFF38BDF8).copy(alpha = 0.45f),
-                        start = Offset(0f, vTop + vH),
-                        end = Offset(size.width, vTop + vH),
-                        strokeWidth = 2f
-                    )
-                    DrawDetailedVehicle(
-                        bodyType = effectiveSpec.bodyType,
-                        left = vLeft,
-                        top = vTop,
-                        width = vW,
-                        height = vH,
-                        wheelRotation = 25f,
-                        canvasWidth = size.width,
-                        renderSpec = effectiveSpec
-                    )
-                }
-            }
-
-            // Режим выбора: Каталог марок / Редкое авто / Только кузов
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = !isCustomRare && selectedBrandId.isNotEmpty(),
-                    onClick = {
-                        isCustomRare = false
-                        if (selectedBrandId.isEmpty()) {
-                            val b = brands.firstOrNull()
-                            selectedBrandId = b?.id.orEmpty()
-                            selectedModelId = b?.models?.firstOrNull()?.id.orEmpty()
-                        }
-                        persistSelection()
-                    },
-                    colors = chipColors,
-                    label = { Text(AppStrings.tr("Марка и модель", "Brand & Model"), fontSize = 11.sp) }
-                )
-                FilterChip(
-                    selected = isCustomRare,
-                    onClick = {
-                        isCustomRare = true
-                        persistSelection()
-                    },
-                    colors = chipColors,
-                    label = { Text(AppStrings.tr("Редкое авто", "Rare Car"), fontSize = 11.sp) }
-                )
-                FilterChip(
-                    selected = !isCustomRare && selectedBrandId.isEmpty(),
-                    onClick = {
-                        isCustomRare = false
-                        selectedBrandId = ""
-                        selectedModelId = ""
-                        persistSelection()
-                    },
-                    colors = chipColors,
-                    label = { Text(AppStrings.tr("Только кузов", "Body Only"), fontSize = 11.sp) }
                 )
             }
+        }
+    }
+}
 
-            if (isCustomRare) {
-                OutlinedTextField(
-                    value = customLabel,
-                    onValueChange = {
-                        customLabel = it.take(36)
-                        persistSelection()
-                    },
-                    label = {
+@Composable
+private fun VehicleStepByStepWizard(
+    context: Context,
+    isPro: Boolean,
+    isNight: Boolean,
+    cardBorder: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    accentBlue: Color,
+    accentGreen: Color,
+    accentAmber: Color,
+    onSelectionChanged: () -> Unit
+) {
+    VehicleGarageCatalog.ensureLoaded(context)
+    val allBrands = VehicleGarageCatalog.getBrands(context)
+
+    var selectedBrandId by remember(SettingsStore.vehicleBrandId) {
+        mutableStateOf(SettingsStore.vehicleBrandId)
+    }
+    var selectedModelId by remember(SettingsStore.vehicleModelId) {
+        mutableStateOf(SettingsStore.vehicleModelId)
+    }
+    var selectedBody by remember(SettingsStore.vehicleBodyType) {
+        mutableStateOf(SettingsStore.vehicleBodyType)
+    }
+    var isCustomRare by remember(SettingsStore.vehicleIsCustomRare) {
+        mutableStateOf(SettingsStore.vehicleIsCustomRare)
+    }
+    var customLabelInput by remember(SettingsStore.vehicleCustomLabel) {
+        mutableStateOf(SettingsStore.vehicleCustomLabel)
+    }
+
+    var brandSearchQuery by remember { mutableStateOf("") }
+    var modelSearchQuery by remember { mutableStateOf("") }
+    var proHintText by remember { mutableStateOf("") }
+
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = if (isNight) Color(0xFF132038) else Color(0xFFE2E8F0),
+        labelColor = textPrimary,
+        selectedContainerColor = accentBlue,
+        selectedLabelColor = Color.White
+    )
+
+    val textFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = textPrimary,
+        unfocusedTextColor = textPrimary,
+        focusedBorderColor = accentBlue,
+        unfocusedBorderColor = cardBorder,
+        focusedLabelColor = accentBlue,
+        unfocusedLabelColor = textSecondary,
+        cursorColor = accentBlue
+    )
+
+    val filteredBrands = remember(allBrands, brandSearchQuery) {
+        val q = brandSearchQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            allBrands
+        } else {
+            allBrands.filter { it.name.lowercase().contains(q) || it.id.lowercase().contains(q) }
+        }
+    }
+
+    val currentBrand = remember(allBrands, selectedBrandId, isCustomRare) {
+        if (isCustomRare) null else allBrands.find { it.id == selectedBrandId }
+    }
+
+    val availableModels = remember(currentBrand, modelSearchQuery) {
+        val list = currentBrand?.models ?: emptyList()
+        val q = modelSearchQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            list
+        } else {
+            list.filter { it.name.lowercase().contains(q) || it.id.lowercase().contains(q) }
+        }
+    }
+
+    val currentModel = remember(currentBrand, selectedModelId) {
+        currentBrand?.models?.find { it.id == selectedModelId }
+    }
+
+    val allowedBodies: List<VehicleBodyType> = remember(isCustomRare, currentModel, isPro) {
+        when {
+            isCustomRare -> {
+                if (isPro) VehicleBodyType.entries else VehicleGarageCatalog.freeGeneralBodies
+            }
+            currentModel != null && currentModel.allowedBodies.isNotEmpty() -> {
+                currentModel.allowedBodies
+            }
+            else -> emptyList()
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // ==========================================================
+        // ШАГ 1: ВЫБОР МАРКИ
+        // ==========================================================
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = cardBorder.copy(alpha = 0.22f),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (currentBrand == null && !isCustomRare) accentBlue else cardBorder
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = AppStrings.tr("Шаг 1. Выберите марку", "Step 1. Select Brand"),
+                        color = textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (currentBrand != null) {
                         Text(
-                            AppStrings.tr("Название редкого автомобиля", "Rare Vehicle Name"),
+                            text = currentBrand.name,
+                            color = accentGreen,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    } else if (isCustomRare) {
+                        Text(
+                            text = AppStrings.tr("Другая марка", "Other Brand"),
+                            color = accentAmber,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = brandSearchQuery,
+                    onValueChange = { brandSearchQuery = it },
+                    placeholder = {
+                        Text(
+                            text = AppStrings.tr(
+                                "Поиск марки (например: Chevrolet, Kia, LADA, BMW...)",
+                                "Search brand (e.g. Chevrolet, Kia, Toyota, BMW...)"
+                            ),
                             fontSize = 12.sp
                         )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        if (brandSearchQuery.isNotEmpty()) {
+                            IconButton(onClick = { brandSearchQuery = "" }) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = null,
+                                    tint = textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                     },
                     colors = textFieldColors,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-            } else if (selectedBrandId.isNotEmpty()) {
-                // Шаг 1: Марка
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    brands.forEach { brand ->
+                    filteredBrands.forEach { brand ->
+                        val selected = !isCustomRare && selectedBrandId == brand.id
                         FilterChip(
-                            selected = selectedBrandId == brand.id,
+                            selected = selected,
                             onClick = {
+                                proHintText = ""
+                                isCustomRare = false
                                 selectedBrandId = brand.id
+                                modelSearchQuery = ""
+
+                                // Автовыбор первой модели и её первого кузова, чтобы сразу работала 3D-сцена
                                 val firstModel = brand.models.firstOrNull()
-                                selectedModelId = firstModel?.id.orEmpty()
-                                if (firstModel != null && selectedBody !in firstModel.allowedBodies) {
-                                    selectedBody = firstModel.allowedBodies.first()
-                                }
-                                persistSelection()
+                                selectedModelId = firstModel?.id ?: ""
+                                val firstBody = firstModel?.allowedBodies?.firstOrNull() ?: VehicleBodyType.SEDAN
+                                selectedBody = firstBody
+
+                                SettingsStore.vehicleIsCustomRare = false
+                                SettingsStore.vehicleBrandId = brand.id
+                                SettingsStore.vehicleModelId = selectedModelId
+                                SettingsStore.vehicleBodyType = firstBody
+                                SettingsStore.save(context)
+                                onSelectionChanged()
                             },
                             colors = chipColors,
-                            label = { Text(brand.displayName(), fontSize = 11.sp) }
+                            label = {
+                                Text(
+                                    text = brand.name,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
                         )
                     }
-                }
 
-                // Шаг 2: Модель выбранной марки
-                val currentBrand = VehicleGarageCatalog.findBrand(selectedBrandId, context)
-                if (currentBrand != null) {
+                    // Пункт в конце списка марок: Другая / Редкая марка
+                    FilterChip(
+                        selected = isCustomRare,
+                        onClick = {
+                            proHintText = ""
+                            isCustomRare = true
+                            selectedBrandId = ""
+                            selectedModelId = ""
+                            if (!isPro && selectedBody !in VehicleGarageCatalog.freeGeneralBodies) {
+                                selectedBody = VehicleBodyType.SEDAN
+                            }
+                            SettingsStore.vehicleIsCustomRare = true
+                            SettingsStore.vehicleBrandId = ""
+                            SettingsStore.vehicleModelId = ""
+                            SettingsStore.vehicleBodyType = selectedBody
+                            SettingsStore.save(context)
+                            onSelectionChanged()
+                        },
+                        colors = chipColors,
+                        label = {
+                            Text(
+                                text = AppStrings.tr("Другая марка...", "Other brand..."),
+                                fontSize = 12.sp,
+                                fontWeight = if (isCustomRare) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        // ==========================================================
+        // ШАГ 2: ВЫБОР МОДЕЛИ (или ввод редкого авто)
+        // ==========================================================
+        if (isCustomRare) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = cardBorder.copy(alpha = 0.22f),
+                border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = AppStrings.tr("Шаг 2. Название вашего авто", "Step 2. Your Vehicle Name"),
+                            color = textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (!isPro) {
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = null,
+                                tint = accentAmber,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = customLabelInput,
+                        onValueChange = { raw ->
+                            if (!isPro) {
+                                proHintText = AppStrings.tr(
+                                    "Ввод названия редкого авто и все 13 кузовов доступны в PRO. В FREE доступны 5 базовых кузовов ниже.",
+                                    "Custom rare vehicle title & all 13 body styles are PRO features. 5 basic body styles are free below."
+                                )
+                            } else {
+                                customLabelInput = raw
+                                SettingsStore.vehicleCustomLabel = raw
+                                SettingsStore.save(context)
+                                onSelectionChanged()
+                            }
+                        },
+                        enabled = isPro,
+                        label = {
+                            Text(
+                                text = if (isPro) {
+                                    AppStrings.tr(
+                                        "Введите марку и модель (необязательно)",
+                                        "Enter make & model (optional)"
+                                    )
+                                } else {
+                                    AppStrings.tr(
+                                        "Произвольное название (PRO) • Ниже выберите кузов",
+                                        "Custom name (PRO) • Select body below"
+                                    )
+                                },
+                                fontSize = 12.sp
+                            )
+                        },
+                        colors = textFieldColors,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        } else if (currentBrand != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = cardBorder.copy(alpha = 0.22f),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (currentModel == null) accentBlue else cardBorder
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = AppStrings.tr(
+                                "Шаг 2. Модель ${currentBrand.name}",
+                                "Step 2. ${currentBrand.name} Model"
+                            ),
+                            color = textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (currentModel != null) {
+                            Text(
+                                text = currentModel.name,
+                                color = accentGreen,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+
+                    if (currentBrand.models.size > 6) {
+                        OutlinedTextField(
+                            value = modelSearchQuery,
+                            onValueChange = { modelSearchQuery = it },
+                            placeholder = {
+                                Text(
+                                    text = AppStrings.tr(
+                                        "Фильтр моделей ${currentBrand.name}...",
+                                        "Filter ${currentBrand.name} models..."
+                                    ),
+                                    fontSize = 12.sp
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
+                                    tint = textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            trailingIcon = {
+                                if (modelSearchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { modelSearchQuery = "" }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = null,
+                                            tint = textSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            },
+                            colors = textFieldColors,
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        currentBrand.models.forEach { model ->
+                        availableModels.forEach { model ->
+                            val selected = selectedModelId == model.id
                             FilterChip(
-                                selected = selectedModelId == model.id,
+                                selected = selected,
                                 onClick = {
+                                    proHintText = ""
                                     selectedModelId = model.id
-                                    if (selectedBody !in model.allowedBodies) {
-                                        selectedBody = model.allowedBodies.first()
+                                    val modelBodies = model.allowedBodies
+                                    val nextBody = if (selectedBody in modelBodies) {
+                                        selectedBody
+                                    } else {
+                                        modelBodies.firstOrNull() ?: VehicleBodyType.SEDAN
                                     }
-                                    persistSelection()
+                                    selectedBody = nextBody
+
+                                    SettingsStore.vehicleModelId = model.id
+                                    SettingsStore.vehicleBodyType = nextBody
+                                    SettingsStore.save(context)
+                                    onSelectionChanged()
                                 },
                                 colors = chipColors,
-                                label = { Text(model.displayName(), fontSize = 11.sp) }
+                                label = {
+                                    Text(
+                                        text = model.name,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
                             )
                         }
                     }
                 }
             }
+        }
 
-            // Шаг 3: Кузов (строго только разрешённые для модели или все 13 в режиме «Только кузов» / «Редкое авто»)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // ==========================================================
+        // ШАГ 3: ВЫБОР КУЗОВА (только совместимые с выбранной моделью!)
+        // ==========================================================
+        if (allowedBodies.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = cardBorder.copy(alpha = 0.22f),
+                border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                allowedBodies.forEach { body ->
-                    val isSelected = selectedBody == body
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) {
-                            style.accentBlue.copy(alpha = 0.24f)
-                        } else {
-                            style.cardBorder.copy(alpha = 0.30f)
-                        },
-                        border = BorderStroke(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) style.accentBlue else style.cardBorder
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                selectedBody = body
-                                persistSelection()
-                            }
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = AppStrings.vehicleBodyName(body),
-                            color = if (isSelected) style.accentBlue else style.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                            text = AppStrings.tr("Шаг 3. Выберите кузов", "Step 3. Select Body Style"),
+                            color = textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
                         )
+                        Text(
+                            text = VehicleGarageCatalog.bodyDisplayName(selectedBody),
+                            color = accentGreen,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        allowedBodies.forEach { body ->
+                            val selected = selectedBody == body
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    proHintText = ""
+                                    selectedBody = body
+                                    SettingsStore.vehicleBodyType = body
+                                    SettingsStore.save(context)
+                                    onSelectionChanged()
+                                },
+                                colors = chipColors,
+                                label = {
+                                    Text(
+                                        text = VehicleGarageCatalog.bodyDisplayName(body),
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            )
+                        }
+                    }
+
+                    if (isCustomRare && !isPro) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.clickable {
+                                proHintText = AppStrings.tr(
+                                    "В PRO открываются все 13 типов кузова для редких авто: Купе, 3-дв. хэтчбек, Пикап, Минивэн, Автодом, Тягач, Грузовик и Мотоцикл.",
+                                    "PRO unlocks all 13 body styles for rare vehicles: Coupe, 3D Hatchback, Pickup, Minivan, Camper, Tractor Truck, Cargo Truck & Motorcycle."
+                                )
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = accentAmber,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = AppStrings.tr(
+                                    "Ещё 8 редких кузовов (Купе, Пикап, Автодом, Тягач, Мото...) — в PRO",
+                                    "8 more rare body styles (Coupe, Pickup, Camper, Truck, Moto...) in PRO"
+                                ),
+                                color = accentAmber,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
+        }
 
-            // Информационная плашка при неактивном PRO (выбор марки/модели сохранён, рендер идёт по базовому кузову)
-            if (!isPro && !isCustomRare && selectedBrandId.isNotEmpty()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Star,
-                        contentDescription = null,
-                        tint = style.accentAmber,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = AppStrings.tr(
-                            "Марка и модель сохранены. Без PRO в заставке отображается базовый силуэт кузова.",
-                            "Brand & model saved. Without PRO, splash displays base body silhouette."
-                        ),
-                        color = style.accentAmber,
-                        fontSize = 11.sp
-                    )
-                }
+        if (proHintText.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = accentAmber.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = proHintText,
+                    color = textPrimary,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    modifier = Modifier.padding(10.dp)
+                )
             }
         }
     }
