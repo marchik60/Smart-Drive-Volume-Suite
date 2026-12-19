@@ -60,7 +60,7 @@ jobs:
             fi
           fi
 
-      - name: Prepare Release APK
+           - name: Prepare Release APK
         run: |
           mkdir -p release_out
           APK_PATH=$(find . -path "*/build/outputs/apk/release/*.apk" | head -n 1)
@@ -71,7 +71,7 @@ jobs:
           cp "$APK_PATH" release_out/SmartDriveSuite-v3.0.apk
 
       - name: Upload APK to Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: v3.0-latest
           name: Smart Drive Suite v. 3.0 (Latest Build)
