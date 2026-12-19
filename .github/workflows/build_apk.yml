@@ -46,13 +46,15 @@ jobs:
           if [ -z "$PROJECT_DIR" ]; then
             PROJECT_DIR="."
           fi
+          echo "Project dir: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
           cd "$PROJECT_DIR"
-          if [ -f "./gradlew" ]; then
-            chmod +x gradlew
-            ./gradlew assembleRelease
-          else
-            gradle assembleRelease
+          if [ ! -f "./gradlew" ]; then
+            echo "Missing gradlew in $PROJECT_DIR. Commit gradlew and gradle/wrapper/."
+            exit 1
           fi
+          chmod +x gradlew
+          ./gradlew --stacktrace assembleRelease
 
       - name: Prepare Release APK
         run: |
