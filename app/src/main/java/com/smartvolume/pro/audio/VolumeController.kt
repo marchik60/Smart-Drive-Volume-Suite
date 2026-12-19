@@ -38,12 +38,48 @@ object VolumeController {
     @Volatile
     private var ignoreExternalUntilMs: Long = 0L
 
-    // Защита от повторного спама keyevent/su, пока система ещё не применила предыдущий шаг
     @Volatile
     private var lastWriteAtMs: Long = 0L
 
     @Volatile
     private var lastWrittenTarget: Int = -1
+
+    private val fytSettingsKeys = listOf(
+        "fyt_volume",
+        "syu_volume",
+        "dudu_volume",
+        "av_volume",
+        "fyt_volume_music",
+        "syu_volume_music",
+        "dudu_volume_music",
+        "mcu_volume",
+        "car_volume",
+        "music_volume",
+        "tw_volume"
+    )
+
+    private val fytPropKeys = listOf(
+        "sys.fyt.volume",
+        "persist.fyt.volume",
+        "persist.syu.volume",
+        "sys.syu.volume",
+        "sys.dudu.volume",
+        "persist.dudu.volume",
+        "sys.mcu.volume",
+        "persist.sys.fyt.volume"
+    )
+
+    private val fytAudioParamKeys = listOf(
+        "av_volume",
+        "fyt_volume",
+        "syu_volume",
+        "dudu_volume",
+        "get_volume",
+        "mcu_volume",
+        "car_volume"
+    )
+
+    fun getObservedSystemKeys(): List<String> = fytSettingsKeys
 
     fun getAudioMethodShortLabel(method: AudioControlMethod = SettingsStore.audioControlMethod): String {
         return when (method) {
@@ -147,11 +183,7 @@ object VolumeController {
     }
 
     private fun detectVendorMaxSteps(): Int? {
-        if (readSystemPropertyInt(
-                listOf("sys.fyt.volume", "persist.fyt.volume", "persist.syu.volume", "sys.syu.volume", "sys.dudu.volume"),
-                36
-            ) != null
-        ) return 36
+        if (readSystemPropertyInt(fytPropKeys, 36) != null) return 36
         if (readSystemPropertyInt(listOf("sys.tw.volume", "persist.tw.volume", "sys.ts.volume"), 30) != null) return 30
         if (readSystemPropertyInt(listOf("sys.qf.volume", "persist.qf.volume"), 40) != null) return 40
         return null
@@ -209,6 +241,7 @@ object VolumeController {
             lastObservedVolume = current
             lastAppliedVolume = current
             lastWrittenTarget = current
+            SettingsStore.baseVolume = (current - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
             SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else current
             return
         }
@@ -238,7 +271,8 @@ object VolumeController {
             if (extraVol != null && (
                     action.contains("fyt") || action.contains("syu") || action.contains("dudu") ||
                     action.contains("mcu") || action.contains("tw") || action.contains("ts") ||
-                    action.contains("qf") || action.contains("microntek") || action.contains("hct")
+                    action.contains("qf") || action.contains("microntek") || action.contains("hct") ||
+                    action.contains("systemui")
                 )
             ) {
                 explicitMcuVol = extraVol
@@ -253,6 +287,7 @@ object VolumeController {
                 lastAppliedVolume = explicitMcuVol
                 lastObservedVolume = explicitMcuVol
                 lastWrittenTarget = explicitMcuVol
+                SettingsStore.baseVolume = (explicitMcuVol - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
                 SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else explicitMcuVol
             }
             return
@@ -293,7 +328,6 @@ object VolumeController {
         if (!SettingsStore.isEnabled || SettingsStore.isMuted) return
         val now = SystemClock.elapsedRealtime()
         if (now < manualGraceUntilMs) return
-        // Не шлём авто-шаги чаще, чем раз в 900 мс — защита от залипания +
         if (now - lastWriteAtMs < 900L) return
 
         val maxSteps = getMaxVolumeSteps(context)
@@ -301,10 +335,10 @@ object VolumeController {
         SettingsStore.currentVolumeBoost = speedBoost
 
         val target = (SettingsStore.baseVolume + speedBoost).coerceIn(0, maxSteps)
-        val current = if (lastWrittenTarget in 0..maxSteps && (now - lastWriteAtMs) < 2500L) {
+        val current = if (lastWrittenTarget in 0..maxSteps && (now - lastWriteAtMs) < 1200L) {
             lastWrittenTarget
         } else {
-            readCurrentSystemVolume(context)
+            readCurrentSystemVolume(context, forceFresh = true)
         }
 
         if (current == target) {
@@ -327,7 +361,7 @@ object VolumeController {
         SettingsStore.maxVolumeSteps = maxSteps
         val effectiveMax = if (SettingsStore.isValetModeActive) min(5, maxSteps) else maxSteps
         val now = SystemClock.elapsedRealtime()
-        val current = if (lastWrittenTarget in 0..maxSteps && (now - lastWriteAtMs) < 1200L) {
+        val current = if (lastWrittenTarget in 0..maxSteps && (now - lastWriteAtMs) < 900L) {
             lastWrittenTarget
         } else {
             readCurrentSystemVolume(context, forceFresh = true)
@@ -397,6 +431,17 @@ object VolumeController {
 
             val globVal = runCatching { Settings.Global.getInt(context.contentResolver, key, -1) }.getOrDefault(-1)
             if (globVal in 0..maxVal) return globVal
+        }
+        return null
+    }
+
+    private fun readAudioManagerParamsInRange(am: AudioManager, keys: List<String>, maxVal: Int): Int? {
+        for (k in keys) {
+            val paramRaw = runCatching { am.getParameters(k) }.getOrNull().orEmpty()
+            val parsed = paramRaw.substringAfter("=", "").trim().toIntOrNull()
+            if (parsed != null && parsed in 0..maxVal) {
+                return parsed
+            }
         }
         return null
     }
@@ -516,42 +561,31 @@ object VolumeController {
     ): Int {
         val now = SystemClock.elapsedRealtime()
 
-        // 1. Если недавно (до 60 сек) пришёл точный уровень от MCU по Broadcast или из нашего последнего Root-шага
-        if (lastBroadcastMcuVolume in 0..targetMax && (now - lastBroadcastMcuAtMs) < 60_000L) {
+        // 1. В течение 900 мс после нашей собственной отправки команды держим целевое значение,
+        // пока асинхронный su input keyevent завершается в системе
+        if (lastWrittenTarget in 0..targetMax && (now - lastWriteAtMs) < 900L) {
+            return lastWrittenTarget
+        }
+
+        // 2. Реальный свежий Broadcast от самого MCU (приходит при кручении руля или шторки ГУ)
+        if (lastBroadcastMcuVolume in 0..targetMax && (now - lastBroadcastMcuAtMs) < 3_500L) {
             return lastBroadcastMcuVolume
         }
 
-        // 2. Если система сама использует шкалу 0..36 — берём напрямую streamCur
+        // 3. Прямое чтение настроек и параметров MCU FYT / SYU / DUDU (истинное значение 0..36)
+        readKeysInRange(context, fytSettingsKeys, targetMax)?.let { return it }
+        readSystemPropertyInt(fytPropKeys, targetMax)?.let { return it }
+        readAudioManagerParamsInRange(am, fytAudioParamKeys, targetMax)?.let { return it }
+
+        // 4. Если прошивка отдаёт в STREAM_MUSIC саму шкалу 0..36
         if (streamMax == targetMax) {
             return streamCur
         }
 
-        // 3. Читаем системные свойства FYT / SYU / DUDU
-        readSystemPropertyInt(
-            listOf("sys.fyt.volume", "persist.fyt.volume", "persist.syu.volume", "sys.syu.volume", "sys.dudu.volume"),
-            targetMax
-        )?.let { return it }
-
-        for (k in listOf("av_volume", "fyt_volume", "syu_volume", "get_volume")) {
-            val paramRaw = runCatching { am.getParameters(k) }.getOrNull().orEmpty()
-            val parsed = paramRaw.substringAfter("=", "").trim().toIntOrNull()
-            if (parsed != null && parsed in 0..targetMax) {
-                return parsed
-            }
-        }
-
-        readKeysInRange(
-            context,
-            listOf("fyt_volume", "syu_volume", "dudu_volume", "av_volume", "fyt_volume_music", "music_volume", "car_volume", "tw_volume"),
-            targetMax
-        )?.let { return it }
-
-        // 4. Для FYT_ROOT_DIRECT: не откатываем цифру к устаревшему streamCur после недавнего шага
-        if (SettingsStore.resolvedAudioMethod == AudioControlMethod.FYT_ROOT_DIRECT &&
-            lastWrittenTarget in 0..targetMax &&
-            (forceFresh || (now - lastWriteAtMs) < 5_000L)
-        ) {
-            return lastWrittenTarget
+        // 5. Fallback: на многих Teyes/DUDU STREAM_MUSIC (0..15) держится на 15, а громкость регулирует MCU,
+        // либо STREAM_MUSIC равен реальной цифре 0..15 без умножения на 36/15
+        if (streamCur in 0..targetMax && streamMax <= 16) {
+            return streamCur
         }
 
         return mapStreamToVirtualMax(am, targetMax, forceFresh)
@@ -572,7 +606,7 @@ object VolumeController {
         lastWrittenTarget = clamped
         lastWriteAtMs = nowMs
         SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else clamped
-        ignoreExternalUntilMs = nowMs + 1200L
+        ignoreExternalUntilMs = nowMs + 950L
 
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val flags = if (showUi) AudioManager.FLAG_SHOW_UI else 0
@@ -655,7 +689,6 @@ object VolumeController {
 
             AudioControlMethod.FYT_ROOT_DIRECT -> {
                 val delta = clamped - prevVol
-                // Строго не более 2 шагов за вызов — защита от бесконечного + до 36
                 val steps = abs(delta).coerceIn(0, 2)
                 val keyCode = if (delta >= 0) 24 else 25
                 val mappedStream = ((clamped.toFloat() / 36f) * streamMax.toFloat()).roundToInt().coerceIn(0, streamMax)
@@ -672,9 +705,8 @@ object VolumeController {
                     }
                     Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
                 }
-                // Синхронизируем внутренний кэш с тем, что реально отправили в MCU
-                lastBroadcastMcuVolume = clamped
-                lastBroadcastMcuAtMs = nowMs
+
+                // Не перезаписываем lastBroadcastMcuVolume, чтобы не блокировать чтение реального ответа от MCU
                 SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else clamped
 
                 runCatching {
