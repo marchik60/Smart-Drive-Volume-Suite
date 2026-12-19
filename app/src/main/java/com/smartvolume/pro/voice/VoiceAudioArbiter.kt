@@ -43,6 +43,9 @@ class VoiceAudioArbiter(
     private var partialWakeDetectedAtMs = 0L
 
     @Volatile
+    private var lastFastHintAtMs = 0L
+
+    @Volatile
     private var pendingClarificationPrefix: String = ""
 
     @Volatile
@@ -87,6 +90,7 @@ class VoiceAudioArbiter(
         isActive = true
         activeCommandWindowUntil = 0L
         partialWakeDetectedAtMs = 0L
+        lastFastHintAtMs = 0L
         pendingClarificationPrefix = ""
         clarificationAttemptCount = 0
     }
@@ -95,6 +99,7 @@ class VoiceAudioArbiter(
         isActive = false
         activeCommandWindowUntil = 0L
         partialWakeDetectedAtMs = 0L
+        lastFastHintAtMs = 0L
         pendingClarificationPrefix = ""
         clarificationAttemptCount = 0
         releaseVoiceDucking(restoreVolume = true)
@@ -102,7 +107,6 @@ class VoiceAudioArbiter(
 
     fun setPaused(paused: Boolean) {
         onPauseVosk(paused)
-        // Не сбрасываем приглушение музыки, пока ассистент готовит/озвучивает ответ или ждёт уточнение
         if (!paused && !VoiceSessionBridge.isSpeaking && !VoiceSessionBridge.isBusy && activeCommandWindowUntil <= System.currentTimeMillis()) {
             releaseVoiceDucking(restoreVolume = true)
         }
@@ -121,10 +125,22 @@ class VoiceAudioArbiter(
     }
 
     /**
-     * Поднимает громкость усилителя ГУ на время озвучивания ответа/уточнения ассистентом,
-     * чтобы голос TTS не тонул на уровне приглушения 1 (на FYT/Teyes мастер-громкость единая).
+     * Вызывается напрямую из DSP-потока при появлении формантной речи поверх шума/музыки,
+     * чтобы приглушить музыку ещё ДО того, как Vosk соберёт первую гипотезу (убирает задержку 300-500 мс).
      */
-        fun prepareSpeechVolume() {
+    fun onFastVoiceActivityHint() {
+        if (!isActive || !SettingsStore.voiceAssistantEnabled || SettingsStore.isInspectorRecordingNow) return
+        val now = System.currentTimeMillis()
+        if (isDucked || (now - lastFastHintAtMs) < 2_500L) return
+        lastFastHintAtMs = now
+        mainHandler.post {
+            if (!isDucked && isActive && SettingsStore.voiceAssistantEnabled) {
+                engageVoiceDucking(timeoutMs = 1_900L)
+            }
+        }
+    }
+
+    fun prepareSpeechVolume() {
         synchronized(duckLock) {
             if (!isDucked || SettingsStore.isMuted) return@synchronized
             val targetDisplay = savedDisplayVol
@@ -141,11 +157,6 @@ class VoiceAudioArbiter(
         }
     }
 
-
-    /**
-     * Возвращает громкость обратно на уровень приглушения 1 после окончания речи ассистента,
-     * если ожидается ответ пользователя (окно уточнения).
-     */
     fun restoreDuckAfterSpeech() {
         synchronized(duckLock) {
             if (!isDucked || SettingsStore.isMuted) return
@@ -233,16 +244,15 @@ class VoiceAudioArbiter(
             return
         }
 
-        // Потоковая гипотеза: при обнаружении имени приглушаем музыку до уровня 1,
-        // чтобы команда прозвучала поверх тихой музыки
+        // Потоковая гипотеза
         if (!isFinal) {
-            val tokens = cleaned.split(" ").take(3)
+            val tokens = cleaned.split(" ").take(4)
             val partialHasPrefix = tokens.any { tok -> isPartialPrefixMatch(tok, wakeWord) }
             if (partialHasPrefix || wakeMatch.matched || now <= activeCommandWindowUntil) {
-                engageVoiceDucking(timeoutMs = 6_000L)
+                engageVoiceDucking(timeoutMs = 6_500L)
                 if (wakeMatch.matched) {
                     partialWakeDetectedAtMs = now
-                    activeCommandWindowUntil = now + 5_000L
+                    activeCommandWindowUntil = now + 5_500L
                 }
                 SettingsStore.voiceEngineStatus = AppStrings.tr(
                     "Слушаю команду...",
@@ -252,7 +262,7 @@ class VoiceAudioArbiter(
             return
         }
 
-        val hadRecentPartialWake = (now - partialWakeDetectedAtMs) in 1..3_500L
+        val hadRecentPartialWake = (now - partialWakeDetectedAtMs) in 1..3_800L
         partialWakeDetectedAtMs = 0L
 
         val isFollowUpReply = !wakeMatch.matched && (now <= activeCommandWindowUntil || hadRecentPartialWake)
@@ -260,8 +270,8 @@ class VoiceAudioArbiter(
         val extractedCommand: String? = when {
             wakeMatch.matched -> {
                 if (wakeMatch.remainingCommand.isBlank()) {
-                    engageVoiceDucking(timeoutMs = 6_000L)
-                    activeCommandWindowUntil = now + 5_000L
+                    engageVoiceDucking(timeoutMs = 6_500L)
+                    activeCommandWindowUntil = now + 5_500L
                     SettingsStore.lastVoiceHeardText = SettingsStore.voiceWakeWord
                     SettingsStore.voiceEngineStatus = AppStrings.tr(
                         "Слушаю команду (5 сек)...",
@@ -307,7 +317,6 @@ class VoiceAudioArbiter(
             "Mic active — waiting for \"${SettingsStore.voiceWakeWord}\""
         )
 
-        // 1. Локальные автокоманды: сначала восстанавливаем громкость музыки, затем выполняем действие
         val localResult = executeCommand(extractedCommand, allowShortAliases = isFollowUpReply)
         lastExecutedFingerprint = extractedCommand
         lastExecutedAtMs = now
@@ -321,7 +330,6 @@ class VoiceAudioArbiter(
             return
         }
 
-        // 2. Неполный запрос — удерживаем музыку на 1, уточнение озвучится на пользовательской громкости
         if (isIncompleteQuery(extractedCommand) && clarificationAttemptCount < 1) {
             engageVoiceDucking(timeoutMs = 15_000L)
             val question = AppStrings.tr(
@@ -333,8 +341,7 @@ class VoiceAudioArbiter(
             return
         }
 
-        // 3. Низкая уверенность распознавания — удерживаем музыку на 1, переспрашиваем на пользовательской громкости
-        val isLowConfidence = (minConfidence < 0.45f && avgConfidence < 0.58f)
+        val isLowConfidence = (minConfidence < 0.42f && avgConfidence < 0.55f)
         if (isLowConfidence && clarificationAttemptCount < 1) {
             engageVoiceDucking(timeoutMs = 15_000L)
             val safePrefix = cleanPrefixFromWakeWord(confidentPrefix, wakeWord)
@@ -354,7 +361,6 @@ class VoiceAudioArbiter(
             return
         }
 
-        // 4. Передача вопроса в онлайн-помощник: музыка остаётся на 1 на время запроса
         if (SettingsStore.onlineAssistantEnabled || SettingsStore.isProActive) {
             engageVoiceDucking(timeoutMs = 25_000L)
             AppLog.i("VOICE", "Передаю запрос в онлайн-помощник (музыка удерживается на 1): «$extractedCommand»")
@@ -658,10 +664,6 @@ class VoiceAudioArbiter(
         return CommandExecResult(handled = false)
     }
 
-    /**
-     * Приглушает музыку ровно до уровня громкости 1 (а не в 0) на время приёма команды
-     * и удержания фона во время ожидания ответа ассистента.
-     */
     private fun engageVoiceDucking(timeoutMs: Long = 6_000L) {
         synchronized(duckLock) {
             mainHandler.removeCallbacks(autoRestoreRunnable)
@@ -672,7 +674,6 @@ class VoiceAudioArbiter(
             try {
                 requestDuckAudioFocus()
 
-                // Временно приостанавливаем автогромкость от скорости, чтобы она не перебивала уровень 1
                 savedAutoSpeedEnabled = SettingsStore.isEnabled
                 if (savedAutoSpeedEnabled) {
                     SettingsStore.isEnabled = false
@@ -685,10 +686,8 @@ class VoiceAudioArbiter(
                 savedDisplayVol = if (curDisplay > 1) curDisplay else -1
                 savedMusicStreamVol = if (curStream > 1) curStream else -1
 
-                // Устанавливаем громкость музыки на 1 через VolumeController (учитывает и MCU, и STREAM_MUSIC)
                 if (curDisplay > 1 || curStream > 1) {
                     VolumeController.setExactVolume(appCtx, 1, showUi = false)
-                    // Гарантируем, что STREAM_MUSIC также не в 0, а на уровне 1
                     if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 && curStream > 0) {
                         audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 1, 0)
                     }
@@ -809,7 +808,10 @@ class VoiceAudioArbiter(
                 listOf("ярви", "ярвис", "жарвис", "жарви", "чарвис", "шарвис", "сервис", "дарвис", "jarvis")
             )
             "марчик", "marchik" -> base.addAll(
-                listOf("мальчик", "марсик", "марк", "марш", "арчик", "барсик", "marchik")
+                listOf(
+                    "мальчик", "марсик", "марк", "марш", "арчик", "барсик",
+                    "матч", "мячик", "майчик", "нарчик", "моржик", "марчик", "marchik"
+                )
             )
             "кеша", "kesha" -> base.addAll(
                 listOf("кеш", "теша", "пеша", "геша", "kesha")
@@ -826,7 +828,7 @@ class VoiceAudioArbiter(
         if (tokens.isEmpty()) return WakeMatch(false, "")
 
         val wakeVariants = resolveWakeVariants(wakeWord)
-        val maxStartIdx = min(2, tokens.size - 1)
+        val maxStartIdx = min(3, tokens.size - 1)
 
         for (startIdx in 0..maxStartIdx) {
             val maxSpan = min(3, tokens.size - startIdx)
