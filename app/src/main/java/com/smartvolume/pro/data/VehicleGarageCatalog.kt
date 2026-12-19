@@ -18,6 +18,49 @@ data class VehicleBrandItem(
     val models: List<VehicleModelItem>
 )
 
+enum class VehicleModelPreset {
+    STANDARD,
+    SPORT_TOURING,
+    AERO_GT,
+    CROSS_LINE,
+    OFFROAD_PRO,
+    EXEC_AERO,
+    VAN_MATRIX,
+    HEAVY_RIG
+}
+
+enum class BrandGrilleStyle {
+    GENERIC_BARS,
+    BMW_KIDNEY,
+    AUDI_HEX,
+    MERCEDES_STAR,
+    KIA_TIGER,
+    LADA_X_FACE,
+    CHEVROLET_SPLIT,
+    TOYOTA_TRAPEZOID,
+    CHINESE_WIDE_LED,
+    JEEP_SLOTS
+}
+
+data class EffectiveVehicleRenderSpec(
+    val bodyType: VehicleBodyType,
+    val brandId: String,
+    val modelId: String,
+    val displayTitle: String,
+    val modelSignature: String,
+    val preset: VehicleModelPreset,
+    val hasModelEnhancements: Boolean,
+    val lengthScale: Float,
+    val roofHeightDelta: Float,
+    val clearanceDelta: Float,
+    val grilleStyle: BrandGrilleStyle,
+    val hasWingSpoiler: Boolean,
+    val hasRoofRails: Boolean,
+    val hasRearSpareWheel: Boolean,
+    val hasDualExhaust: Boolean,
+    val hasFullWidthLightbar: Boolean
+)
+
 object VehicleGarageCatalog {
 
     val freeGeneralBodies: List<VehicleBodyType> = listOf(
@@ -138,7 +181,7 @@ object VehicleGarageCatalog {
             return if (custom.isNotEmpty() && SettingsStore.isProActive) {
                 "$custom • $bodyLabel"
             } else {
-                "${AppStrings.tr("Другой транспорт", "Custom Vehicle")} • $bodyLabel"
+                bodyLabel
             }
         }
 
@@ -149,6 +192,117 @@ object VehicleGarageCatalog {
             brand != null -> "${brand.name} • $bodyLabel"
             else -> bodyLabel
         }
+    }
+
+    fun resolveEffectiveRenderSpec(context: Context? = null, isPro: Boolean = SettingsStore.isProActive): EffectiveVehicleRenderSpec {
+        val body = SettingsStore.vehicleBodyType
+        val brandId = if (SettingsStore.vehicleIsCustomRare) "" else SettingsStore.vehicleBrandId.trim().lowercase()
+        val modelId = if (SettingsStore.vehicleIsCustomRare) "" else SettingsStore.vehicleModelId.trim().lowercase()
+
+        val displayTitle = if (context != null) {
+            formatSelectedVehicleSummary(context)
+        } else {
+            val bodyLabel = bodyDisplayName(body)
+            val cachedBrand = cachedBrands?.firstOrNull { it.id == brandId }
+            val cachedModel = cachedBrand?.models?.firstOrNull { it.id == modelId }
+            when {
+                SettingsStore.vehicleIsCustomRare && SettingsStore.vehicleCustomLabel.isNotBlank() && isPro ->
+                    "${SettingsStore.vehicleCustomLabel.trim()} • $bodyLabel"
+                cachedBrand != null && cachedModel != null ->
+                    "${cachedBrand.name} ${cachedModel.name} • $bodyLabel"
+                cachedBrand != null ->
+                    "${cachedBrand.name} • $bodyLabel"
+                else -> bodyLabel
+            }
+        }
+
+        val grille = when (brandId) {
+            "bmw" -> BrandGrilleStyle.BMW_KIDNEY
+            "audi" -> BrandGrilleStyle.AUDI_HEX
+            "mercedes" -> BrandGrilleStyle.MERCEDES_STAR
+            "kia", "hyundai", "genesis" -> BrandGrilleStyle.KIA_TIGER
+            "lada" -> BrandGrilleStyle.LADA_X_FACE
+            "chevrolet" -> BrandGrilleStyle.CHEVROLET_SPLIT
+            "toyota", "lexus" -> BrandGrilleStyle.TOYOTA_TRAPEZOID
+            "geely", "chery", "haval", "exeed", "omoda", "changan", "li_auto", "voyah", "zeekr", "byd", "gac" ->
+                BrandGrilleStyle.CHINESE_WIDE_LED
+            "jeep", "tank", "uaz", "land_rover" -> BrandGrilleStyle.JEEP_SLOTS
+            else -> BrandGrilleStyle.GENERIC_BARS
+        }
+
+        val isLongExec = modelId in setOf(
+            "camry", "k5", "optima", "sonata", "accord", "mazda6", "passat", "superb",
+            "5_series", "7_series", "e_class", "s_class", "a6", "a8", "es", "gs", "ls",
+            "lc_200_300", "tahoe", "suburban", "gls", "x7", "q7", "monjaro", "l9"
+        )
+        val isCompact = modelId in setOf(
+            "polo", "rio", "solaris", "aveo", "spark", "picanto", "getz", "fabia", "matiz", "yaris", "swift", "jimny"
+        )
+        val isBoxyOffroad = modelId in setOf(
+            "g_class", "tank300", "tank400", "niva_legend", "hunter", "patriot", "defender", "wrangler", "jimny", "lc_prado"
+        )
+
+        val lengthScale = when {
+            isLongExec -> 1.07f
+            isCompact -> 0.92f
+            else -> 1.0f
+        }
+        val roofHeightDelta = when {
+            isBoxyOffroad -> 0.08f
+            modelId in setOf("stinger", "arteon", "cla", "a5", "a7", "camaro", "corvette", "mustang", "911", "panamera", "tugella", "univ") -> -0.05f
+            else -> 0f
+        }
+        val clearanceDelta = when {
+            isBoxyOffroad -> 0.06f
+            modelId in setOf("camaro", "corvette", "mustang", "911", "stinger", "impreza") -> -0.04f
+            else -> 0f
+        }
+
+        val hasWingSpoiler = modelId in setOf(
+            "cruze", "camaro", "corvette", "mustang", "911", "impreza", "lancer", "civic",
+            "octavia", "stinger", "univ", "tugella", "coolray", "f7", "x5", "x3", "priora"
+        )
+        val hasRoofRails = body in setOf(VehicleBodyType.WAGON, VehicleBodyType.CROSSOVER, VehicleBodyType.SUV) &&
+            modelId !in setOf("x5", "tugella", "f7")
+        val hasRearSpareWheel = modelId in setOf(
+            "g_class", "tank300", "tank400", "niva_legend", "hunter", "patriot", "defender", "wrangler", "jimny", "lc_prado", "t2"
+        )
+        val hasDualExhaust = brandId in setOf("bmw", "audi", "mercedes", "porsche", "lexus", "infiniti", "genesis", "geely", "chery", "exeed", "changan") ||
+            modelId in setOf("cruze", "camry", "k5", "octavia", "stinger", "camaro", "mustang")
+        val hasFullWidthLightbar = brandId in setOf("geely", "chery", "haval", "exeed", "omoda", "li_auto", "voyah", "zeekr", "byd", "gac", "porsche") ||
+            modelId in setOf("k5", "sonata", "elantra", "tucson", "sportage", "a7", "a8", "q7")
+
+        val preset = when {
+            body in setOf(VehicleBodyType.TRACTOR_TRUCK, VehicleBodyType.CARGO_TRUCK) -> VehicleModelPreset.HEAVY_RIG
+            body in setOf(VehicleBodyType.MINIVAN, VehicleBodyType.CAMPER) -> VehicleModelPreset.VAN_MATRIX
+            hasRearSpareWheel || body == VehicleBodyType.SUV || body == VehicleBodyType.PICKUP -> VehicleModelPreset.OFFROAD_PRO
+            body == VehicleBodyType.CROSSOVER -> VehicleModelPreset.CROSS_LINE
+            body == VehicleBodyType.COUPE || hasWingSpoiler -> VehicleModelPreset.SPORT_TOURING
+            isLongExec -> VehicleModelPreset.EXEC_AERO
+            else -> VehicleModelPreset.STANDARD
+        }
+
+        val hasEnhancements = brandId.isNotEmpty() || modelId.isNotEmpty() || (SettingsStore.vehicleIsCustomRare && isPro)
+        val signature = "$body|$brandId|$modelId|${SettingsStore.vehicleIsCustomRare}|$isPro"
+
+        return EffectiveVehicleRenderSpec(
+            bodyType = body,
+            brandId = brandId,
+            modelId = modelId,
+            displayTitle = displayTitle,
+            modelSignature = signature,
+            preset = preset,
+            hasModelEnhancements = hasEnhancements,
+            lengthScale = lengthScale,
+            roofHeightDelta = roofHeightDelta,
+            clearanceDelta = clearanceDelta,
+            grilleStyle = grille,
+            hasWingSpoiler = hasWingSpoiler,
+            hasRoofRails = hasRoofRails,
+            hasRearSpareWheel = hasRearSpareWheel,
+            hasDualExhaust = hasDualExhaust,
+            hasFullWidthLightbar = hasFullWidthLightbar
+        )
     }
 
     fun bodyDisplayName(type: VehicleBodyType): String {
