@@ -4,12 +4,15 @@ object VoiceSessionBridge {
 
     @Volatile
     var isBusy: Boolean = false
+        private set
 
     @Volatile
     var isSpeaking: Boolean = false
+        private set
 
     @Volatile
     var isListeningOnline: Boolean = false
+        private set
 
     @Volatile
     private var onPauseVoskHook: ((Boolean) -> Unit)? = null
