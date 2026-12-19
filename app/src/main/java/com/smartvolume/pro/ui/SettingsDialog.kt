@@ -1311,6 +1311,7 @@ fun SettingsModalDialog(
                                                 carBluetoothNameInput = name
                                                 SettingsStore.save(context)
                                                 CarFinderHelper.isCarBluetoothActive(context)
+                                                HotspotController.evaluateAutoHotspotTriggers(context, "BT_SELECTED")
                                                 dialogUiRevision++
                                             },
                                             colors = chipColors,
@@ -1337,6 +1338,10 @@ fun SettingsModalDialog(
                                 requireProOrWarn {
                                     SettingsStore.autoHotspotOnBt = desired
                                     SettingsStore.save(context)
+                                    if (desired) {
+                                        CarFinderHelper.isCarBluetoothActive(context)
+                                        HotspotController.evaluateAutoHotspotTriggers(context, "SETTINGS_BT_ON")
+                                    }
                                 }
                             }
 
@@ -1355,6 +1360,9 @@ fun SettingsModalDialog(
                                 requireProOrWarn {
                                     SettingsStore.autoHotspotOnSpeed20 = desired
                                     SettingsStore.save(context)
+                                    if (desired) {
+                                        HotspotController.evaluateAutoHotspotTriggers(context, "SETTINGS_SPEED_ON")
+                                    }
                                 }
                             }
 
@@ -1682,7 +1690,8 @@ fun SettingsModalDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 listOf(
-                                    ThemeScheduleMode.BY_SUN to AppStrings.tr("По солнцу", "By Sun"),
+                                    ThemeScheduleMode.AUTO to AppStrings.tr("Авто (Свет / GPS / Система)", "Auto (Light / GPS / System)"),
+                                    ThemeScheduleMode.BY_SUN to AppStrings.tr("По солнцу (GPS)", "By Sun (GPS)"),
                                     ThemeScheduleMode.BY_TIME to AppStrings.tr("По времени", "By Time"),
                                     ThemeScheduleMode.MANUAL to AppStrings.tr("Вручную", "Manual")
                                 ).forEach { (mode, label) ->
