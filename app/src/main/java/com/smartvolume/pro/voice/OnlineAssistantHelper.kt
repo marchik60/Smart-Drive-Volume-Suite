@@ -7,6 +7,7 @@ import android.speech.tts.UtteranceProgressListener
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -14,6 +15,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -31,7 +34,10 @@ class OnlineAssistantHelper(private val context: Context) {
     private var ttsReady = false
 
     @Volatile
-    private var pendingUtterance: Pair<String, String?>? = null
+    private var pendingUtterance: Triple<String, String?, Boolean>? = null
+
+    @Volatile
+    private var lastContextTopic: String = ""
 
     init {
         initTts()
@@ -39,7 +45,7 @@ class OnlineAssistantHelper(private val context: Context) {
 
     private fun initTts() {
         runCatching {
-            tts = TextToSpeech(appCtx) { status ->
+            val listener = TextToSpeech.OnInitListener { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     val lang = if (SettingsStore.resolveVoiceLocaleTag().startsWith("ru", true)) {
                         Locale("ru", "RU")
@@ -67,11 +73,16 @@ class OnlineAssistantHelper(private val context: Context) {
                         }
                     })
 
-                    pendingUtterance?.let { (text, prefix) ->
+                    pendingUtterance?.let { (text, prefix, openFollowUp) ->
                         pendingUtterance = null
-                        speakInternal(text, prefix)
+                        speakInternal(text, prefix, openFollowUp)
                     }
                 }
+            }
+            tts = runCatching {
+                TextToSpeech(appCtx, listener, "com.google.android.tts")
+            }.getOrElse {
+                TextToSpeech(appCtx, listener)
             }
         }.onFailure {
             AppLog.w("VOICE-TTS", "Ошибка инициализации TTS: ${it.message}")
@@ -85,13 +96,25 @@ class OnlineAssistantHelper(private val context: Context) {
             return
         }
 
+        val isRu = SettingsStore.resolveVoiceLocaleTag().startsWith("ru", ignoreCase = true)
+        val lower = cleanQuery.lowercase(Locale.ROOT)
+
+        // Локальные мгновенные ответы (работают даже без интернета!)
+        tryLocalInstantAnswer(lower, isRu)?.let { localAns ->
+            VoiceSessionBridge.setBusy(false)
+            speakInternal(localAns, clarificationPrefix = null, openFollowUp = true)
+            return
+        }
+
         if (!isInternetAvailable(appCtx)) {
+            VoiceSessionBridge.setBusy(false)
             speakInternal(
                 AppStrings.tr(
                     "Нет подключения к интернету для поиска ответа.",
                     "No internet connection to search for the answer."
                 ),
-                null
+                clarificationPrefix = null,
+                openFollowUp = false
             )
             return
         }
@@ -99,23 +122,24 @@ class OnlineAssistantHelper(private val context: Context) {
         VoiceSessionBridge.setBusy(true)
         ioExecutor.execute {
             try {
-                val isRu = SettingsStore.resolveVoiceLocaleTag().startsWith("ru", ignoreCase = true)
-                val lower = cleanQuery.lowercase(Locale.ROOT)
-
                 val answer = when {
-                    containsAny(lower, "погод", "температур", "прогноз", "weather", "temperature", "forecast") -> {
+                    containsAny(lower, "погод", "температур", "прогноз", "дожд", "снег", "weather", "temperature", "forecast") -> {
+                        lastContextTopic = "погода"
                         fetchWeatherAnswer(lower, isRu)
                     }
-                    containsAny(lower, "курс", "доллар", "евро", "юан", "валют", "exchange", "dollar", "euro") -> {
+                    containsAny(lower, "курс", "доллар", "евро", "юан", "валют", "рубл", "exchange", "dollar", "euro") -> {
+                        lastContextTopic = "курс валют"
                         fetchCurrencyAnswer(lower, isRu)
                     }
                     else -> {
-                        fetchWikipediaAnswer(cleanQuery, isRu)
+                        val contextualQuery = enrichWithContextIfShort(cleanQuery)
+                        lastContextTopic = contextualQuery
+                        fetchSmartGeneralAnswer(contextualQuery, isRu)
                     }
                 }
 
                 VoiceSessionBridge.setBusy(false)
-                speakInternal(answer, null)
+                speakInternal(answer, clarificationPrefix = null, openFollowUp = true)
             } catch (t: Throwable) {
                 AppLog.w("ONLINE", "Ошибка онлайн-помощника: ${t.message}")
                 VoiceSessionBridge.setBusy(false)
@@ -124,14 +148,15 @@ class OnlineAssistantHelper(private val context: Context) {
                         "Не удалось получить ответ от сервера.",
                         "Failed to get an answer from the server."
                     ),
-                    null
+                    clarificationPrefix = null,
+                    openFollowUp = false
                 )
             }
         }
     }
 
     fun speakClarification(question: String, contextPrefix: String) {
-        speakInternal(question, contextPrefix)
+        speakInternal(question, clarificationPrefix = contextPrefix, openFollowUp = false)
     }
 
     fun stopSpeaking() {
@@ -141,14 +166,14 @@ class OnlineAssistantHelper(private val context: Context) {
         VoiceSessionBridge.setBusy(false)
     }
 
-    private fun speakInternal(text: String, clarificationPrefix: String?) {
+    private fun speakInternal(text: String, clarificationPrefix: String?, openFollowUp: Boolean) {
         if (text.isBlank()) return
         AppLog.i("VOICE-ANS", "Ответ ассистента: $text")
         SettingsStore.lastVoiceHeardText = text
 
         val engine = tts
         if (engine == null || !ttsReady) {
-            pendingUtterance = text to clarificationPrefix
+            pendingUtterance = Triple(text, clarificationPrefix, openFollowUp)
             initTts()
             return
         }
@@ -166,24 +191,139 @@ class OnlineAssistantHelper(private val context: Context) {
         VoiceSessionBridge.setSpeaking(true)
         engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
 
+        val estSpeechMs = (text.length * 66L).coerceIn(1_400L, 7_500L)
         if (clarificationPrefix != null) {
-            val estSpeechMs = (text.length * 68L).coerceIn(1_500L, 5_500L)
             VoiceSessionBridge.openClarificationWindow(clarificationPrefix, estSpeechMs)
+        } else if (openFollowUp) {
+            VoiceSessionBridge.openFollowUpConversationWindow(estSpeechMs)
         }
     }
 
-    private fun fetchWeatherAnswer(query: String, isRu: Boolean): String {
-        val city = extractCityFromWeatherQuery(query).ifBlank {
-            if (isRu) "Москва" else "Moscow"
+    private fun enrichWithContextIfShort(query: String): String {
+        val words = query.split(" ").filter { it.isNotBlank() }
+        if (words.size <= 3 && lastContextTopic.isNotBlank() &&
+            (query.startsWith("а ") || query.startsWith("подробнее") || query.startsWith("почему") || query.startsWith("сколько"))
+        ) {
+            return "$query (контекст: $lastContextTopic)"
         }
-        val geo = geocodeCity(city, isRu)
-            ?: return if (isRu) {
-                "Не удалось найти город $city для прогноза погоды."
-            } else {
-                "Could not find city $city for weather forecast."
-            }
+        return query
+    }
 
-        val (lat, lon, resolvedName) = geo
+    private fun tryLocalInstantAnswer(lower: String, isRu: Boolean): String? {
+        if (containsAny(lower, "который час", "сколько времени", "текущее время", "what time is it", "current time")) {
+            val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+            return if (isRu) "Сейчас $timeStr." else "It is $timeStr."
+        }
+        if (containsAny(lower, "какое сегодня число", "какой сегодня день", "какая дата", "what date is it", "today date")) {
+            val fmt = if (isRu) SimpleDateFormat("d MMMM, EEEE", Locale("ru", "RU")) else SimpleDateFormat("MMMM d, EEEE", Locale.US)
+            return if (isRu) "Сегодня ${fmt.format(Date())}." else "Today is ${fmt.format(Date())}."
+        }
+        return null
+    }
+
+    private fun fetchSmartGeneralAnswer(query: String, isRu: Boolean): String {
+        // 1. Попытка получить живой точный ответ от ИИ-модели (отвечает на любой бытовой, технический и общий вопрос)
+        fetchPollinationsAiAnswer(query, isRu)?.let { aiAns ->
+            if (aiAns.isNotBlank()) return aiAns
+        }
+
+        // 2. Резервный канал: DuckDuckGo Instant Answer API
+        fetchDuckDuckGoAnswer(query, isRu)?.let { ddgAns ->
+            if (ddgAns.isNotBlank()) return ddgAns
+        }
+
+        // 3. Энциклопедический канал: Википедия
+        return fetchWikipediaAnswer(query, isRu)
+    }
+
+    private fun fetchPollinationsAiAnswer(query: String, isRu: Boolean): String? {
+        return runCatching {
+            val sysPrompt = if (isRu) {
+                "Ты голосовой помощник водителя Марчик. Отвечай на русском языке максимально точно, по делу и кратко (1-3 предложения), без списков, звёздочек, ссылок и смайлов, чтобы ответ легко воспринимался на слух."
+            } else {
+                "You are Marchik, a concise in-car voice assistant. Answer accurately in 1 to 3 short sentences, plain text only, no markdown or emojis."
+            }
+            val fullPrompt = "$sysPrompt\nВопрос: $query"
+            val encoded = URLEncoder.encode(fullPrompt, "UTF-8")
+            val url = "https://text.pollinations.ai/$encoded?model=openai"
+            val raw = httpGet(url, timeoutMs = 8_500) ?: return@runCatching null
+            val cleaned = cleanResponseForSpeech(raw, maxChars = 360)
+            if (cleaned.length < 4 || cleaned.contains("<!DOCTYPE", true) || cleaned.contains("<html", true)) {
+                null
+            } else {
+                cleaned
+            }
+        }.getOrNull()
+    }
+
+    private fun fetchDuckDuckGoAnswer(query: String, isRu: Boolean): String? {
+        return runCatching {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val url = "https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1"
+            val body = httpGet(url, timeoutMs = 5_000) ?: return@runCatching null
+            val json = JSONObject(body)
+            val answer = json.optString("Answer", "").trim()
+            if (answer.isNotBlank()) return@runCatching cleanResponseForSpeech(answer, 320)
+            val abstractText = json.optString("AbstractText", "").trim()
+            if (abstractText.isNotBlank()) {
+                val sentences = abstractText.split(Regex("(?<=[.!?])\\s+")).take(2).joinToString(" ")
+                return@runCatching cleanResponseForSpeech(sentences, 340)
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun fetchWeatherAnswer(query: String, isRu: Boolean): String {
+        val isTomorrow = containsAny(query, "завтра", "tomorrow")
+        val city = extractCityFromWeatherQuery(query)
+
+        val lat: Double
+        val lon: Double
+        val resolvedName: String
+
+        if (city.isNotBlank()) {
+            val geo = geocodeCity(city, isRu)
+                ?: return if (isRu) {
+                    "Не удалось найти город $city для прогноза погоды."
+                } else {
+                    "Could not find city $city for weather forecast."
+                }
+            lat = geo.first
+            lon = geo.second
+            resolvedName = geo.third
+        } else if (SettingsStore.lastLatitude != null && SettingsStore.lastLongitude != null) {
+            lat = SettingsStore.lastLatitude!!
+            lon = SettingsStore.lastLongitude!!
+            resolvedName = if (isRu) "вашем районе" else "your area"
+        } else {
+            val fallbackCity = if (isRu) "Москва" else "Moscow"
+            val geo = geocodeCity(fallbackCity, isRu)
+                ?: return if (isRu) "Сервис погоды временно недоступен." else "Weather service unavailable."
+            lat = geo.first
+            lon = geo.second
+            resolvedName = geo.third
+        }
+
+        if (isTomorrow) {
+            val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=2&timezone=auto"
+            val body = httpGet(url)
+                ?: return if (isRu) "Сервис прогноза временно недоступен." else "Forecast service unavailable."
+            val daily = JSONObject(body).optJSONObject("daily")
+                ?: return if (isRu) "Нет данных прогноза на завтра." else "No forecast for tomorrow."
+            val maxArr = daily.optJSONArray("temperature_2m_max")
+            val minArr = daily.optJSONArray("temperature_2m_min")
+            val codeArr = daily.optJSONArray("weather_code")
+            val tMax = maxArr?.optDouble(1, Double.NaN)?.roundToInt() ?: 0
+            val tMin = minArr?.optDouble(1, Double.NaN)?.roundToInt() ?: 0
+            val desc = decodeWeatherCode(codeArr?.optInt(1, 0) ?: 0, isRu)
+
+            return if (isRu) {
+                "Завтра в $resolvedName ожидается $desc, днём ${formatSignedTemp(tMax)}, ночью ${formatSignedTemp(tMin)} градусов."
+            } else {
+                "Tomorrow in $resolvedName: $desc, high $tMax, low $tMin degrees."
+            }
+        }
+
         val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,apparent_temperature,wind_speed_10m,weather_code&wind_speed_unit=ms"
         val body = httpGet(url)
             ?: return if (isRu) "Сервис погоды временно недоступен." else "Weather service is temporarily unavailable."
@@ -206,7 +346,7 @@ class OnlineAssistantHelper(private val context: Context) {
         val desc = decodeWeatherCode(code, isRu)
 
         return if (isRu) {
-            "Сейчас в городе $resolvedName $desc, температура ${formatSignedTemp(tempInt)} градусов, ощущается как ${formatSignedTemp(feelsInt)}, ветер $windInt метров в секунду."
+            "Сейчас в $resolvedName $desc, температура ${formatSignedTemp(tempInt)} градусов, ощущается как ${formatSignedTemp(feelsInt)}, ветер $windInt метров в секунду."
         } else {
             "Currently in $resolvedName it is $desc, temperature $tempInt degrees, feels like $feelsInt, wind $windInt meters per second."
         }
@@ -277,7 +417,7 @@ class OnlineAssistantHelper(private val context: Context) {
         val searchUrl = "https://$lang.wikipedia.org/w/api.php?action=opensearch&search=$encoded&limit=1&namespace=0&format=json"
         val searchBody = httpGet(searchUrl)
         val bestTitle = runCatching {
-            val arr = org.json.JSONArray(searchBody ?: "[]")
+            val arr = JSONArray(searchBody ?: "[]")
             arr.optJSONArray(1)?.optString(0).orEmpty()
         }.getOrDefault("").ifBlank { topic }
 
@@ -295,9 +435,20 @@ class OnlineAssistantHelper(private val context: Context) {
             return if (isRu) "Не удалось найти описание по теме «$topic»." else "No description found for \"$topic\"."
         }
 
-        // Берём первые 2 предложения, чтобы ответ звучал лаконично в машине или душе
         val sentences = extract.split(Regex("(?<=[.!?])\\s+")).take(2).joinToString(" ")
-        return sentences.take(340)
+        return cleanResponseForSpeech(sentences, 340)
+    }
+
+    private fun cleanResponseForSpeech(raw: String, maxChars: Int): String {
+        val cleaned = raw
+            .replace(Regex("[*_#`~\\[\\]]"), "")
+            .replace(Regex("https?://\\S+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleaned.length <= maxChars) return cleaned
+        val cut = cleaned.take(maxChars)
+        val lastDot = cut.lastIndexOfAny(charArrayOf('.', '!', '?'))
+        return if (lastDot > 80) cut.substring(0, lastDot + 1) else cut.trimEnd() + "..."
     }
 
     private fun extractCityFromWeatherQuery(query: String): String {
@@ -397,12 +548,12 @@ class OnlineAssistantHelper(private val context: Context) {
             .trim()
     }
 
-    private fun httpGet(urlStr: String): String? {
+    private fun httpGet(urlStr: String, timeoutMs: Int = 6_000): String? {
         return runCatching {
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 6_000
-                readTimeout = 6_000
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
                 setRequestProperty("User-Agent", "SmartDriveSuite/3.0")
             }
             try {
