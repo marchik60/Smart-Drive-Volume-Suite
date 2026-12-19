@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,11 +24,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,12 +59,262 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.CarFinderHelper
+import com.smartvolume.pro.data.DashboardLayoutManager
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.network.HotspotController
 import com.smartvolume.pro.projection.CarProjectionManager
 import com.smartvolume.pro.projection.CarProjectionMode
+import com.smartvolume.pro.service.MediaNotificationListener
 import java.util.Locale
+
+@Composable
+fun NavigationHudCard(
+    context: Context,
+    revisionTick: Int,
+    cardBg: Color,
+    cardBorder: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    accentBlue: Color,
+    accentGreen: Color,
+    accentAmber: Color,
+    onStateChanged: () -> Unit
+) {
+    DashboardCard(cardBg = cardBg, cardBorder = cardBorder) {
+        val pipSupported = remember { DashboardLayoutManager.isPipSupported(context) }
+        val hud = DashboardLayoutManager.navHud
+        val hasNotifAccess = remember(revisionTick) {
+            MediaNotificationListener.isNotificationAccessGranted(context)
+        }
+        var selectedNavPkg by remember(revisionTick) {
+            mutableStateOf(SettingsStore.preferredNavigatorPackage)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Explore,
+                    contentDescription = "Navigation",
+                    tint = if (hud.active) accentGreen else accentBlue,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column {
+                    Text(
+                        text = AppStrings.tr("Навигатор и манёвры", "Navigation & HUD"),
+                        color = textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (pipSupported) {
+                            AppStrings.tr(
+                                "ГУ поддерживает окно в окне / мультиокно",
+                                "Device supports PiP / split-screen window"
+                            )
+                        } else {
+                            AppStrings.tr(
+                                "Режим HUD-подсказок из уведомлений (без PiP)",
+                                "HUD turn-by-turn mode via notifications (no PiP)"
+                            )
+                        },
+                        color = textSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = (if (pipSupported) accentBlue else accentGreen).copy(alpha = 0.16f)
+            ) {
+                Text(
+                    text = if (pipSupported) "PiP / MULTI" else "HUD MODE",
+                    color = if (pipSupported) accentBlue else accentGreen,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Выбор основного навигатора
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                "ru.yandex.yandexnavi" to "Яндекс Навигатор",
+                "ru.yandex.yandexmaps" to "Яндекс Карты",
+                "ru.dublgis.dgismobile" to "2ГИС",
+                "com.google.android.apps.maps" to "Google Карты"
+            ).forEach { (pkg, title) ->
+                val active = selectedNavPkg == pkg
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (active) accentBlue else cardBorder.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, if (active) accentBlue else cardBorder),
+                    modifier = Modifier.clickable {
+                        selectedNavPkg = pkg
+                        SettingsStore.preferredNavigatorPackage = pkg
+                        SettingsStore.save(context)
+                        onStateChanged()
+                    }
+                ) {
+                    Text(
+                        text = title,
+                        color = if (active) Color.White else textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Живой HUD-блок подсказок (работает всегда при активном маршруте и спасает ГУ без PiP)
+        if (hud.active) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = accentBlue.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(accentBlue.copy(alpha = 0.22f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = hud.maneuverArrow,
+                            fontSize = 24.sp
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (hud.distanceText.isNotBlank()) {
+                                Text(
+                                    text = hud.distanceText,
+                                    color = accentBlue,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                            }
+                            if (hud.etaText.isNotBlank()) {
+                                Text(
+                                    text = "• ${hud.etaText}",
+                                    color = accentGreen,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Text(
+                            text = hud.instructionText,
+                            color = textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (hud.appName.isNotBlank()) {
+                            Text(
+                                text = hud.appName,
+                                color = textSecondary,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        } else if (!pipSupported && !hasNotifAccess) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = accentAmber.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = AppStrings.tr(
+                        "Включите доступ к уведомлениям в Настройках, чтобы видеть стрелки поворотов на этом экране.",
+                        "Enable Notification Access in Settings to display turn arrows here."
+                    ),
+                    color = textPrimary,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+
+        Button(
+            onClick = {
+                val ok = DashboardLayoutManager.launchNavigatorWindow(
+                    context = context,
+                    preferSplitOrPip = pipSupported
+                )
+                if (!ok) {
+                    Toast.makeText(
+                        context,
+                        AppStrings.tr("Навигатор не установлен на устройстве", "Navigator app not installed"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                onStateChanged()
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = accentBlue),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(
+                imageVector = if (pipSupported) Icons.Default.PictureInPictureAlt else Icons.Default.OpenInNew,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = if (pipSupported) {
+                    AppStrings.tr("Открыть навигатор в мини-окне", "Open Navigator Mini-Window")
+                } else {
+                    AppStrings.tr("Запустить навигатор (стрелки останутся здесь)", "Launch Navigator (HUD stays here)")
+                },
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
 
 @Composable
 fun CarLocatorCard(
@@ -192,13 +449,13 @@ fun HeadUnitProjectionCard(
         val statusMsg = CarProjectionManager.carProjectionStatusText.ifBlank {
             if (isPro) {
                 AppStrings.tr(
-                    "Встроенный PRO-ресивер готов (USB / Кабель iPhone / Wi-Fi)",
-                    "Built-in PRO Receiver ready (USB / iPhone Cable / Wi-Fi)"
+                    "Штатные ссылки + встроенный PRO-ресивер (USB / Кабель iPhone / Wi-Fi)",
+                    "Native links + Built-in PRO Receiver (USB / iPhone Cable / Wi-Fi)"
                 )
             } else {
                 AppStrings.tr(
-                    "Ожидание телефона по USB кабелю или Bluetooth + Wi-Fi",
-                    "Waiting for phone via USB cable or Bluetooth + Wi-Fi"
+                    "FREE: быстрый запуск штатных Android Auto и Apple CarPlay",
+                    "FREE: quick launch for native Android Auto & Apple CarPlay"
                 )
             }
         }
@@ -239,19 +496,17 @@ fun HeadUnitProjectionCard(
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        if (isPro) {
-                            Surface(
-                                shape = RoundedCornerShape(5.dp),
-                                color = accentAmber.copy(alpha = 0.2f)
-                            ) {
-                                Text(
-                                    text = "PRO BUILT-IN",
-                                    color = accentAmber,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                )
-                            }
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = (if (isPro) accentAmber else accentBlue).copy(alpha = 0.2f)
+                        ) {
+                            Text(
+                                text = if (isPro) "PRO" else "FREE",
+                                color = if (isPro) accentAmber else accentBlue,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
                         }
                     }
                     Text(
@@ -277,6 +532,7 @@ fun HeadUnitProjectionCard(
 
         Spacer(Modifier.height(10.dp))
 
+        // FREE и PRO: две кнопки-ссылки на штатные Android Auto и Apple CarPlay
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -314,10 +570,10 @@ fun HeadUnitProjectionCard(
                         Toast.makeText(
                             context,
                             AppStrings.tr(
-                                "В FREE-версии штатный CarPlay не найден. Активируйте PRO для встроенного CarPlay без доп. устройств.",
-                                "No native CarPlay in FREE version. Activate PRO for built-in CarPlay."
+                                "Штатный CarPlay на магнитоле не найден.",
+                                "Native CarPlay app not found on head unit."
                             ),
-                            Toast.LENGTH_LONG
+                            Toast.LENGTH_SHORT
                         ).show()
                     }
                     onStateChanged()
@@ -344,96 +600,121 @@ fun HeadUnitProjectionCard(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
-
-        Button(
-            onClick = {
-                CarProjectionManager.connectIphoneMirror(context, isAuto = false)
-                onStateChanged()
-            },
-            colors = ButtonDefaults.buttonColors(containerColor = accentGreen),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(
-                imageVector = Icons.Default.Cast,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = if (isPro) {
-                    AppStrings.tr(
-                        "iPhone по кабелю / AirPlay (встроенный экран без донглов)",
-                        "iPhone via USB Cable / AirPlay (Built-in Screen)"
-                    )
-                } else {
-                    AppStrings.tr(
-                        "Зеркало iPhone (AirPlay для навигатора без CarPlay)",
-                        "iPhone Mirror (AirPlay Navigation without CarPlay)"
-                    )
-                },
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        DividerLine(cardBorder)
-
-        SettingSwitchRow(
-            title = AppStrings.tr("Автоподключение проекции", "Auto-connect Projection"),
-            subtitle = AppStrings.tr(
-                "Автоматически запускать при подключении по USB или Bluetooth + Wi-Fi",
-                "Automatically launch when phone connects via USB or Bluetooth + Wi-Fi"
-            ),
-            checked = autoConnectProjection,
-            textPrimary = textPrimary,
-            textSecondary = textSecondary
-        ) { enabled ->
-            autoConnectProjection = enabled
-            CarProjectionManager.setAutoConnect(context, enabled)
-            if (enabled) {
-                CarProjectionManager.evaluateAutoConnect(context, "USER_TOGGLE")
-            }
-            onStateChanged()
-        }
-
-        if (autoConnectProjection) {
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // ТОЛЬКО В PRO: под основными кнопками — наш встроенный движок проекции без донглов
+        if (isPro) {
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = accentAmber.copy(alpha = 0.10f),
+                border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                listOf(
-                    CarProjectionMode.AUTO to AppStrings.tr("Авто", "Auto"),
-                    CarProjectionMode.ANDROID_AUTO to "Android Auto",
-                    CarProjectionMode.CARPLAY to "CarPlay",
-                    CarProjectionMode.IPHONE_MIRROR to AppStrings.tr("Зеркало iOS", "iOS Mirror")
-                ).forEach { (mode, label) ->
-                    val selected = projectionMode == mode
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) accentBlue else cardBorder.copy(alpha = 0.35f),
-                        border = BorderStroke(1.dp, if (selected) accentBlue else cardBorder),
-                        modifier = Modifier.clickable {
-                            projectionMode = mode
-                            CarProjectionManager.setPreferredMode(context, mode)
-                            onStateChanged()
-                        }
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = label,
-                            color = if (selected) Color.White else textPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = null,
+                            tint = accentAmber,
+                            modifier = Modifier.size(14.dp)
                         )
+                        Text(
+                            text = AppStrings.tr(
+                                "Встроенный PRO-ресивер (без донглов)",
+                                "Built-in PRO Projection Engine (No Dongle)"
+                            ),
+                            color = accentAmber,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            CarProjectionManager.connectIphoneMirror(context, isAuto = false)
+                            onStateChanged()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accentGreen),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Cast,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = AppStrings.tr(
+                                "iPhone по кабелю / AirPlay • Встроенный экран",
+                                "iPhone USB Cable / AirPlay • Built-in Screen"
+                            ),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    SettingSwitchRow(
+                        title = AppStrings.tr("Автоподключение проекции", "Auto-connect Projection"),
+                        subtitle = AppStrings.tr(
+                            "Автозапуск при подключении USB кабеля или Bluetooth + Wi-Fi",
+                            "Auto-launch on USB cable or Bluetooth + Wi-Fi"
+                        ),
+                        checked = autoConnectProjection,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary
+                    ) { enabled ->
+                        autoConnectProjection = enabled
+                        CarProjectionManager.setAutoConnect(context, enabled)
+                        if (enabled) {
+                            CarProjectionManager.evaluateAutoConnect(context, "USER_TOGGLE")
+                        }
+                        onStateChanged()
+                    }
+
+                    if (autoConnectProjection) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                CarProjectionMode.AUTO to AppStrings.tr("Авто", "Auto"),
+                                CarProjectionMode.ANDROID_AUTO to "Android Auto",
+                                CarProjectionMode.CARPLAY to "CarPlay",
+                                CarProjectionMode.IPHONE_MIRROR to AppStrings.tr("iPhone USB/AirPlay", "iPhone USB/AirPlay")
+                            ).forEach { (mode, label) ->
+                                val selected = projectionMode == mode
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) accentBlue else cardBorder.copy(alpha = 0.35f),
+                                    border = BorderStroke(1.dp, if (selected) accentBlue else cardBorder),
+                                    modifier = Modifier.clickable {
+                                        projectionMode = mode
+                                        CarProjectionManager.setPreferredMode(context, mode)
+                                        onStateChanged()
+                                    }
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (selected) Color.White else textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
