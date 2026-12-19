@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -88,7 +87,6 @@ fun MainTopHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Левый блок: Эмблема + Бренд + PRO/Версия
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -141,12 +139,13 @@ fun MainTopHeader(
                                 color = if (isPro) accentAmber else textSecondary,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                     }
 
-                    // Селектор MCU / Аудиоканала прямо под названием
                     Box {
                         val modePrefix = VolumeController.getAudioMethodShortLabel(SettingsStore.audioControlMethod)
                         Row(
@@ -197,7 +196,6 @@ fun MainTopHeader(
                 }
             }
 
-            // Правый блок: Язык, Центр управления (Настройки), Выход
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -280,6 +278,7 @@ fun TelemetryAndVolumeCard(
     accentGreen: Color,
     accentAmber: Color,
     onOpenCustomCurve: () -> Unit,
+    onOpenSafetyLimiter: () -> Unit = {},
     onStateChanged: () -> Unit
 ) {
     val currentSpeed = if (liveTick >= 0) SettingsStore.currentSpeedKmh else 0
@@ -296,7 +295,6 @@ fun TelemetryAndVolumeCard(
         contentPadding = PaddingValues(16.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        // Верхняя полоса телеметрии датчиков
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -336,30 +334,32 @@ fun TelemetryAndVolumeCard(
                     }
                 }
 
-                if (SettingsStore.speedLimiterEnabled) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = accentAmber.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.45f))
+                // Кликабельный индикатор лимитатора и допуска (+0..+40 км/ч)
+                val limiterOn = SettingsStore.speedLimiterEnabled
+                val badgeTint = if (limiterOn) accentAmber else textSecondary
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = badgeTint.copy(alpha = if (limiterOn) 0.18f else 0.10f),
+                    border = BorderStroke(1.dp, badgeTint.copy(alpha = 0.42f)),
+                    modifier = Modifier.clickable { onOpenSafetyLimiter() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Speed,
-                                contentDescription = null,
-                                tint = accentAmber,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = "${SettingsStore.speedLimitKmh}+${SettingsStore.speedLimitOffsetKmh}",
-                                color = accentAmber,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.Speed,
+                            contentDescription = null,
+                            tint = badgeTint,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "${SettingsStore.speedLimitKmh}+${SettingsStore.speedLimitOffsetKmh}",
+                            color = badgeTint,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
                     }
                 }
             }
@@ -385,7 +385,6 @@ fun TelemetryAndVolumeCard(
 
         Spacer(Modifier.height(12.dp))
 
-        // Основной блок: 3D-спидометр слева + цифровой пульт громкости справа
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -428,7 +427,6 @@ fun TelemetryAndVolumeCard(
                     }
                 }
 
-                // Неоновая сегментная шкала громкости
                 val volFraction = if (SettingsStore.isMuted) 0f else (displayVol.toFloat() / maxVol).coerceIn(0f, 1f)
                 Box(
                     modifier = Modifier
@@ -461,7 +459,6 @@ fun TelemetryAndVolumeCard(
                     fontWeight = FontWeight.Bold
                 )
 
-                // Крупные тактильные клавиши громкости
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -528,7 +525,6 @@ fun TelemetryAndVolumeCard(
 
         DividerLine(cardBorder)
 
-        // Строка активной кривой усиления + пресеты в один тап
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
