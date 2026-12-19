@@ -15,7 +15,6 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
-import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -24,21 +23,13 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
-/**
- * Универсальный движок приёма изображения без сторонних библиотек и Google-сервисов:
- * 1. UDP-маяк автопоиска (порт 5279) — телефон сам находит магнитолу в 1 касание без ручного ввода IP.
- * 2. Аппаратный H.264 MediaCodec декодер на SurfaceView (TCP 5278 и AirPlay Mirroring 7100)
- *    с передачей реального разрешения кадра (onVideoSizeChanged) для сохранения пропорций.
- * 3. Двусторонний канал управления касаниями и кнопками (BACK / HOME / RECENTS / NOTIFICATIONS)
- *    напрямую по TCP 5278 (для Android / Huawei без Google) и WebSocket (порт 8088).
- * 4. Встроенный NTP-сервер AirPlay (UDP 7010) и генератор QR-кода.
- */
 class UniversalMirrorEngine(
-    private val onStreamStateChanged: (active: Boolean, sourceLabel: String) -> Unit,
+    private val onStreamStateChanged: (active: Boolean, sourceLabel: String, isAirPlay: Boolean) -> Unit,
     private val onWebFrameReceived: (jpegBytes: ByteArray) -> Unit,
     private val onVideoSizeChanged: (width: Int, height: Int) -> Unit = { _, _ -> }
 ) {
@@ -51,10 +42,13 @@ class UniversalMirrorEngine(
     }
 
     private val running = AtomicBoolean(false)
-    private val executor = Executors.newCachedThreadPool()
     private val serverSockets = CopyOnWriteArrayList<ServerSocket>()
+    private val clientSockets = CopyOnWriteArrayList<Socket>()
     private val wsClients = CopyOnWriteArrayList<OutputStream>()
     private val directControlClients = CopyOnWriteArrayList<DataOutputStream>()
+
+    @Volatile
+    private var executor: ExecutorService? = null
 
     @Volatile
     private var discoveryUdpSocket: DatagramSocket? = null
@@ -64,6 +58,9 @@ class UniversalMirrorEngine(
 
     @Volatile
     private var targetSurface: Surface? = null
+
+    @Volatile
+    private var cachedConfigAnnexB: ByteArray? = null
 
     @Volatile
     private var mediaCodec: MediaCodec? = null
@@ -83,28 +80,45 @@ class UniversalMirrorEngine(
     var activeSourceName: String = ""
         private set
 
+    @Volatile
+    var isAirPlayActive: Boolean = false
+        private set
+
     fun start() {
         if (running.getAndSet(true)) return
-        startHttpWebSocketMirrorServer(WEB_MIRROR_PORT)
-        startAirPlayMirrorVideoServer(AIRPLAY_MIRROR_VIDEO_PORT)
-        startDirectH264Server(DIRECT_H264_TCP_PORT)
-        startDiscoveryBeaconServer(DISCOVERY_UDP_PORT)
+        val pool = Executors.newCachedThreadPool()
+        executor = pool
+
+        startHttpWebSocketMirrorServer(pool, WEB_MIRROR_PORT)
+        startAirPlayEventServer(pool, AirPlayProtocolHelper.AIRPLAY_EVENT_TCP_PORT)
+        startAirPlayMirrorVideoServer(pool, AIRPLAY_MIRROR_VIDEO_PORT)
+        startDirectH264Server(pool, DIRECT_H264_TCP_PORT)
+        startDiscoveryBeaconServer(pool, DISCOVERY_UDP_PORT)
         airPlayNtpSocket = AirPlayProtocolHelper.startNtpTimingServer(running)
+    }
+
+    fun disconnectActiveStream() {
+        clientSockets.forEach { runCatching { it.close() } }
+        clientSockets.clear()
+        wsClients.forEach { runCatching { it.close() } }
+        wsClients.clear()
+        directControlClients.clear()
+        cachedConfigAnnexB = null
+        releaseDecoder()
+        updateStreamState(false, "", isAirPlay = false)
     }
 
     fun stop() {
         running.set(false)
+        disconnectActiveStream()
         serverSockets.forEach { runCatching { it.close() } }
         serverSockets.clear()
         runCatching { discoveryUdpSocket?.close() }
         discoveryUdpSocket = null
         runCatching { airPlayNtpSocket?.close() }
         airPlayNtpSocket = null
-        wsClients.clear()
-        directControlClients.clear()
-        releaseDecoder()
-        executor.shutdownNow()
-        updateStreamState(false, "")
+        executor?.shutdownNow()
+        executor = null
     }
 
     fun attachSurface(surface: Surface?) {
@@ -112,15 +126,17 @@ class UniversalMirrorEngine(
             targetSurface = surface
             if (surface == null) {
                 releaseDecoderLocked()
+            } else {
+                val cfg = cachedConfigAnnexB
+                if (cfg != null && cfg.isNotEmpty() && mediaCodec == null) {
+                    initDecoderLocked(surface, cfg)
+                }
             }
         }
     }
 
-    /**
-     * Отправка касания (DOWN / MOVE / UP) с нормализованными координатами 0.0..1.0
-     * на подключённый смартфон (Direct H.264 TCP 5278 и WebSocket).
-     */
     fun sendTouchToPhone(action: String, normX: Float, normY: Float) {
+        if (isAirPlayActive) return
         val cx = normX.coerceIn(0f, 1f)
         val cy = normY.coerceIn(0f, 1f)
         val json = String.format(
@@ -131,23 +147,22 @@ class UniversalMirrorEngine(
         sendControlJson(json)
     }
 
-    /**
-     * Отправка системной кнопки на смартфон: "BACK", "HOME", "RECENTS", "NOTIFICATIONS".
-     */
     fun sendKeyToPhone(key: String) {
+        if (isAirPlayActive) return
         val json = """{"type":"key","key":"$key"}"""
         sendControlJson(json)
     }
 
     private fun sendControlJson(json: String) {
+        val pool = executor ?: return
         val payload = json.toByteArray(StandardCharsets.UTF_8)
 
         if (directControlClients.isNotEmpty()) {
-            executor.execute {
+            pool.execute {
                 directControlClients.forEach { dos ->
                     runCatching {
                         synchronized(dos) {
-                            dos.writeByte(0x02) // Тип пакета 0x02 = JSON команда управления
+                            dos.writeByte(0x02)
                             dos.writeInt(payload.size)
                             dos.write(payload)
                             dos.flush()
@@ -162,7 +177,7 @@ class UniversalMirrorEngine(
         if (wsClients.isNotEmpty()) {
             val frame = encodeWsTextFrame(json)
             wsClients.forEach { out ->
-                executor.execute {
+                pool.execute {
                     runCatching {
                         synchronized(out) {
                             out.write(frame)
@@ -176,15 +191,16 @@ class UniversalMirrorEngine(
         }
     }
 
-    private fun updateStreamState(active: Boolean, source: String) {
-        if (isStreaming == active && activeSourceName == source) return
+    private fun updateStreamState(active: Boolean, source: String, isAirPlay: Boolean) {
+        if (isStreaming == active && activeSourceName == source && isAirPlayActive == isAirPlay) return
         isStreaming = active
         activeSourceName = source
+        isAirPlayActive = isAirPlay
         if (!active) {
             lastVideoWidth = 0
             lastVideoHeight = 0
         }
-        onStreamStateChanged(active, source)
+        onStreamStateChanged(active, source, isAirPlay)
     }
 
     private fun notifyVideoSize(format: MediaFormat) {
@@ -208,19 +224,14 @@ class UniversalMirrorEngine(
         }
     }
 
-    // =========================================================================
-    // 0. UDP-маяк автообнаружения магнитолы в локальной сети (порт 5279)
-    // =========================================================================
-    private fun startDiscoveryBeaconServer(port: Int) {
-        executor.execute {
+    private fun startDiscoveryBeaconServer(pool: ExecutorService, port: Int) {
+        pool.execute {
             runCatching {
                 val udp = DatagramSocket(port).apply {
                     reuseAddress = true
                     broadcast = true
                 }
                 discoveryUdpSocket = udp
-                AppLog.i("MIRROR", "UDP-маяк автопоиска ГУ запущен на порту $port")
-
                 val buf = ByteArray(256)
                 val packet = DatagramPacket(buf, buf.size)
                 while (running.get() && !udp.isClosed) {
@@ -239,18 +250,48 @@ class UniversalMirrorEngine(
         }
     }
 
-    // =========================================================================
-    // 1. Информационный HTTP + WebSocket сервер (порт 8088)
-    // =========================================================================
-    private fun startHttpWebSocketMirrorServer(port: Int) {
-        executor.execute {
+    private fun startAirPlayEventServer(pool: ExecutorService, port: Int) {
+        pool.execute {
             runCatching {
                 val server = ServerSocket(port)
                 serverSockets.add(server)
-                AppLog.i("MIRROR", "Web-сервер запущен на порту $port")
                 while (running.get() && !server.isClosed) {
                     val client = runCatching { server.accept() }.getOrNull() ?: break
-                    executor.execute { handleHttpOrWsClient(client) }
+                    clientSockets.add(client)
+                    pool.execute {
+                        try {
+                            val buf = ByteArray(1024)
+                            val inp = client.getInputStream()
+                            val out = client.getOutputStream()
+                            while (running.get() && !client.isClosed) {
+                                val read = inp.read(buf)
+                                if (read <= 0) break
+                                val ok = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".toByteArray(StandardCharsets.UTF_8)
+                                out.write(ok)
+                                out.flush()
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            clientSockets.remove(client)
+                            runCatching { client.close() }
+                        }
+                    }
+                }
+            }.onFailure {
+                AppLog.w("MIRROR", "AirPlay event порт ($port): ${it.message}")
+            }
+        }
+    }
+
+    private fun startHttpWebSocketMirrorServer(pool: ExecutorService, port: Int) {
+        pool.execute {
+            runCatching {
+                val server = ServerSocket(port)
+                serverSockets.add(server)
+                while (running.get() && !server.isClosed) {
+                    val client = runCatching { server.accept() }.getOrNull() ?: break
+                    clientSockets.add(client)
+                    pool.execute { handleHttpOrWsClient(client) }
                 }
             }.onFailure {
                 AppLog.w("MIRROR", "Web-сервер ($port): ${it.message}")
@@ -282,13 +323,13 @@ class UniversalMirrorEngine(
                 val wsKey = headers["sec-websocket-key"] ?: return
                 performWebSocketHandshake(out, wsKey)
                 wsClients.add(out)
-                updateStreamState(true, "WebSocket ($remoteIp)")
+                updateStreamState(true, "WebSocket ($remoteIp)", isAirPlay = false)
                 try {
                     readWebSocketFrames(inp, remoteIp)
                 } finally {
                     wsClients.remove(out)
                     if (wsClients.isEmpty()) {
-                        updateStreamState(false, "")
+                        updateStreamState(false, "", isAirPlay = false)
                     }
                 }
             } else {
@@ -306,6 +347,7 @@ class UniversalMirrorEngine(
             }
         } catch (_: Exception) {
         } finally {
+            clientSockets.remove(client)
             runCatching { client.close() }
         }
     }
@@ -352,11 +394,8 @@ class UniversalMirrorEngine(
             val masked = (b1 and 0x80) != 0
             var payloadLen = (b1 and 0x7F).toLong()
 
-            if (payloadLen == 126L) {
-                payloadLen = dis.readUnsignedShort().toLong()
-            } else if (payloadLen == 127L) {
-                payloadLen = dis.readLong()
-            }
+            if (payloadLen == 126L) payloadLen = dis.readUnsignedShort().toLong()
+            else if (payloadLen == 127L) payloadLen = dis.readLong()
 
             if (opcode == 8) break
             if (payloadLen < 0 || payloadLen > 8 * 1024 * 1024) break
@@ -372,7 +411,7 @@ class UniversalMirrorEngine(
             }
 
             if (opcode == 2 && payload.size > 100) {
-                updateStreamState(true, "WebSocket ($remoteIp)")
+                updateStreamState(true, "WebSocket ($remoteIp)", isAirPlay = false)
                 onWebFrameReceived(payload)
             }
         }
@@ -391,9 +430,7 @@ class UniversalMirrorEngine(
             }
             else -> {
                 out.write(127)
-                for (i in 7 downTo 0) {
-                    out.write(((data.size.toLong() shr (i * 8)) and 0xFFL).toInt())
-                }
+                for (i in 7 downTo 0) out.write(((data.size.toLong() shr (i * 8)) and 0xFFL).toInt())
             }
         }
         out.write(data)
@@ -410,37 +447,32 @@ class UniversalMirrorEngine(
         <style>
           body{margin:0;background:#070d19;color:#f8fafc;font-family:-apple-system,system-ui,sans-serif;
                display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;padding:20px;box-sizing:border-box;text-align:center}
-          .card{background:#0f172a;border:1px solid #1e293b;border-radius:20px;padding:24px;max-width:420px;width:100%;box-shadow:0 20px 40px rgba(0,0,0,.4)}
+          .card{background:#0f172a;border:1px solid #1e293b;border-radius:20px;padding:24px;max-width:420px;width:100%}
           h1{font-size:20px;margin:0 0 8px}
           p{color:#94a3b8;font-size:14px;line-height:1.5;margin:0 0 16px}
-          .badge{display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(56,189,248,.15);color:#38bdf8;font-size:12px;font-weight:700;margin-bottom:12px}
-          .ip{font-family:monospace;font-size:16px;font-weight:700;color:#34d399;padding:10px;border-radius:12px;background:#020617;border:1px solid #1e293b}
+          .ip{font-family:monospace;font-size:15px;font-weight:700;color:#34d399;padding:10px;border-radius:12px;background:#020617;border:1px solid #1e293b}
         </style>
         </head>
         <body>
         <div class="card">
-          <div class="badge">SMART DRIVE PRO</div>
-          <h1>Беспроводная проекция</h1>
-          <p><b>Для Android / Huawei:</b> откройте <b>Smart Drive Suite</b> на телефоне — магнитола определится автоматически в разделе «Проекция».<br><br>
-          <b>Для iPhone:</b> откройте <b>Пункт управления → Повтор экрана</b> и выберите <b>Smart Drive CarPlay</b>.</p>
+          <h1>Smart Drive Projection</h1>
+          <p><b>Android / Huawei:</b> откройте Smart Drive Suite → Проекция → Передатчик.<br>
+          <b>iPhone:</b> Пункт управления → Повтор экрана → Smart Drive CarPlay.</p>
           <div class="ip">H.264: $DIRECT_H264_TCP_PORT • AirPlay: $AIRPLAY_MIRROR_VIDEO_PORT</div>
         </div>
         </body>
         </html>
     """.trimIndent()
 
-    // =========================================================================
-    // 2. Поток AirPlay Mirroring H.264 (порт 7100) для iPhone
-    // =========================================================================
-    private fun startAirPlayMirrorVideoServer(port: Int) {
-        executor.execute {
+    private fun startAirPlayMirrorVideoServer(pool: ExecutorService, port: Int) {
+        pool.execute {
             runCatching {
                 val server = ServerSocket(port)
                 serverSockets.add(server)
-                AppLog.i("MIRROR", "AirPlay Mirroring H.264 порт $port открыт")
                 while (running.get() && !server.isClosed) {
                     val client = runCatching { server.accept() }.getOrNull() ?: break
-                    executor.execute { handleAirPlayVideoStream(client) }
+                    clientSockets.add(client)
+                    pool.execute { handleAirPlayVideoStream(client) }
                 }
             }.onFailure {
                 AppLog.w("MIRROR", "AirPlay видео-порт ($port): ${it.message}")
@@ -451,7 +483,8 @@ class UniversalMirrorEngine(
     private fun handleAirPlayVideoStream(client: Socket) {
         val remoteIp = client.inetAddress?.hostAddress ?: "iPhone"
         releaseDecoder()
-        updateStreamState(true, "AirPlay / iPhone ($remoteIp)")
+        cachedConfigAnnexB = null
+        updateStreamState(true, "AirPlay / iPhone ($remoteIp)", isAirPlay = true)
         try {
             val dis = DataInputStream(BufferedInputStream(client.getInputStream()))
             val header = ByteArray(128)
@@ -475,31 +508,30 @@ class UniversalMirrorEngine(
             }
         } catch (_: Exception) {
         } finally {
+            clientSockets.remove(client)
             runCatching { client.close() }
             releaseDecoder()
-            updateStreamState(false, "")
+            updateStreamState(false, "", isAirPlay = false)
         }
     }
 
-    // =========================================================================
-    // 3. Прямой TCP H.264 поток + обратный канал управления (порт 5278)
-    // =========================================================================
-    private fun startDirectH264Server(port: Int) {
-        executor.execute {
+    private fun startDirectH264Server(pool: ExecutorService, port: Int) {
+        pool.execute {
             runCatching {
                 val server = ServerSocket(port)
                 serverSockets.add(server)
-                AppLog.i("MIRROR", "Direct H.264 сервер запущен на порту $port")
                 while (running.get() && !server.isClosed) {
                     val client = runCatching { server.accept() }.getOrNull() ?: break
-                    executor.execute {
+                    clientSockets.add(client)
+                    pool.execute {
                         val ip = client.inetAddress?.hostAddress ?: "Android"
                         runCatching { client.tcpNoDelay = true }
                         val dos = runCatching { DataOutputStream(client.getOutputStream()) }.getOrNull()
                         if (dos != null) directControlClients.add(dos)
 
                         releaseDecoder()
-                        updateStreamState(true, "Android ($ip)")
+                        cachedConfigAnnexB = null
+                        updateStreamState(true, "Android ($ip)", isAirPlay = false)
                         try {
                             val dis = DataInputStream(BufferedInputStream(client.getInputStream()))
                             while (running.get() && !client.isClosed) {
@@ -513,9 +545,10 @@ class UniversalMirrorEngine(
                         } catch (_: Exception) {
                         } finally {
                             if (dos != null) directControlClients.remove(dos)
+                            clientSockets.remove(client)
                             runCatching { client.close() }
                             releaseDecoder()
-                            updateStreamState(false, "")
+                            updateStreamState(false, "", isAirPlay = false)
                         }
                     }
                 }
@@ -525,21 +558,28 @@ class UniversalMirrorEngine(
         }
     }
 
+    private fun initDecoderLocked(surface: Surface, configAnnexB: ByteArray) {
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1280, 720).apply {
+            setByteBuffer("csd-0", ByteBuffer.wrap(configAnnexB))
+        }
+        val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        codec.configure(format, surface, null, 0)
+        codec.start()
+        mediaCodec = codec
+    }
+
     private fun feedH264ToDecoder(data: ByteArray, isConfig: Boolean) {
         if (data.isEmpty()) return
         synchronized(codecLock) {
+            if (isConfig) {
+                cachedConfigAnnexB = data
+            }
             val surface = targetSurface ?: return
             try {
                 if (mediaCodec == null) {
-                    if (!isConfig) return
-                    val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1280, 720).apply {
-                        setByteBuffer("csd-0", ByteBuffer.wrap(data))
-                    }
-                    val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                    codec.configure(format, surface, null, 0)
-                    codec.start()
-                    mediaCodec = codec
-                    return
+                    val cfg = cachedConfigAnnexB ?: return
+                    initDecoderLocked(surface, cfg)
+                    if (isConfig) return
                 }
                 val codec = mediaCodec ?: return
                 val inIdx = codec.dequeueInputBuffer(10_000L)
@@ -626,195 +666,5 @@ class UniversalMirrorEngine(
         mediaCodec = null
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
-    }
-}
-
-/**
- * Компактный чистый Kotlin генератор QR-кода (ISO/IEC 18004, Byte mode, ECC Level L)
- */
-object SimpleQrGenerator {
-
-    fun generateQrBitmap(text: String, sizePx: Int = 360): Bitmap? {
-        return runCatching {
-            val bytes = text.toByteArray(StandardCharsets.ISO_8859_1)
-            val version = when {
-                bytes.size <= 17 -> 1
-                bytes.size <= 32 -> 2
-                bytes.size <= 53 -> 3
-                bytes.size <= 78 -> 4
-                else -> return null
-            }
-            val size = 17 + version * 4
-            val modules = Array(size) { IntArray(size) }
-
-            fun setFunctionModule(x: Int, y: Int, black: Boolean) {
-                if (x in 0 until size && y in 0 until size) {
-                    modules[y][x] = if (black) 2 else 1
-                }
-            }
-
-            fun drawFinder(cx: Int, cy: Int) {
-                for (dy in -4..4) {
-                    for (dx in -4..4) {
-                        val dist = maxOf(kotlin.math.abs(dx), kotlin.math.abs(dy))
-                        val black = dist != 2 && dist != 4
-                        setFunctionModule(cx + dx, cy + dy, black)
-                    }
-                }
-            }
-
-            drawFinder(3, 3)
-            drawFinder(size - 4, 3)
-            drawFinder(3, size - 4)
-
-            if (version >= 2) {
-                val alignPos = size - 7
-                for (dy in -2..2) {
-                    for (dx in -2..2) {
-                        val dist = maxOf(kotlin.math.abs(dx), kotlin.math.abs(dy))
-                        setFunctionModule(alignPos + dx, alignPos + dy, dist != 1)
-                    }
-                }
-            }
-
-            for (i in 8 until size - 8) {
-                setFunctionModule(i, 6, i % 2 == 0)
-                setFunctionModule(6, i, i % 2 == 0)
-            }
-            setFunctionModule(8, size - 8, true)
-
-            for (i in 0..8) {
-                if (modules[8][i] == 0) modules[8][i] = 1
-                if (modules[i][8] == 0) modules[i][8] = 1
-            }
-            for (i in 0..7) {
-                if (modules[8][size - 1 - i] == 0) modules[8][size - 1 - i] = 1
-                if (modules[size - 1 - i][8] == 0) modules[size - 1 - i][8] = 1
-            }
-
-            val dataCodewords = when (version) {
-                1 -> 19
-                2 -> 34
-                3 -> 55
-                else -> 80
-            }
-            val eccCodewords = when (version) {
-                1 -> 7
-                2 -> 10
-                3 -> 15
-                else -> 20
-            }
-
-            val bits = ArrayList<Int>()
-            fun appendBits(value: Int, len: Int) {
-                for (i in len - 1 downTo 0) {
-                    bits.add((value ushr i) and 1)
-                }
-            }
-
-            appendBits(0b0100, 4)
-            appendBits(bytes.size, 8)
-            for (b in bytes) appendBits(b.toInt() and 0xFF, 8)
-            appendBits(0, min(4, dataCodewords * 8 - bits.size))
-            while (bits.size % 8 != 0) bits.add(0)
-
-            val dataBytes = IntArray(dataCodewords)
-            for (i in 0 until bits.size / 8) {
-                var v = 0
-                for (b in 0..7) v = (v shl 1) or bits[i * 8 + b]
-                dataBytes[i] = v
-            }
-            var padIdx = bits.size / 8
-            var padToggle = true
-            while (padIdx < dataCodewords) {
-                dataBytes[padIdx++] = if (padToggle) 0xEC else 0x11
-                padToggle = !padToggle
-            }
-
-            val eccBytes = computeReedSolomon(dataBytes, eccCodewords)
-            val allCodewords = dataBytes + eccBytes
-
-            var bitIndex = 0
-            var upward = true
-            var x = size - 1
-            while (x >= 1) {
-                if (x == 6) x--
-                for (step in 0 until size) {
-                    val y = if (upward) size - 1 - step else step
-                    for (dx in 0..1) {
-                        val xx = x - dx
-                        if (modules[y][xx] == 0) {
-                            val bit = if (bitIndex < allCodewords.size * 8) {
-                                (allCodewords[bitIndex / 8] ushr (7 - (bitIndex % 8))) and 1
-                            } else 0
-                            bitIndex++
-                            val maskedBit = bit xor (if ((xx + y) % 2 == 0) 1 else 0)
-                            modules[y][xx] = if (maskedBit == 1) 2 else 1
-                        }
-                    }
-                }
-                upward = !upward
-                x -= 2
-            }
-
-            val fmtBits = 0x77C4
-            for (i in 0..5) {
-                val b = ((fmtBits ushr i) and 1) == 1
-                modules[8][i] = if (b) 2 else 1
-                modules[size - 1 - i][8] = if (b) 2 else 1
-            }
-            modules[8][7] = if (((fmtBits ushr 6) and 1) == 1) 2 else 1
-            modules[8][8] = if (((fmtBits ushr 7) and 1) == 1) 2 else 1
-            modules[7][8] = if (((fmtBits ushr 8) and 1) == 1) 2 else 1
-            for (i in 9..14) {
-                val b = ((fmtBits ushr i) and 1) == 1
-                modules[14 - i][8] = if (b) 2 else 1
-                modules[8][size - 15 + i] = if (b) 2 else 1
-            }
-
-            val quiet = 2
-            val totalModules = size + quiet * 2
-            val bmp = Bitmap.createBitmap(totalModules, totalModules, Bitmap.Config.ARGB_8888)
-            for (yy in 0 until totalModules) {
-                for (xx in 0 until totalModules) {
-                    val mx = xx - quiet
-                    val my = yy - quiet
-                    val isBlack = mx in 0 until size && my in 0 until size && modules[my][mx] == 2
-                    bmp.setPixel(xx, yy, if (isBlack) 0xFF0F172A.toInt() else 0xFFFFFFFF.toInt())
-                }
-            }
-            Bitmap.createScaledBitmap(bmp, sizePx, sizePx, false)
-        }.getOrNull()
-    }
-
-    private fun computeReedSolomon(data: IntArray, eccLen: Int): IntArray {
-        val gen = IntArray(eccLen + 1)
-        gen[0] = 1
-        var root = 1
-        for (i in 0 until eccLen) {
-            for (j in i + 1 downTo 1) {
-                gen[j] = gen[j] xor gfMul(gen[j - 1], root)
-            }
-            root = gfMul(root, 2)
-        }
-        val rem = IntArray(eccLen)
-        for (b in data) {
-            val factor = b xor rem[0]
-            System.arraycopy(rem, 1, rem, 0, eccLen - 1)
-            rem[eccLen - 1] = 0
-            for (i in 0 until eccLen) {
-                rem[i] = rem[i] xor gfMul(gen[i + 1], factor)
-            }
-        }
-        return rem
-    }
-
-    private fun gfMul(x: Int, y: Int): Int {
-        var z = 0
-        for (i in 7 downTo 0) {
-            z = (z shl 1) xor ((z ushr 7) * 0x11D)
-            z = z xor (((y ushr i) and 1) * x)
-        }
-        return z
     }
 }
