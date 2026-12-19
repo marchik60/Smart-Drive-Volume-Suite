@@ -12,6 +12,7 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.smartvolume.pro.data.AppLog
+import com.smartvolume.pro.data.DashboardLayoutManager
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
 
@@ -69,7 +70,26 @@ class MediaNotificationListener : NotificationListenerService() {
         val pkg = sbn.packageName?.lowercase().orEmpty()
         if (pkg.isBlank() || pkg == packageName.lowercase()) return
 
-        // PRO-функция: озвучивание уведомлений Telegram и мессенджеров
+        val extras = notification.extras ?: return
+        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val rawBigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+        val rawText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val bodyText = rawBigText.ifBlank { rawText }
+
+        // 1. Перехват подсказок навигатора для встроенного HUD-виджета (когда ГУ без PiP)
+        if (isNavigatorPackage(pkg)) {
+            if (rawTitle.isNotBlank() || bodyText.isNotBlank()) {
+                DashboardLayoutManager.updateNavigationHudFromNotification(
+                    packageName = pkg,
+                    appName = resolveNavigatorDisplayName(pkg),
+                    title = rawTitle,
+                    text = bodyText
+                )
+            }
+            return
+        }
+
+        // 2. PRO-функция: озвучивание уведомлений Telegram и мессенджеров
         if (!SettingsStore.isProActive || !SettingsStore.messengerTtsEnabled) return
         if (!isSupportedMessengerPackage(pkg)) return
 
@@ -77,15 +97,11 @@ class MediaNotificationListener : NotificationListenerService() {
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
 
-        val extras = notification.extras ?: return
-        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val rawConversationTitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
         } else {
             ""
         }
-        val rawBigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
-        val rawText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
 
         val sender = when {
             rawConversationTitle.isNotBlank() && rawTitle.isNotBlank() && rawConversationTitle != rawTitle ->
@@ -93,7 +109,6 @@ class MediaNotificationListener : NotificationListenerService() {
             rawTitle.isNotBlank() -> rawTitle
             else -> ""
         }
-        val bodyText = rawBigText.ifBlank { rawText }
 
         if (sender.isBlank() && bodyText.isBlank()) return
         if (isServiceNoiseNotification(sender, bodyText)) return
@@ -104,6 +119,35 @@ class MediaNotificationListener : NotificationListenerService() {
             sender = sender,
             messageText = bodyText
         )
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        val pkg = sbn?.packageName?.lowercase().orEmpty()
+        if (isNavigatorPackage(pkg) && DashboardLayoutManager.navHud.packageName == pkg) {
+            DashboardLayoutManager.navHud = DashboardLayoutManager.navHud.copy(active = false)
+        }
+    }
+
+    private fun isNavigatorPackage(pkg: String): Boolean {
+        return pkg in setOf(
+            "ru.yandex.yandexnavi",
+            "ru.yandex.yandexmaps",
+            "ru.dublgis.dgismobile",
+            "com.google.android.apps.maps",
+            "com.waze",
+            "com.navitel"
+        ) || pkg.contains("yandexnavi") || pkg.contains("yandexmaps") || pkg.contains("dgismobile")
+    }
+
+    private fun resolveNavigatorDisplayName(pkg: String): String {
+        return when {
+            pkg.contains("yandexnavi") -> "Яндекс Навигатор"
+            pkg.contains("yandexmaps") -> "Яндекс Карты"
+            pkg.contains("dgismobile") -> "2ГИС"
+            pkg.contains("google") -> "Google Карты"
+            pkg.contains("waze") -> "Waze"
+            else -> "Навигатор"
+        }
     }
 
     private fun isSupportedMessengerPackage(pkg: String): Boolean {
