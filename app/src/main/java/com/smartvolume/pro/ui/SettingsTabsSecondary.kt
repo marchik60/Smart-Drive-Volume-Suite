@@ -5,8 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
@@ -38,7 +35,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,9 +42,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -64,7 +57,6 @@ import com.smartvolume.pro.data.ProLicenseManager
 import com.smartvolume.pro.data.ScreenOrientationMode
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.ThemeScheduleMode
-import com.smartvolume.pro.data.VehicleBodyType
 import com.smartvolume.pro.network.HotspotController
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
 import com.smartvolume.pro.service.HotspotAccessibilityService
@@ -83,149 +75,19 @@ fun CarWifiSettingsTab(
     val chipColors = style.chipColors()
     val textFieldColors = style.textFieldColors()
     var localTick by remember { mutableIntStateOf(0) }
-    var selectedBody by remember {
-        mutableStateOf(SettingsStore.vehicleBodyType)
-    }
-    LaunchedEffect(Unit) {
-        selectedBody = SettingsStore.vehicleBodyType
-    }
     var carBluetoothNameInput by remember(SettingsStore.carBluetoothName) {
         mutableStateOf(SettingsStore.carBluetoothName)
     }
 
-    // Блок выбора кузова транспорта для заставки
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = style.cardBorder.copy(alpha = 0.22f),
-        border = BorderStroke(1.dp, style.cardBorder),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.DirectionsCar,
-                        contentDescription = null,
-                        tint = style.accentBlue,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = AppStrings.tr("Кузов транспорта в заставке", "Splash Vehicle Body Type"),
-                        color = style.textPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = style.accentBlue.copy(alpha = 0.16f)
-                ) {
-                    Text(
-                        text = AppStrings.vehicleBodyName(selectedBody),
-                        color = style.accentBlue,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
-
-            // Живое векторное превью выбранного кузова (нажатие переключает на следующий кузов)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(92.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color(0xFF040A17), Color(0xFF0B1C38))
-                        )
-                    )
-                    .clickable {
-                        val all = VehicleBodyType.entries
-                        val next = all[(all.indexOf(selectedBody) + 1) % all.size]
-                        selectedBody = next
-                        SettingsStore.vehicleBodyType = next
-                        SettingsStore.save(context)
-                        localTick++
-                        onUiChanged()
-                    }
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val vW = (size.width * 0.62f).coerceIn(170f, 320f)
-                    val vH = vW * 0.36f
-                    val vLeft = (size.width - vW) * 0.42f
-                    val vTop = (size.height - vH) * 0.56f
-                    drawLine(
-                        color = Color(0xFF38BDF8).copy(alpha = 0.45f),
-                        start = Offset(0f, vTop + vH),
-                        end = Offset(size.width, vTop + vH),
-                        strokeWidth = 2f
-                    )
-                    DrawDetailedVehicle(
-                        bodyType = selectedBody,
-                        left = vLeft,
-                        top = vTop,
-                        width = vW,
-                        height = vH,
-                        wheelRotation = 25f,
-                        canvasWidth = size.width
-                    )
-                }
-            }
-
-            // Горизонтальный список всех 13 типов транспорта с увеличенной зоной касания
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                VehicleBodyType.entries.forEach { body ->
-                    val isSelected = selectedBody == body
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) {
-                            style.accentBlue.copy(alpha = 0.24f)
-                        } else {
-                            style.cardBorder.copy(alpha = 0.30f)
-                        },
-                        border = BorderStroke(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) style.accentBlue else style.cardBorder
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                selectedBody = body
-                                SettingsStore.vehicleBodyType = body
-                                SettingsStore.save(context)
-                                localTick++
-                                onUiChanged()
-                            }
-                    ) {
-                        Text(
-                            text = AppStrings.vehicleBodyName(body),
-                            color = if (isSelected) style.accentBlue else style.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-                        )
-                    }
-                }
-            }
+    VehicleGarageSelectorCard(
+        context = context,
+        isPro = isPro,
+        style = style,
+        onUiChanged = {
+            localTick++
+            onUiChanged()
         }
-    }
+    )
 
     SettingSwitchRow(
         title = AppStrings.tr("Авто-фиксация парковки по Bluetooth", "Auto-Save Parking on BT Disconnect"),
