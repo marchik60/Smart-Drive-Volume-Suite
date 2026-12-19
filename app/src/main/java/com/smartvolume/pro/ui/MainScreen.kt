@@ -323,7 +323,6 @@ fun MainScreen(
                     )
 
                     if (isWideCockpit) {
-                        // Широкий Bento-кокпит для автомагнитолы (2 колонки)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -344,6 +343,10 @@ fun MainScreen(
                                     accentAmber = accentAmber,
                                     onOpenCustomCurve = {
                                         selectedTab = 0
+                                        showSettingsDialog = true
+                                    },
+                                    onOpenSafetyLimiter = {
+                                        selectedTab = 4
                                         showSettingsDialog = true
                                     },
                                     onStateChanged = {
@@ -444,7 +447,6 @@ fun MainScreen(
                             }
                         }
                     } else {
-                        // Компактная вертикальная компоновка для смартфона
                         TelemetryAndVolumeCard(
                             context = context,
                             liveTick = liveTelemetryTick,
@@ -457,6 +459,10 @@ fun MainScreen(
                             accentAmber = accentAmber,
                             onOpenCustomCurve = {
                                 selectedTab = 0
+                                showSettingsDialog = true
+                            },
+                            onOpenSafetyLimiter = {
+                                selectedTab = 4
                                 showSettingsDialog = true
                             },
                             onStateChanged = {
