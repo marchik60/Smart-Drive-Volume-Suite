@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,10 +53,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,10 +67,11 @@ import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.VehicleBodyType
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private fun androidx.compose.ui.graphics.Path.quadraticTo(
+private fun Path.quadraticTo(
     x1: Float,
     y1: Float,
     x2: Float,
@@ -134,7 +135,7 @@ fun SplashOverlayScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Верхний HUD с логотипом, корректным горизонтальным бейджем v. 3.0 PRO и плашкой лимитатора
+            // Верхний HUD с логотипом, горизонтальным бейджем версии и плашкой лимитатора
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -147,7 +148,6 @@ fun SplashOverlayScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Неоновая 3D-эмблема
                     Box(
                         modifier = Modifier
                             .size(54.dp)
@@ -230,7 +230,6 @@ fun SplashOverlayScreen(
 
                 Spacer(Modifier.height(10.dp))
 
-                // Информационная капсула лимитатора и статуса систем
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -281,7 +280,6 @@ fun SplashOverlayScreen(
 
                 Spacer(Modifier.height(10.dp))
 
-                // Индикатор прогресса инициализации
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(0.78f)
@@ -320,7 +318,6 @@ fun SplashOverlayScreen(
                 )
             }
 
-            // Нижний телеметрический футер
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -406,7 +403,7 @@ private fun CinematicAutobahnCanvas(
         val horizonY = h * 0.56f
         val roadBottomY = h * 0.90f
 
-        // 1. Ночное атмосферное небо с циановым горизонтом
+        // 1. Ночное небо с циановым горизонтом
         drawRect(
             brush = Brush.verticalGradient(
                 colors = listOf(
@@ -421,7 +418,6 @@ private fun CinematicAutobahnCanvas(
             size = Size(w, horizonY)
         )
 
-        // Звёзды
         val stars = listOf(
             0.07f to 0.14f, 0.16f to 0.22f, 0.27f to 0.11f, 0.39f to 0.19f,
             0.51f to 0.09f, 0.64f to 0.21f, 0.77f to 0.13f, 0.89f to 0.24f,
@@ -436,7 +432,6 @@ private fun CinematicAutobahnCanvas(
             )
         }
 
-        // Неоновое зарево мегаполиса у горизонта
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
@@ -451,7 +446,7 @@ private fun CinematicAutobahnCanvas(
             center = Offset(w * 0.54f, horizonY)
         )
 
-        // 2. Многослойные небоскрёбы мегаполиса с светящимися окнами и неоновыми гранями
+        // 2. Небоскрёбы мегаполиса
         val buildings = listOf(
             Triple(0.03f, 0.11f, 0.20f),
             Triple(0.15f, 0.13f, 0.29f),
@@ -478,7 +473,6 @@ private fun CinematicAutobahnCanvas(
                     topLeft = Offset(offsetX, by),
                     size = Size(bw, bh)
                 )
-                // Неоновая вертикальная полоса на высотках
                 if (idx % 2 == 1) {
                     drawLine(
                         color = Color(0xFF38BDF8).copy(alpha = 0.55f),
@@ -487,7 +481,6 @@ private fun CinematicAutobahnCanvas(
                         strokeWidth = 2f
                     )
                 }
-                // Сетка тёплых и холодных окон
                 val cols = 3
                 val rows = (bh / 18f).toInt().coerceIn(3, 14)
                 for (r in 1 until rows) {
@@ -515,7 +508,7 @@ private fun CinematicAutobahnCanvas(
             if (bx + bw > w) drawTower(bx - w)
         }
 
-        // Эстакада на заднем плане с огнями встречного потока
+        // Эстакада
         val bridgeY = horizonY - 12f
         drawRect(
             color = Color(0xFF071122),
@@ -539,7 +532,7 @@ private fun CinematicAutobahnCanvas(
             strokeWidth = 3f
         )
 
-        // 3. Мокрый скоростной автобан с перспективными бликами
+        // 3. Мокрый скоростной автобан
         drawRect(
             brush = Brush.verticalGradient(
                 colors = listOf(
@@ -555,7 +548,6 @@ private fun CinematicAutobahnCanvas(
             size = Size(w, h - horizonY)
         )
 
-        // Отбойник автобана
         drawLine(
             color = Color(0xFF1E3A5F),
             start = Offset(0f, horizonY + 2f),
@@ -569,7 +561,7 @@ private fun CinematicAutobahnCanvas(
             strokeWidth = 1.6f
         )
 
-        // Фонарные столбы и световые конусы на мокром асфальте
+        // Фонарные столбы и световые конусы
         val lampCount = 4
         val lampStep = w / (lampCount - 1)
         for (i in 0..lampCount) {
@@ -613,7 +605,7 @@ private fun CinematicAutobahnCanvas(
             )
         }
 
-        // Скоростная разметка полос
+        // Разметка полос
         val laneY1 = horizonY + (roadBottomY - horizonY) * 0.34f
         val laneY2 = horizonY + (roadBottomY - horizonY) * 0.72f
         val dashWidth = w * 0.14f
@@ -636,7 +628,6 @@ private fun CinematicAutobahnCanvas(
             dx += dashPeriod
         }
 
-        // Нижний неоновый сплиттер-горизонт
         drawLine(
             brush = Brush.horizontalGradient(
                 colors = listOf(
@@ -651,44 +642,43 @@ private fun CinematicAutobahnCanvas(
             strokeWidth = 2.6f
         )
 
-        // 4. Позиционирование выбранного кузова в центре кадра
-        val vehicleWidth = (w * 0.76f).coerceIn(250f, 520f)
-        val vehicleHeight = vehicleWidth * 0.38f
-        val bounceY = sin(suspensionPhase) * 2.4f
+        // 4. Студийная тень и автомобиль в центре кадра
+        val vehicleWidth = (w * 0.78f).coerceIn(260f, 540f)
+        val vehicleHeight = vehicleWidth * 0.37f
+        val bounceY = sin(suspensionPhase) * 2.1f
         val vehicleLeft = (w - vehicleWidth) * 0.45f
         val roadContactY = horizonY + (roadBottomY - horizonY) * 0.74f + bounceY
         val vehicleTop = roadContactY - vehicleHeight
 
-        // Отражение кузова и неоновой подсветки на мокром асфальте
+        // Контактная тень под днищем (как на студийном рендере)
         drawOval(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color(0xFF0EA5E9).copy(alpha = 0.38f),
-                    Color(0xFF1D4ED8).copy(alpha = 0.14f),
+                    Color.Black.copy(alpha = 0.92f),
+                    Color(0xFF020617).copy(alpha = 0.55f),
                     Color.Transparent
                 ),
-                center = Offset(vehicleLeft + vehicleWidth * 0.50f, roadContactY + 4f),
+                center = Offset(vehicleLeft + vehicleWidth * 0.50f, roadContactY + 2f),
+                radius = vehicleWidth * 0.54f
+            ),
+            topLeft = Offset(vehicleLeft - vehicleWidth * 0.04f, roadContactY - 9f),
+            size = Size(vehicleWidth * 1.08f, 24f)
+        )
+
+        // Неоновый рефлекс на мокром асфальте
+        drawOval(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFF38BDF8).copy(alpha = 0.28f),
+                    Color.Transparent
+                ),
+                center = Offset(vehicleLeft + vehicleWidth * 0.50f, roadContactY + 6f),
                 radius = vehicleWidth * 0.58f
             ),
-            topLeft = Offset(vehicleLeft - vehicleWidth * 0.08f, roadContactY - 12f),
-            size = Size(vehicleWidth * 1.16f, 32f)
+            topLeft = Offset(vehicleLeft - vehicleWidth * 0.08f, roadContactY - 8f),
+            size = Size(vehicleWidth * 1.16f, 28f)
         )
 
-        // Отражение красного габарита на мокрой дороге
-        drawOval(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFFEF4444).copy(alpha = 0.32f),
-                    Color.Transparent
-                ),
-                center = Offset(vehicleLeft + vehicleWidth * 0.08f, roadContactY + 6f),
-                radius = vehicleWidth * 0.22f
-            ),
-            topLeft = Offset(vehicleLeft - vehicleWidth * 0.12f, roadContactY - 6f),
-            size = Size(vehicleWidth * 0.40f, 22f)
-        )
-
-        // Отрисовка выбранного типа транспорта
         DrawDetailedVehicle(
             bodyType = bodyType,
             left = vehicleLeft,
@@ -710,448 +700,888 @@ fun DrawScope.DrawDetailedVehicle(
     wheelRotation: Float,
     canvasWidth: Float
 ) {
-    val bodyGradient = Brush.verticalGradient(
-        colors = listOf(
-            Color(0xFF7DD3FC),
-            Color(0xFF2563EB),
-            Color(0xFF1E3A8A),
-            Color(0xFF0F172A)
+    // Реалистичный студийный перламутр / серебристо-белый металлик со светотеневыми рефлексами
+    val studioPaintBrush = Brush.verticalGradient(
+        colorStops = arrayOf(
+            0.00f to Color(0xFFFFFFFF),
+            0.24f to Color(0xFFF1F5F9),
+            0.46f to Color(0xFFE2E8F0),
+            0.54f to Color(0xFFF8FAFC), // Резкий плечевой блик по линии дверей
+            0.76f to Color(0xFFCBD5E1),
+            0.91f to Color(0xFF64748B),
+            1.00f to Color(0xFF334155)
         ),
         startY = top,
         endY = top + height
     )
-    val glassGradient = Brush.verticalGradient(
+
+    val roofCapBrush = Brush.horizontalGradient(
         colors = listOf(
-            Color(0xFF020617),
-            Color(0xFF0F294A),
-            Color(0xFF1E3A8A).copy(alpha = 0.75f)
+            Color(0xFFCBD5E1),
+            Color(0xFFFFFFFF),
+            Color(0xFFF8FAFC),
+            Color(0xFF94A3B8)
         ),
-        startY = top,
-        endY = top + height * 0.6f
+        startX = left,
+        endX = left + width
     )
-    val outlineColor = Color(0xFF93C5FD).copy(alpha = 0.85f)
+
+    val tintedGlassBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color(0xFF070D19),
+            Color(0xFF132238),
+            Color(0xFF1E3A5F),
+            Color(0xFF09111E)
+        ),
+        startY = top + height * 0.12f,
+        endY = top + height * 0.54f
+    )
+
+    val bodyRimStroke = Color(0xFF94A3B8).copy(alpha = 0.75f)
+    val panelSeamColor = Color(0xFF475569).copy(alpha = 0.55f)
+    val chromeTrimColor = Color(0xFFE2E8F0).copy(alpha = 0.90f)
 
     fun drawHeadlightBeam(originX: Float, originY: Float, spread: Float = 1.0f) {
         val beamEnd = (originX + canvasWidth * 0.55f).coerceAtLeast(left + width * 1.45f)
         val beam = Path().apply {
-            moveTo(originX, originY - 5f)
-            lineTo(beamEnd, originY - 26f * spread)
-            lineTo(beamEnd, originY + 34f * spread)
-            lineTo(originX, originY + 7f)
+            moveTo(originX, originY - 4f)
+            lineTo(beamEnd, originY - 24f * spread)
+            lineTo(beamEnd, originY + 32f * spread)
+            lineTo(originX, originY + 6f)
             close()
         }
         drawPath(
             path = beam,
             brush = Brush.horizontalGradient(
                 colors = listOf(
-                    Color(0xFFE0F2FE).copy(alpha = 0.58f),
-                    Color(0xFF38BDF8).copy(alpha = 0.22f),
+                    Color(0xFFF0F9FF).copy(alpha = 0.52f),
+                    Color(0xFF38BDF8).copy(alpha = 0.18f),
                     Color.Transparent
                 ),
                 startX = originX,
                 endX = beamEnd
             )
         )
-        // LED-линза фары
+    }
+
+    fun drawModernHeadlight(x: Float, y: Float, wL: Float = 18f, hL: Float = 7f) {
+        val lamp = Path().apply {
+            moveTo(x, y + hL * 0.35f)
+            quadraticTo(x + wL * 0.55f, y - hL * 0.15f, x + wL, y + hL * 0.25f)
+            lineTo(x + wL * 0.88f, y + hL)
+            lineTo(x + wL * 0.12f, y + hL * 0.92f)
+            close()
+        }
+        drawPath(lamp, color = Color(0xFF0F172A))
+        drawPath(
+            lamp,
+            brush = Brush.horizontalGradient(
+                colors = listOf(Color(0xFF38BDF8), Color.White),
+                startX = x,
+                endX = x + wL
+            )
+        )
+        // LED ДХО-ресничка
+        drawLine(
+            color = Color.White,
+            start = Offset(x + 2f, y + hL * 0.78f),
+            end = Offset(x + wL - 2f, y + hL * 0.55f),
+            strokeWidth = 1.8f,
+            cap = StrokeCap.Round
+        )
+    }
+
+    fun drawModernTaillight(x: Float, y: Float, wT: Float = 16f, hT: Float = 8f) {
+        val lamp = Path().apply {
+            moveTo(x, y + hT * 0.2f)
+            lineTo(x + wT, y)
+            lineTo(x + wT * 0.82f, y + hT)
+            lineTo(x + wT * 0.08f, y + hT * 0.92f)
+            close()
+        }
+        drawPath(lamp, color = Color(0xFF991B1B))
+        drawPath(lamp, color = Color(0xFFEF4444))
+        // Светодиодная полоса внутри фонаря
+        drawLine(
+            color = Color(0xFFFCA5A5),
+            start = Offset(x + 2f, y + hT * 0.45f),
+            end = Offset(x + wT * 0.86f, y + hT * 0.35f),
+            strokeWidth = 1.6f,
+            cap = StrokeCap.Round
+        )
+        drawCircle(
+            color = Color(0xFFEF4444).copy(alpha = 0.34f),
+            radius = wT * 1.15f,
+            center = Offset(x + wT * 0.4f, y + hT * 0.5f)
+        )
+    }
+
+    fun drawSideMirror(x: Float, y: Float) {
+        // Ножка зеркала
+        drawLine(
+            color = Color(0xFF1E293B),
+            start = Offset(x + 3f, y + 6f),
+            end = Offset(x + 6f, y + 2f),
+            strokeWidth = 2.6f
+        )
+        // Корпус зеркала в цвет кузова
+        drawRoundRect(
+            color = Color(0xFFF8FAFC),
+            topLeft = Offset(x, y - 2f),
+            size = Size(12f, 7.5f),
+            cornerRadius = CornerRadius(3.5f, 3.5f)
+        )
+        drawRoundRect(
+            color = Color(0xFF64748B),
+            topLeft = Offset(x, y - 2f),
+            size = Size(12f, 7.5f),
+            cornerRadius = CornerRadius(3.5f, 3.5f),
+            style = Stroke(width = 1f)
+        )
+    }
+
+    fun drawDoorHandle(x: Float, y: Float) {
+        drawRoundRect(
+            color = Color(0xFF475569).copy(alpha = 0.45f),
+            topLeft = Offset(x, y + 1.2f),
+            size = Size(11f, 3.4f),
+            cornerRadius = CornerRadius(1.7f, 1.7f)
+        )
         drawRoundRect(
             color = Color.White,
-            topLeft = Offset(originX - 10f, originY - 4f),
-            size = Size(12f, 6.5f),
-            cornerRadius = CornerRadius(3f, 3f)
-        )
-    }
-
-    fun drawTaillight(x: Float, y: Float, wRect: Float = 14f, hRect: Float = 6f) {
-        drawRoundRect(
-            color = Color(0xFFEF4444),
             topLeft = Offset(x, y),
-            size = Size(wRect, hRect),
-            cornerRadius = CornerRadius(3f, 3f)
-        )
-        drawCircle(
-            color = Color(0xFFF87171).copy(alpha = 0.45f),
-            radius = wRect * 1.1f,
-            center = Offset(x + wRect * 0.5f, y + hRect * 0.5f)
+            size = Size(11f, 3f),
+            cornerRadius = CornerRadius(1.5f, 1.5f)
         )
     }
 
-    fun drawSportWheel(cx: Float, cy: Float, radius: Float, spokes: Int = 5) {
-        // Шина
-        drawCircle(color = Color(0xFF060A12), radius = radius, center = Offset(cx, cy))
-        drawCircle(
-            color = Color(0xFF334155),
-            radius = radius - 1.5f,
-            center = Offset(cx, cy),
-            style = Stroke(width = 2.2f)
+    fun drawWheelArchCutout(cx: Float, cy: Float, archRadius: Float) {
+        // Глубокая тёмная колёсная ниша
+        drawArc(
+            color = Color(0xFF050811),
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = true,
+            topLeft = Offset(cx - archRadius, cy - archRadius),
+            size = Size(archRadius * 2f, archRadius * 2f)
         )
-        // Кованый обод
-        val rimR = radius * 0.68f
-        drawCircle(color = Color(0xFF0F172A), radius = rimR, center = Offset(cx, cy))
+        // Выштампованная кромка крыла
+        drawArc(
+            color = Color(0xFF94A3B8),
+            startAngle = 185f,
+            sweepAngle = 170f,
+            useCenter = false,
+            topLeft = Offset(cx - archRadius - 1.5f, cy - archRadius - 1.5f),
+            size = Size((archRadius + 1.5f) * 2f, (archRadius + 1.5f) * 2f),
+            style = Stroke(width = 2.4f)
+        )
+    }
+
+    fun drawMultiSpokeAlloyWheel(cx: Float, cy: Float, radius: Float, pairs: Int = 5) {
+        // 1. Низкопрофильная шина с объёмной боковиной
         drawCircle(
-            color = Color(0xFF7DD3FC),
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF090D16), Color(0xFF1E293B), Color(0xFF05080F)),
+                center = Offset(cx, cy),
+                radius = radius
+            ),
+            radius = radius,
+            center = Offset(cx, cy)
+        )
+        drawCircle(
+            color = Color(0xFF334155).copy(alpha = 0.7f),
+            radius = radius * 0.86f,
+            center = Offset(cx, cy),
+            style = Stroke(width = 1.4f)
+        )
+
+        // 2. Внутренний тёмный обод и вентилируемый тормозной диск
+        val rimR = radius * 0.72f
+        drawCircle(color = Color(0xFF090E1A), radius = rimR, center = Offset(cx, cy))
+
+        val rotorR = rimR * 0.76f
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF334155), Color(0xFF64748B), Color(0xFF334155)),
+                center = Offset(cx, cy),
+                radius = rotorR
+            ),
+            radius = rotorR,
+            center = Offset(cx, cy)
+        )
+
+        // Тормозной суппорт
+        drawArc(
+            color = Color(0xFF94A3B8),
+            startAngle = 195f,
+            sweepAngle = 55f,
+            useCenter = false,
+            topLeft = Offset(cx - rotorR * 0.85f, cy - rotorR * 0.85f),
+            size = Size(rotorR * 1.7f, rotorR * 1.7f),
+            style = Stroke(width = radius * 0.14f, cap = StrokeCap.Butt)
+        )
+
+        // 3. Полированный внешний кант диска
+        drawCircle(
+            color = Color(0xFFF8FAFC),
             radius = rimR,
             center = Offset(cx, cy),
             style = Stroke(width = 2.2f)
         )
-        // Спицы
+
+        // 4. Сдвоенные Y-образные легкосплавные спицы
         rotate(degrees = wheelRotation, pivot = Offset(cx, cy)) {
-            for (s in 0 until spokes) {
-                rotate(degrees = s * (360f / spokes), pivot = Offset(cx, cy)) {
-                    drawLine(
-                        color = Color(0xFFCBD5E1),
-                        start = Offset(cx, cy),
-                        end = Offset(cx, cy - rimR + 1.5f),
-                        strokeWidth = 2.1f,
-                        cap = StrokeCap.Round
-                    )
-                }
+            val step = 360f / pairs
+            for (i in 0 until pairs) {
+                val baseAngle = Math.toRadians((i * step).toDouble())
+                val leftTipAngle = Math.toRadians((i * step - 11.0).toDouble())
+                val rightTipAngle = Math.toRadians((i * step + 11.0).toDouble())
+
+                val hubDist = rimR * 0.28f
+                val outerDist = rimR - 1.5f
+
+                val pStart = Offset(
+                    cx + (cos(baseAngle) * hubDist).toFloat(),
+                    cy + (sin(baseAngle) * hubDist).toFloat()
+                )
+                val pLeft = Offset(
+                    cx + (cos(leftTipAngle) * outerDist).toFloat(),
+                    cy + (sin(leftTipAngle) * outerDist).toFloat()
+                )
+                val pRight = Offset(
+                    cx + (cos(rightTipAngle) * outerDist).toFloat(),
+                    cy + (sin(rightTipAngle) * outerDist).toFloat()
+                )
+
+                drawLine(
+                    color = Color(0xFFE2E8F0),
+                    start = pStart,
+                    end = pLeft,
+                    strokeWidth = 2.1f,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = Color(0xFFF8FAFC),
+                    start = pStart,
+                    end = pRight,
+                    strokeWidth = 2.1f,
+                    cap = StrokeCap.Round
+                )
             }
         }
-        // Тормозной суппорт и ступица
-        drawCircle(color = Color(0xFFEF4444), radius = rimR * 0.28f, center = Offset(cx - rimR * 0.25f, cy - rimR * 0.2f))
-        drawCircle(color = Color(0xFF38BDF8), radius = rimR * 0.22f, center = Offset(cx, cy))
+
+        // 5. Центральный колпачок ступицы с болтами
+        drawCircle(color = Color(0xFF0F172A), radius = rimR * 0.27f, center = Offset(cx, cy))
+        drawCircle(
+            color = Color(0xFFE2E8F0),
+            radius = rimR * 0.27f,
+            center = Offset(cx, cy),
+            style = Stroke(width = 1.4f)
+        )
+        drawCircle(color = Color(0xFF38BDF8), radius = rimR * 0.10f, center = Offset(cx, cy))
+    }
+
+    // Вспомогательная отрисовка рельефа кузова внутри его контура (блик плеча, юбка порога, расшивки дверей)
+    fun drawBodySculpting(
+        bodyPath: Path,
+        beltStartX: Float,
+        beltEndX: Float,
+        beltY: Float,
+        skirtStartX: Float,
+        skirtEndX: Float,
+        skirtY: Float,
+        doorSeams: List<Triple<Float, Float, Float>> // x, topY, bottomY
+    ) {
+        drawPath(bodyPath, brush = studioPaintBrush)
+
+        clipPath(bodyPath) {
+            // Верхний световой блик крыши и капота
+            drawRect(
+                brush = roofCapBrush,
+                topLeft = Offset(left, top),
+                size = Size(width, height * 0.34f),
+                alpha = 0.45f
+            )
+
+            // Чёткая плечевая линия (выштамповка вдоль борта)
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.4f), Color.White, Color.White.copy(alpha = 0.5f)),
+                    startX = beltStartX,
+                    endX = beltEndX
+                ),
+                start = Offset(beltStartX, beltY),
+                end = Offset(beltEndX, beltY + 1.5f),
+                strokeWidth = 2.4f,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = Color(0xFF64748B).copy(alpha = 0.45f),
+                start = Offset(beltStartX, beltY + 2.4f),
+                end = Offset(beltEndX, beltY + 3.8f),
+                strokeWidth = 1.4f
+            )
+
+            // Тёмный аэродинамический диффузор / порог снизу
+            drawRect(
+                color = Color(0xFF0F172A),
+                topLeft = Offset(skirtStartX, skirtY),
+                size = Size(skirtEndX - skirtStartX, height * 0.14f)
+            )
+            // Хромированный молдинг порога
+            drawLine(
+                color = chromeTrimColor,
+                start = Offset(skirtStartX + 8f, skirtY - 1f),
+                end = Offset(skirtEndX - 8f, skirtY - 1f),
+                strokeWidth = 1.6f
+            )
+
+            // Вертикальные линии зазоров дверей
+            doorSeams.forEach { (sx, sy1, sy2) ->
+                drawLine(
+                    color = panelSeamColor,
+                    start = Offset(sx, sy1),
+                    end = Offset(sx, sy2),
+                    strokeWidth = 1.3f
+                )
+            }
+        }
+
+        drawPath(
+            path = bodyPath,
+            color = bodyRimStroke,
+            style = Stroke(width = 1.4f, join = StrokeJoin.Round)
+        )
     }
 
     when (bodyType) {
         VehicleBodyType.MOTORCYCLE -> {
-            val mLeft = left + width * 0.22f
-            val mW = width * 0.56f
-            val wheelR = height * 0.24f
+            val mLeft = left + width * 0.20f
+            val mW = width * 0.60f
+            val wheelR = height * 0.25f
             val rearX = mLeft + mW * 0.20f
             val frontX = mLeft + mW * 0.80f
             val wheelY = top + height - wheelR
 
-            drawHeadlightBeam(mLeft + mW * 0.84f, top + height * 0.44f, spread = 0.85f)
+            drawHeadlightBeam(mLeft + mW * 0.86f, top + height * 0.43f, spread = 0.85f)
 
-            // Передняя телескопическая вилка
+            // Вилка перевёрнутого типа (золотистая анодировка) и тормозной диск
             drawLine(
-                color = Color(0xFF94A3B8),
-                start = Offset(mLeft + mW * 0.68f, top + height * 0.36f),
+                color = Color(0xFFFBBF24),
+                start = Offset(mLeft + mW * 0.67f, top + height * 0.34f),
                 end = Offset(frontX, wheelY),
-                strokeWidth = 4.5f,
-                cap = StrokeCap.Round
-            )
-            // Задний маятник и выхлопная труба
-            drawLine(
-                color = Color(0xFF475569),
-                start = Offset(mLeft + mW * 0.42f, top + height * 0.68f),
-                end = Offset(rearX, wheelY),
                 strokeWidth = 5f,
                 cap = StrokeCap.Round
             )
+            // Задний маятник и титановый выхлоп
             drawLine(
-                color = Color(0xFFCBD5E1),
-                start = Offset(mLeft + mW * 0.46f, top + height * 0.72f),
-                end = Offset(mLeft + mW * 0.14f, top + height * 0.62f),
+                color = Color(0xFF334155),
+                start = Offset(mLeft + mW * 0.42f, top + height * 0.66f),
+                end = Offset(rearX, wheelY),
                 strokeWidth = 5.5f,
                 cap = StrokeCap.Round
             )
+            drawLine(
+                color = Color(0xFFE2E8F0),
+                start = Offset(mLeft + mW * 0.45f, top + height * 0.70f),
+                end = Offset(mLeft + mW * 0.13f, top + height * 0.58f),
+                strokeWidth = 6f,
+                cap = StrokeCap.Round
+            )
 
-            // Обтекатель спортбайка
+            // Двигатель и рама
+            drawRoundRect(
+                color = Color(0xFF1E293B),
+                topLeft = Offset(mLeft + mW * 0.42f, top + height * 0.48f),
+                size = Size(mW * 0.24f, height * 0.22f),
+                cornerRadius = CornerRadius(6f, 6f)
+            )
+
+            // Перламутровый обтекатель спортбайка
             val fairing = Path().apply {
-                moveTo(mLeft + mW * 0.14f, top + height * 0.46f)
-                lineTo(mLeft + mW * 0.36f, top + height * 0.52f)
-                quadraticTo(mLeft + mW * 0.52f, top + height * 0.36f, mLeft + mW * 0.66f, top + height * 0.36f)
-                lineTo(mLeft + mW * 0.84f, top + height * 0.44f)
-                lineTo(mLeft + mW * 0.74f, top + height * 0.66f)
-                lineTo(mLeft + mW * 0.44f, top + height * 0.70f)
-                lineTo(mLeft + mW * 0.32f, top + height * 0.56f)
+                moveTo(mLeft + mW * 0.12f, top + height * 0.44f)
+                lineTo(mLeft + mW * 0.36f, top + height * 0.50f)
+                quadraticTo(mLeft + mW * 0.52f, top + height * 0.34f, mLeft + mW * 0.66f, top + height * 0.34f)
+                lineTo(mLeft + mW * 0.86f, top + height * 0.43f)
+                lineTo(mLeft + mW * 0.75f, top + height * 0.66f)
+                lineTo(mLeft + mW * 0.52f, top + height * 0.68f)
+                lineTo(mLeft + mW * 0.46f, top + height * 0.52f)
+                lineTo(mLeft + mW * 0.30f, top + height * 0.54f)
                 close()
             }
-            drawPath(fairing, brush = bodyGradient)
-            drawPath(fairing, color = outlineColor, style = Stroke(width = 1.6f))
+            drawPath(fairing, brush = studioPaintBrush)
+            drawPath(fairing, color = bodyRimStroke, style = Stroke(width = 1.4f))
 
             // Ветровой щиток
             val visor = Path().apply {
-                moveTo(mLeft + mW * 0.64f, top + height * 0.36f)
-                lineTo(mLeft + mW * 0.74f, top + height * 0.24f)
-                lineTo(mLeft + mW * 0.80f, top + height * 0.38f)
+                moveTo(mLeft + mW * 0.64f, top + height * 0.34f)
+                lineTo(mLeft + mW * 0.75f, top + height * 0.22f)
+                lineTo(mLeft + mW * 0.81f, top + height * 0.37f)
                 close()
             }
-            drawPath(visor, brush = glassGradient)
+            drawPath(visor, brush = tintedGlassBrush)
 
-            // Силуэт пилота в шлеме
+            // Пилот в аэродинамическом шлеме
             drawCircle(
                 color = Color(0xFF0F172A),
                 radius = height * 0.11f,
-                center = Offset(mLeft + mW * 0.54f, top + height * 0.20f)
+                center = Offset(mLeft + mW * 0.53f, top + height * 0.19f)
             )
             drawArc(
                 color = Color(0xFF38BDF8),
                 startAngle = -35f,
                 sweepAngle = 75f,
                 useCenter = false,
-                topLeft = Offset(mLeft + mW * 0.45f, top + height * 0.11f),
+                topLeft = Offset(mLeft + mW * 0.44f, top + height * 0.10f),
                 size = Size(height * 0.18f, height * 0.18f),
-                style = Stroke(width = 2.5f)
+                style = Stroke(width = 2.6f)
             )
 
-            drawTaillight(mLeft + mW * 0.13f, top + height * 0.45f, wRect = 9f, hRect = 4.5f)
-            drawSportWheel(rearX, wheelY, wheelR, spokes = 6)
-            drawSportWheel(frontX, wheelY, wheelR, spokes = 6)
+            drawModernTaillight(mLeft + mW * 0.11f, top + height * 0.43f, wT = 10f, hT = 5f)
+            drawMultiSpokeAlloyWheel(rearX, wheelY, wheelR, pairs = 5)
+            drawMultiSpokeAlloyWheel(frontX, wheelY, wheelR, pairs = 5)
         }
 
         VehicleBodyType.SEDAN -> {
-            val wheelR = height * 0.21f
+            val wheelR = height * 0.215f
             val wheelY = top + height - wheelR
-            drawHeadlightBeam(left + width * 0.96f, top + height * 0.64f)
+            val rearX = left + width * 0.22f
+            val frontX = left + width * 0.79f
+
+            drawHeadlightBeam(left + width * 0.96f, top + height * 0.63f)
 
             val body = Path().apply {
-                moveTo(left + width * 0.04f, top + height * 0.74f)
-                lineTo(left + width * 0.06f, top + height * 0.52f)
-                lineTo(left + width * 0.18f, top + height * 0.48f)
-                quadraticTo(left + width * 0.34f, top + height * 0.22f, left + width * 0.54f, top + height * 0.22f)
-                lineTo(left + width * 0.72f, top + height * 0.48f)
-                quadraticTo(left + width * 0.92f, top + height * 0.50f, left + width * 0.97f, top + height * 0.62f)
-                lineTo(left + width * 0.96f, top + height * 0.78f)
-                lineTo(left + width * 0.05f, top + height * 0.78f)
+                moveTo(left + width * 0.045f, top + height * 0.74f)
+                lineTo(left + width * 0.055f, top + height * 0.51f)
+                lineTo(left + width * 0.17f, top + height * 0.47f)
+                quadraticTo(left + width * 0.34f, top + height * 0.21f, left + width * 0.54f, top + height * 0.21f)
+                lineTo(left + width * 0.72f, top + height * 0.47f)
+                quadraticTo(left + width * 0.92f, top + height * 0.49f, left + width * 0.965f, top + height * 0.61f)
+                lineTo(left + width * 0.955f, top + height * 0.78f)
+                lineTo(left + width * 0.055f, top + height * 0.78f)
                 close()
             }
-            drawPath(body, brush = bodyGradient)
-            drawPath(body, color = outlineColor, style = Stroke(width = 1.6f))
+            drawBodySculpting(
+                bodyPath = body,
+                beltStartX = left + width * 0.09f,
+                beltEndX = left + width * 0.91f,
+                beltY = top + height * 0.52f,
+                skirtStartX = left + width * 0.05f,
+                skirtEndX = left + width * 0.96f,
+                skirtY = top + height * 0.74f,
+                doorSeams = listOf(
+                    Triple(left + width * 0.31f, top + height * 0.48f, top + height * 0.73f),
+                    Triple(left + width * 0.47f, top + height * 0.48f, top + height * 0.74f),
+                    Triple(left + width * 0.68f, top + height * 0.48f, top + height * 0.73f)
+                )
+            )
 
             val glass = Path().apply {
-                moveTo(left + width * 0.22f, top + height * 0.47f)
-                quadraticTo(left + width * 0.36f, top + height * 0.27f, left + width * 0.53f, top + height * 0.27f)
-                lineTo(left + width * 0.69f, top + height * 0.47f)
+                moveTo(left + width * 0.21f, top + height * 0.465f)
+                quadraticTo(left + width * 0.35f, top + height * 0.255f, left + width * 0.53f, top + height * 0.255f)
+                lineTo(left + width * 0.69f, top + height * 0.465f)
                 close()
             }
-            drawPath(glass, brush = glassGradient)
+            drawPath(glass, brush = tintedGlassBrush)
+            drawPath(glass, color = chromeTrimColor, style = Stroke(width = 1.4f))
+            // Глянцевая центральная стойка B
             drawLine(
-                color = Color(0xFF38BDF8).copy(alpha = 0.5f),
-                start = Offset(left + width * 0.46f, top + height * 0.27f),
-                end = Offset(left + width * 0.46f, top + height * 0.47f),
-                strokeWidth = 2f
+                color = Color(0xFF090D16),
+                start = Offset(left + width * 0.465f, top + height * 0.255f),
+                end = Offset(left + width * 0.465f, top + height * 0.465f),
+                strokeWidth = 4.2f
             )
-            drawTaillight(left + width * 0.045f, top + height * 0.52f)
-            drawSportWheel(left + width * 0.22f, wheelY, wheelR)
-            drawSportWheel(left + width * 0.79f, wheelY, wheelR)
+
+            drawSideMirror(left + width * 0.635f, top + height * 0.445f)
+            drawDoorHandle(left + width * 0.35f, top + height * 0.53f)
+            drawDoorHandle(left + width * 0.52f, top + height * 0.53f)
+            drawModernTaillight(left + width * 0.048f, top + height * 0.51f)
+            drawModernHeadlight(left + width * 0.88f, top + height * 0.58f)
+
+            drawWheelArchCutout(rearX, wheelY, wheelR * 1.14f)
+            drawWheelArchCutout(frontX, wheelY, wheelR * 1.14f)
+            drawMultiSpokeAlloyWheel(rearX, wheelY, wheelR)
+            drawMultiSpokeAlloyWheel(frontX, wheelY, wheelR)
         }
 
         VehicleBodyType.COUPE -> {
-            val wheelR = height * 0.22f
+            // Как верхний кабриолет / спорткупе на скриншоте
+            val wheelR = height * 0.225f
             val wheelY = top + height - wheelR
-            drawHeadlightBeam(left + width * 0.97f, top + height * 0.66f, spread = 1.1f)
+            val rearX = left + width * 0.22f
+            val frontX = left + width * 0.80f
 
-            // Карбоновый спойлер
-            val wing = Path().apply {
-                moveTo(left + width * 0.04f, top + height * 0.44f)
-                lineTo(left + width * 0.12f, top + height * 0.44f)
-                lineTo(left + width * 0.10f, top + height * 0.52f)
-                close()
-            }
-            drawPath(wing, color = Color(0xFF38BDF8))
+            drawHeadlightBeam(left + width * 0.97f, top + height * 0.65f, spread = 1.1f)
 
-            val body = Path().apply {
-                moveTo(left + width * 0.04f, top + height * 0.76f)
-                lineTo(left + width * 0.07f, top + height * 0.50f)
-                quadraticTo(left + width * 0.32f, top + height * 0.21f, left + width * 0.54f, top + height * 0.23f)
-                lineTo(left + width * 0.74f, top + height * 0.49f)
-                quadraticTo(left + width * 0.93f, top + height * 0.51f, left + width * 0.98f, top + height * 0.66f)
-                lineTo(left + width * 0.96f, top + height * 0.80f)
-                lineTo(left + width * 0.05f, top + height * 0.80f)
-                close()
-            }
-            drawPath(body, brush = bodyGradient)
-            drawPath(body, color = outlineColor, style = Stroke(width = 1.7f))
-
-            val glass = Path().apply {
-                moveTo(left + width * 0.19f, top + height * 0.48f)
-                quadraticTo(left + width * 0.35f, top + height * 0.26f, left + width * 0.53f, top + height * 0.27f)
-                lineTo(left + width * 0.70f, top + height * 0.48f)
-                close()
-            }
-            drawPath(glass, brush = glassGradient)
-            drawTaillight(left + width * 0.05f, top + height * 0.53f, wRect = 16f)
-            drawSportWheel(left + width * 0.22f, wheelY, wheelR, spokes = 6)
-            drawSportWheel(left + width * 0.80f, wheelY, wheelR, spokes = 6)
-        }
-
-        VehicleBodyType.HATCHBACK_5D -> {
-            val wheelR = height * 0.21f
-            val wheelY = top + height - wheelR
-            drawHeadlightBeam(left + width * 0.95f, top + height * 0.64f)
-
-            val body = Path().apply {
-                moveTo(left + width * 0.08f, top + height * 0.76f)
-                lineTo(left + width * 0.12f, top + height * 0.28f)
-                quadraticTo(left + width * 0.32f, top + height * 0.20f, left + width * 0.54f, top + height * 0.22f)
-                lineTo(left + width * 0.72f, top + height * 0.48f)
-                quadraticTo(left + width * 0.91f, top + height * 0.50f, left + width * 0.96f, top + height * 0.63f)
-                lineTo(left + width * 0.95f, top + height * 0.78f)
-                lineTo(left + width * 0.09f, top + height * 0.78f)
-                close()
-            }
-            drawPath(body, brush = bodyGradient)
-            drawPath(body, color = outlineColor, style = Stroke(width = 1.6f))
-
-            val glass = Path().apply {
-                moveTo(left + width * 0.16f, top + height * 0.46f)
-                lineTo(left + width * 0.18f, top + height * 0.28f)
-                lineTo(left + width * 0.52f, top + height * 0.27f)
-                lineTo(left + width * 0.68f, top + height * 0.46f)
-                close()
-            }
-            drawPath(glass, brush = glassGradient)
-            drawLine(
-                color = Color(0xFF38BDF8).copy(alpha = 0.55f),
-                start = Offset(left + width * 0.42f, top + height * 0.27f),
-                end = Offset(left + width * 0.42f, top + height * 0.46f),
-                strokeWidth = 2f
+            // Подголовники и спинки спортивных кресел в открытом кокпите
+            drawRoundRect(
+                color = Color(0xFF1E293B),
+                topLeft = Offset(left + width * 0.35f, top + height * 0.33f),
+                size = Size(width * 0.055f, height * 0.16f),
+                cornerRadius = CornerRadius(5f, 5f)
             )
-            drawTaillight(left + width * 0.09f, top + height * 0.44f, wRect = 11f, hRect = 9f)
-            drawSportWheel(left + width * 0.24f, wheelY, wheelR)
-            drawSportWheel(left + width * 0.78f, wheelY, wheelR)
-        }
-
-        VehicleBodyType.HATCHBACK_3D -> {
-            val wheelR = height * 0.22f
-            val wheelY = top + height - wheelR
-            drawHeadlightBeam(left + width * 0.95f, top + height * 0.64f)
-
-            val body = Path().apply {
-                moveTo(left + width * 0.10f, top + height * 0.76f)
-                lineTo(left + width * 0.15f, top + height * 0.27f)
-                quadraticTo(left + width * 0.35f, top + height * 0.20f, left + width * 0.56f, top + height * 0.22f)
-                lineTo(left + width * 0.74f, top + height * 0.48f)
-                quadraticTo(left + width * 0.92f, top + height * 0.50f, left + width * 0.96f, top + height * 0.64f)
-                lineTo(left + width * 0.95f, top + height * 0.79f)
-                lineTo(left + width * 0.11f, top + height * 0.79f)
-                close()
-            }
-            drawPath(body, brush = bodyGradient)
-            drawPath(body, color = outlineColor, style = Stroke(width = 1.6f))
-
-            // Длинная дверь купе-хэтчбека со сдвинутой назад стойкой B
-            val glass = Path().apply {
-                moveTo(left + width * 0.19f, top + height * 0.46f)
-                lineTo(left + width * 0.21f, top + height * 0.28f)
-                lineTo(left + width * 0.54f, top + height * 0.27f)
-                lineTo(left + width * 0.70f, top + height * 0.46f)
-                close()
-            }
-            drawPath(glass, brush = glassGradient)
-            drawLine(
-                color = Color(0xFF38BDF8).copy(alpha = 0.65f),
-                start = Offset(left + width * 0.34f, top + height * 0.28f),
-                end = Offset(left + width * 0.32f, top + height * 0.46f),
-                strokeWidth = 2.4f
+            drawRoundRect(
+                color = Color(0xFF0F172A),
+                topLeft = Offset(left + width * 0.49f, top + height * 0.31f),
+                size = Size(width * 0.06f, height * 0.18f),
+                cornerRadius = CornerRadius(5f, 5f)
             )
-            drawTaillight(left + width * 0.11f, top + height * 0.45f, wRect = 11f, hRect = 8f)
-            drawSportWheel(left + width * 0.25f, wheelY, wheelR, spokes = 6)
-            drawSportWheel(left + width * 0.78f, wheelY, wheelR, spokes = 6)
-        }
 
-        VehicleBodyType.WAGON -> {
-            val wheelR = height * 0.21f
-            val wheelY = top + height - wheelR
-            drawHeadlightBeam(left + width * 0.96f, top + height * 0.64f)
-
-            // Рейлинги на крыше
+            // Наклонное лобовое стекло родстера/кабриолета
+            val windshield = Path().apply {
+                moveTo(left + width * 0.54f, top + height * 0.48f)
+                lineTo(left + width * 0.56f, top + height * 0.26f)
+                lineTo(left + width * 0.71f, top + height * 0.48f)
+                close()
+            }
+            drawPath(windshield, brush = tintedGlassBrush)
             drawLine(
-                color = Color(0xFF7DD3FC),
-                start = Offset(left + width * 0.12f, top + height * 0.20f),
-                end = Offset(left + width * 0.54f, top + height * 0.20f),
-                strokeWidth = 2.2f,
+                color = chromeTrimColor,
+                start = Offset(left + width * 0.56f, top + height * 0.26f),
+                end = Offset(left + width * 0.71f, top + height * 0.48f),
+                strokeWidth = 2.4f,
                 cap = StrokeCap.Round
             )
 
             val body = Path().apply {
-                moveTo(left + width * 0.04f, top + height * 0.76f)
-                lineTo(left + width * 0.07f, top + height * 0.26f)
-                lineTo(left + width * 0.56f, top + height * 0.22f)
-                lineTo(left + width * 0.73f, top + height * 0.48f)
-                quadraticTo(left + width * 0.92f, top + height * 0.50f, left + width * 0.97f, top + height * 0.63f)
-                lineTo(left + width * 0.96f, top + height * 0.78f)
+                moveTo(left + width * 0.04f, top + height * 0.75f)
+                lineTo(left + width * 0.065f, top + height * 0.49f)
+                lineTo(left + width * 0.55f, top + height * 0.48f)
+                lineTo(left + width * 0.72f, top + height * 0.48f)
+                quadraticTo(left + width * 0.92f, top + height * 0.50f, left + width * 0.975f, top + height * 0.65f)
+                lineTo(left + width * 0.955f, top + height * 0.79f)
+                lineTo(left + width * 0.05f, top + height * 0.79f)
+                close()
+            }
+            drawBodySculpting(
+                bodyPath = body,
+                beltStartX = left + width * 0.08f,
+                beltEndX = left + width * 0.92f,
+                beltY = top + height * 0.53f,
+                skirtStartX = left + width * 0.05f,
+                skirtEndX = left + width * 0.96f,
+                skirtY = top + height * 0.75f,
+                doorSeams = listOf(
+                    Triple(left + width * 0.36f, top + height * 0.49f, top + height * 0.74f),
+                    Triple(left + width * 0.67f, top + height * 0.49f, top + height * 0.74f)
+                )
+            )
+
+            drawSideMirror(left + width * 0.625f, top + height * 0.455f)
+            drawDoorHandle(left + width * 0.41f, top + height * 0.54f)
+            drawModernTaillight(left + width * 0.048f, top + height * 0.51f, wT = 17f)
+            drawModernHeadlight(left + width * 0.89f, top + height * 0.59f)
+
+            drawWheelArchCutout(rearX, wheelY, wheelR * 1.15f)
+            drawWheelArchCutout(frontX, wheelY, wheelR * 1.15f)
+            drawMultiSpokeAlloyWheel(rearX, wheelY, wheelR, pairs = 6)
+            drawMultiSpokeAlloyWheel(frontX, wheelY, wheelR, pairs = 6)
+        }
+
+        VehicleBodyType.HATCHBACK_5D -> {
+            // Как карточка «Хэтчбек» на скриншоте
+            val wheelR = height * 0.215f
+            val wheelY = top + height - wheelR
+            val rearX = left + width * 0.24f
+            val frontX = left + width * 0.78f
+
+            drawHeadlightBeam(left + width * 0.95f, top + height * 0.63f)
+
+            val body = Path().apply {
+                moveTo(left + width * 0.08f, top + height * 0.75f)
+                lineTo(left + width * 0.125f, top + height * 0.27f)
+                quadraticTo(left + width * 0.33f, top + height * 0.19f, left + width * 0.54f, top + height * 0.21f)
+                lineTo(left + width * 0.72f, top + height * 0.47f)
+                quadraticTo(left + width * 0.91f, top + height * 0.49f, left + width * 0.955f, top + height * 0.62f)
+                lineTo(left + width * 0.945f, top + height * 0.78f)
+                lineTo(left + width * 0.09f, top + height * 0.78f)
+                close()
+            }
+            drawBodySculpting(
+                bodyPath = body,
+                beltStartX = left + width * 0.12f,
+                beltEndX = left + width * 0.90f,
+                beltY = top + height * 0.51f,
+                skirtStartX = left + width * 0.085f,
+                skirtEndX = left + width * 0.95f,
+                skirtY = top + height * 0.74f,
+                doorSeams = listOf(
+                    Triple(left + width * 0.31f, top + height * 0.47f, top + height * 0.73f),
+                    Triple(left + width * 0.46f, top + height * 0.47f, top + height * 0.74f),
+                    Triple(left + width * 0.67f, top + height * 0.47f, top + height * 0.73f)
+                )
+            )
+
+            val glass = Path().apply {
+                moveTo(left + width * 0.16f, top + height * 0.455f)
+                lineTo(left + width * 0.185f, top + height * 0.265f)
+                lineTo(left + width * 0.52f, top + height * 0.255f)
+                lineTo(left + width * 0.68f, top + height * 0.455f)
+                close()
+            }
+            drawPath(glass, brush = tintedGlassBrush)
+            drawPath(glass, color = chromeTrimColor, style = Stroke(width = 1.4f))
+            drawLine(
+                color = Color(0xFF090D16),
+                start = Offset(left + width * 0.44f, top + height * 0.258f),
+                end = Offset(left + width * 0.44f, top + height * 0.455f),
+                strokeWidth = 4.2f
+            )
+
+            drawSideMirror(left + width * 0.625f, top + height * 0.435f)
+            drawDoorHandle(left + width * 0.34f, top + height * 0.52f)
+            drawDoorHandle(left + width * 0.51f, top + height * 0.52f)
+            drawModernTaillight(left + width * 0.095f, top + height * 0.44f, wT = 13f, hT = 9f)
+            drawModernHeadlight(left + width * 0.87f, top + height * 0.57f)
+
+            drawWheelArchCutout(rearX, wheelY, wheelR * 1.14f)
+            drawWheelArchCutout(frontX, wheelY, wheelR * 1.14f)
+            drawMultiSpokeAlloyWheel(rearX, wheelY, wheelR)
+            drawMultiSpokeAlloyWheel(frontX, wheelY, wheelR)
+        }
+
+        VehicleBodyType.HATCHBACK_3D -> {
+            // Как карточка «Хэтчбек 3 дв.» со сдвинутой назад широкой дверью и каплевидным окном
+            val wheelR = height * 0.22f
+            val wheelY = top + height - wheelR
+            val rearX = left + width * 0.25f
+            val frontX = left + width * 0.78f
+
+            drawHeadlightBeam(left + width * 0.95f, top + height * 0.63f)
+
+            val body = Path().apply {
+                moveTo(left + width * 0.10f, top + height * 0.75f)
+                lineTo(left + width * 0.155f, top + height * 0.26f)
+                quadraticTo(left + width * 0.36f, top + height * 0.19f, left + width * 0.56f, top + height * 0.21f)
+                lineTo(left + width * 0.74f, top + height * 0.47f)
+                quadraticTo(left + width * 0.92f, top + height * 0.49f, left + width * 0.955f, top + height * 0.63f)
+                lineTo(left + width * 0.945f, top + height * 0.78f)
+                lineTo(left + width * 0.11f, top + height * 0.78f)
+                close()
+            }
+            drawBodySculpting(
+                bodyPath = body,
+                beltStartX = left + width * 0.13f,
+                beltEndX = left + width * 0.90f,
+                beltY = top + height * 0.51f,
+                skirtStartX = left + width * 0.105f,
+                skirtEndX = left + width * 0.95f,
+                skirtY = top + height * 0.74f,
+                doorSeams = listOf(
+                    Triple(left + width * 0.35f, top + height * 0.47f, top + height * 0.73f),
+                    Triple(left + width * 0.68f, top + height * 0.47f, top + height * 0.73f)
+                )
+            )
+
+            val glass = Path().apply {
+                moveTo(left + width * 0.20f, top + height * 0.455f)
+                quadraticTo(left + width * 0.21f, top + height * 0.27f, left + width * 0.36f, top + height * 0.26f)
+                lineTo(left + width * 0.54f, top + height * 0.255f)
+                lineTo(left + width * 0.70f, top + height * 0.455f)
+                close()
+            }
+            drawPath(glass, brush = tintedGlassBrush)
+            drawPath(glass, color = chromeTrimColor, style = Stroke(width = 1.4f))
+            // Наклонная центральная стойка 3-дверного хэтчбека
+            drawLine(
+                color = Color(0xFF090D16),
+                start = Offset(left + width * 0.37f, top + height * 0.26f),
+                end = Offset(left + width * 0.35f, top + height * 0.455f),
+                strokeWidth = 4.5f
+            )
+
+            drawSideMirror(left + width * 0.64f, top + height * 0.435f)
+            drawDoorHandle(left + width * 0.41f, top + height * 0.52f)
+            drawModernTaillight(left + width * 0.115f, top + height * 0.44f, wT = 13f, hT = 9f)
+            drawModernHeadlight(left + width * 0.87f, top + height * 0.58f)
+
+            drawWheelArchCutout(rearX, wheelY, wheelR * 1.14f)
+            drawWheelArchCutout(frontX, wheelY, wheelR * 1.14f)
+            drawMultiSpokeAlloyWheel(rearX, wheelY, wheelR, pairs = 5)
+            drawMultiSpokeAlloyWheel(frontX, wheelY, wheelR, pairs = 5)
+        }
+
+        VehicleBodyType.WAGON -> {
+            // Как карточка «Универсал» на скриншоте
+            val wheelR = height * 0.215f
+            val wheelY = top + height - wheelR
+            val rearX = left + width * 0.21f
+            val frontX = left + width * 0.80f
+
+            drawHeadlightBeam(left + width * 0.96f, top + height * 0.63f)
+
+            // Алюминиевые рейлинги на крыше
+            drawLine(
+                color = Color(0xFFE2E8F0),
+                start = Offset(left + width * 0.12f, top + height * 0.195f),
+                end = Offset(left + width * 0.54f, top + height * 0.195f),
+                strokeWidth = 2.4f,
+                cap = StrokeCap.Round
+            )
+
+            val body = Path().apply {
+                moveTo(left + width * 0.04f, top + height * 0.75f)
+                lineTo(left + width * 0.07f, top + height * 0.25f)
+                lineTo(left + width * 0.56f, top + height * 0.21f)
+                lineTo(left + width * 0.73f, top + height * 0.47f)
+                quadraticTo(left + width * 0.92f, top + height * 0.49f, left + width * 0.965f, top + height * 0.62f)
+                lineTo(left + width * 0.955f, top + height * 0.78f)
                 lineTo(left + width * 0.05f, top + height * 0.78f)
                 close()
             }
-            drawPath(body, brush = bodyGradient)
-            drawPath(body, color = outlineColor, style = Stroke(width = 1.6f))
+            drawBodySculpting(
+                bodyPath = body,
+                beltStartX = left + width * 0.08f,
+                beltEndX = left + width * 0.91f,
+                beltY = top + height * 0.51f,
+                skirtStartX = left + width * 0.045f,
+                skirtEndX = left + width * 0.96f,
+                skirtY = top + height * 0.74f,
+                doorSeams = listOf(
+                    Triple(left + width * 0.29f, top + height * 0.47f, top + height * 0.73f),
+                    Triple(left + width * 0.48f, top + height * 0.47f, top + height * 0.74f),
+                    Triple(left + width * 0.68f, top + height * 0.47f, top + height * 0.73f)
+                )
+            )
 
             val glass = Path().apply {
-                moveTo(left + width * 0.10f, top + height * 0.46f)
-                lineTo(left + width * 0.12f, top + height * 0.27f)
-                lineTo(left + width * 0.54f, top + height * 0.27f)
-                lineTo(left + width * 0.69f, top + height * 0.46f)
+                moveTo(left + width * 0.105f, top + height * 0.455f)
+                lineTo(left + width * 0.125f, top + height * 0.255f)
+                lineTo(left + width * 0.54f, top + height * 0.255f)
+                lineTo(left + width * 0.69f, top + height * 0.455f)
                 close()
             }
-            drawPath(glass, brush = glassGradient)
+            drawPath(glass, brush = tintedGlassBrush)
+            drawPath(glass, color = chromeTrimColor, style = Stroke(width = 1.4f))
+            // Стойки C и B универсала
             drawLine(
-                color = Color(0xFF38BDF8).copy(alpha = 0.5f),
-                start = Offset(left + width * 0.30f, top + height * 0.27f),
-                end = Offset(left + width * 0.30f, top + height * 0.46f),
-                strokeWidth = 2f
+                color = Color(0xFF090D16),
+                start = Offset(left + width * 0.29f, top + height * 0.255f),
+                end = Offset(left + width * 0.29f, top + height * 0.455f),
+                strokeWidth = 3.8f
             )
             drawLine(
-                color = Color(0xFF38BDF8).copy(alpha = 0.5f),
-                start = Offset(left + width * 0.49f, top + height * 0.27f),
-                end = Offset(left + width * 0.49f, top + height * 0.46f),
-                strokeWidth = 2f
+                color = Color(0xFF090D16),
+                start = Offset(left + width * 0.48f, top + height * 0.255f),
+                end = Offset(left + width * 0.48f, top + height * 0.455f),
+                strokeWidth = 4.2f
             )
-            drawTaillight(left + width * 0.045f, top + height * 0.44f, wRect = 11f, hRect = 9f)
-            drawSportWheel(left + width * 0.21f, wheelY, wheelR)
-            drawSportWheel(left + width * 0.80f, wheelY, wheelR)
+
+            drawSideMirror(left + width * 0.635f, top + height * 0.435f)
+            drawDoorHandle(left + width * 0.34f, top + height * 0.52f)
+            drawDoorHandle(left + width * 0.53f, top + height * 0.52f)
+            drawModernTaillight(left + width * 0.048f, top + height * 0.44f, wT = 13f, hT = 9f)
+            drawModernHeadlight(left + width * 0.88f, top + height * 0.57f)
+
+            drawWheelArchCutout(rearX, wheelY, wheelR * 1.14f)
+            drawWheelArchCutout(frontX, wheelY, wheelR * 1.14f)
+            drawMultiSpokeAlloyWheel(rearX, wheelY, wheelR)
+            drawMultiSpokeAlloyWheel(frontX, wheelY, wheelR)
         }
 
         VehicleBodyType.CROSSOVER -> {
+            // Как карточка «Кроссовер» на скриншоте
             val wheelR = height * 0.23f
             val wheelY = top + height - wheelR
-            drawHeadlightBeam(left + width * 0.96f, top + height * 0.60f)
+            val rearX = left + width * 0.23f
+            val frontX = left + width * 0.79f
+
+            drawHeadlightBeam(left + width * 0.96f, top + height * 0.59f)
+
+            drawLine(
+                color = Color(0xFFE2E8F0),
+                start = Offset(left + width * 0.14f, top + height * 0.165f),
+                end = Offset(left + width * 0.54f, top + height * 0.165f),
+                strokeWidth = 2.4f,
+                cap = StrokeCap.Round
+            )
 
             val body = Path().apply {
                 moveTo(left + width * 0.06f, top + height * 0.72f)
-                lineTo(left + width * 0.10f, top + height * 0.23f)
+                lineTo(left + width * 0.10f, top + height * 0.22f)
                 quadraticTo(left + width * 0.32f, top + height * 0.16f, left + width * 0.56f, top + height * 0.18f)
                 lineTo(left + width * 0.73f, top + height * 0.44f)
-                quadraticTo(left + width * 0.92f, top + height * 0.46f, left + width * 0.97f, top + height * 0.58f)
-                lineTo(left + width * 0.95f, top + height * 0.74f)
+                quadraticTo(left + width * 0.92f, top + height * 0.46f, left + width * 0.965f, top + height * 0.58f)
+                lineTo(left + width * 0.945f, top + height * 0.74f)
                 lineTo(left + width * 0.07f, top + height * 0.74f)
                 close()
             }
-            drawPath(body, brush = bodyGradient)
-            drawPath(body, color = outlineColor, style = Stroke(width = 1.6f))
-
-            // Защитный чёрный пластиковый обвес порога
-            drawRoundRect(
-                color = Color(0xFF090F1D),
-                topLeft = Offset(left + width * 0.08f, top + height * 0.70f),
-                size = Size(width * 0.86f, height * 0.06f),
-                cornerRadius = CornerRadius(4f, 4f)
+            drawBodySculpting(
+                bodyPath = body,
+                beltStartX = left + width * 0.10f,
+                beltEndX = left + width * 0.90f,
+                beltY = top + height * 0.48f,
+                skirtStartX = left + width * 0.065f,
+                skirtEndX = left + width * 0.95f,
+                skirtY = top + height * 0.69f,
+                doorSeams = listOf(
+                    Triple(left + width * 0.31f, top + height * 0.44f, top + height * 0.69f),
+                    Triple(left + width * 0.47f, top + height * 0.44f, top + height * 0.69f),
+                    Triple(left + width * 0.68f, top + height * 0.44f, top + height * 0.69f)
+                )
             )
 
             val glass = Path().apply {
                 moveTo(left + width * 0.14f, top + height * 0.42f)
-                lineTo(left + width * 0.16f, top + height * 0.23f)
-                lineTo(left + width * 0.54f, top + height * 0.23f)
+                lineTo(left + width * 0.16f, top + height * 0.225f)
+                lineTo(left + width * 0.54f, top + height * 0.225f)
                 lineTo(left + width * 0.69f, top + height * 0.42f)
                 close()
             }
-            drawPath(glass, brush = glassGradient)
-            drawTaillight(left + width * 0.07f, top + height * 0.42f, wRect = 13f, hRect = 7f)
-            drawSportWheel(left + width * 0.23f, wheelY, wheelR)
-            drawSportWheel(left + width * 0.79f, wheelY, wheelR)
+            drawPath(glass, brush = tintedGlassBrush)
+            drawPath(glass, color = chromeTrimColor, style = Stroke(width = 1.4f))
+            drawLine(
+                color = Color(0xFF090D16),
+                start = Offset(left + width * 0.31f, top + height * 0.225f),
+                end = Offset(left + width * 0.31f, top + height * 0.42f),
+                strokeWidth = 3.6f
+            )
+            drawLine(
+                color = Color(0xFF090D16),
+                start = Offset(left + width * 0.47f, top + height * 0.225f),
+                end = Offset(left + width * 0.47f, top + height * 0.42f),
+                strokeWidth = 4.2f
+            )
+
+            drawSideMirror(left + width * 0.635f, top + height * 0.405f)
+            drawDoorHandle(left + width * 0.34f, top + height * 0.49f)
+            drawDoorHandle(left + width * 0.52f, top + height * 0.49f)
+            drawModernTaillight(left + width * 0.072f, top + height * 0.41f, wT = 14f, hT = 8f)
+            drawModernHeadlight(left + width * 0.88f, top + height * 0.54f)
+
+            drawWheelArchCutout(rearX, wheelY, wheelR * 1.15f)
+            drawWheelArchCutout(frontX, wheelY, wheelR * 1.15f)
+            drawMultiSpokeAlloyWheel(rearX, wheelY, wheelR)
+            drawMultiSpokeAlloyWheel(frontX, wheelY, wheelR)
         }
 
         VehicleBodyType.SUV -> {
-            val wheelR = height * 0.25f
+            val wheelR = height * 0.245f
             val wheelY = top + height - wheelR
-            drawHeadlightBeam(left + width * 0.96f, top + height * 0.56f, spread = 1.15f)
+            val rearX = left + width * 0.23f
+            val frontX = left + width * 0.80f
 
-            // Запасное колесо на задней двери
+            drawHeadlightBeam(left + width * 0.96f, top + height * 0.55f, spread = 1.15f)
+
+            // Запасное колесо в перламутровом кофре на пятой двери
             drawRoundRect(
                 color = Color(0xFF0F172A),
-                topLeft = Offset(left + width * 0.01f, top + height * 0.28f),
-                size = Size(width * 0.055f, height * 0.34f),
+                topLeft = Offset(left + width * 0.01f, top + height * 0.27f),
+                size = Size(width * 0.055f, height * 0.35f),
                 cornerRadius = CornerRadius(6f, 6f)
             )
+            drawRoundRect(
+                color = Color(0xFFE2E8F0),
+                topLeft = Offset(left + width * 0.014f, top + height * 0.29f),
+                size = Size(width * 0.03f, height * 0.31f),
+                cornerRadius = CornerRadius(4f, 4f)
+            )
 
-            // Экспедиционные рейлинги
             drawLine(
-                color = Color(0xFF7DD3FC),
+                color = Color(0xFFE2E8F0),
                 start = Offset(left + width * 0.10f, top + height * 0.12f),
                 end = Offset(left + width * 0.56f, top + height * 0.12f),
-                strokeWidth = 2.6f,
+                strokeWidth = 2.8f,
                 cap = StrokeCap.Round
             )
 
@@ -1164,8 +1594,20 @@ fun DrawScope.DrawDetailedVehicle(
                 lineTo(left + width * 0.97f, top + height * 0.70f)
                 close()
             }
-            drawPath(body, brush = bodyGradient)
-            drawPath(body, color = outlineColor, style = Stroke(width = 1.8f))
+            drawBodySculpting(
+                bodyPath = body,
+                beltStartX = left + width * 0.08f,
+                beltEndX = left + width * 0.93f,
+                beltY = top + height * 0.44f,
+                skirtStartX = left + width * 0.06f,
+                skirtEndX = left + width * 0.97f,
+                skirtY = top + height * 0.66f,
+                doorSeams = listOf(
+                    Triple(left + width * 0.30f, top + height * 0.40f, top + height * 0.66f),
+                    Triple(left + width * 0.48f, top + height * 0.40f, top + height * 0.66f),
+                    Triple(left + width * 0.68f, top + height * 0.40f, top + height * 0.66f)
+                )
+            )
 
             val glass = Path().apply {
                 moveTo(left + width * 0.12f, top + height * 0.39f)
@@ -1174,23 +1616,46 @@ fun DrawScope.DrawDetailedVehicle(
                 lineTo(left + width * 0.67f, top + height * 0.39f)
                 close()
             }
-            drawPath(glass, brush = glassGradient)
-            drawTaillight(left + width * 0.065f, top + height * 0.40f, wRect = 10f, hRect = 12f)
-            drawSportWheel(left + width * 0.23f, wheelY, wheelR, spokes = 6)
-            drawSportWheel(left + width * 0.80f, wheelY, wheelR, spokes = 6)
+            drawPath(glass, brush = tintedGlassBrush)
+            drawPath(glass, color = chromeTrimColor, style = Stroke(width = 1.4f))
+            drawLine(
+                color = Color(0xFF090D16),
+                start = Offset(left + width * 0.30f, top + height * 0.19f),
+                end = Offset(left + width * 0.30f, top + height * 0.39f),
+                strokeWidth = 4f
+            )
+            drawLine(
+                color = Color(0xFF090D16),
+                start = Offset(left + width * 0.48f, top + height * 0.19f),
+                end = Offset(left + width * 0.48f, top + height * 0.39f),
+                strokeWidth = 4.4f
+            )
+
+            drawSideMirror(left + width * 0.625f, top + height * 0.375f)
+            drawDoorHandle(left + width * 0.34f, top + height * 0.45f)
+            drawDoorHandle(left + width * 0.52f, top + height * 0.45f)
+            drawModernTaillight(left + width * 0.065f, top + height * 0.39f, wT = 11f, hT = 12f)
+            drawModernHeadlight(left + width * 0.89f, top + height * 0.48f)
+
+            drawWheelArchCutout(rearX, wheelY, wheelR * 1.15f)
+            drawWheelArchCutout(frontX, wheelY, wheelR * 1.15f)
+            drawMultiSpokeAlloyWheel(rearX, wheelY, wheelR, pairs = 6)
+            drawMultiSpokeAlloyWheel(frontX, wheelY, wheelR, pairs = 6)
         }
 
         VehicleBodyType.PICKUP -> {
             val wheelR = height * 0.24f
             val wheelY = top + height - wheelR
-            drawHeadlightBeam(left + width * 0.97f, top + height * 0.56f, spread = 1.1f)
+            val rearX = left + width * 0.21f
+            val frontX = left + width * 0.81f
 
-            // Силовая дуга в кузове
+            drawHeadlightBeam(left + width * 0.97f, top + height * 0.55f, spread = 1.1f)
+
             drawLine(
-                color = Color(0xFF7DD3FC),
+                color = Color(0xFFE2E8F0),
                 start = Offset(left + width * 0.36f, top + height * 0.18f),
                 end = Offset(left + width * 0.24f, top + height * 0.42f),
-                strokeWidth = 3.5f,
+                strokeWidth = 3.8f,
                 cap = StrokeCap.Round
             )
 
@@ -1205,8 +1670,20 @@ fun DrawScope.DrawDetailedVehicle(
                 lineTo(left + width * 0.97f, top + height * 0.70f)
                 close()
             }
-            drawPath(body, brush = bodyGradient)
-            drawPath(body, color = outlineColor, style = Stroke(width = 1.7f))
+            drawBodySculpting(
+                bodyPath = body,
+                beltStartX = left + width * 0.06f,
+                beltEndX = left + width * 0.94f,
+                beltY = top + height * 0.45f,
+                skirtStartX = left + width * 0.045f,
+                skirtEndX = left + width * 0.97f,
+                skirtY = top + height * 0.66f,
+                doorSeams = listOf(
+                    Triple(left + width * 0.37f, top + height * 0.42f, top + height * 0.66f),
+                    Triple(left + width * 0.53f, top + height * 0.41f, top + height * 0.66f),
+                    Triple(left + width * 0.70f, top + height * 0.41f, top + height * 0.66f)
+                )
+            )
 
             val glass = Path().apply {
                 moveTo(left + width * 0.41f, top + height * 0.40f)
@@ -1215,28 +1692,58 @@ fun DrawScope.DrawDetailedVehicle(
                 lineTo(left + width * 0.70f, top + height * 0.40f)
                 close()
             }
-            drawPath(glass, brush = glassGradient)
-            drawTaillight(left + width * 0.045f, top + height * 0.44f, wRect = 9f, hRect = 12f)
-            drawSportWheel(left + width * 0.21f, wheelY, wheelR, spokes = 6)
-            drawSportWheel(left + width * 0.81f, wheelY, wheelR, spokes = 6)
+            drawPath(glass, brush = tintedGlassBrush)
+            drawPath(glass, color = chromeTrimColor, style = Stroke(width = 1.4f))
+            drawLine(
+                color = Color(0xFF090D16),
+                start = Offset(left + width * 0.53f, top + height * 0.20f),
+                end = Offset(left + width * 0.53f, top + height * 0.40f),
+                strokeWidth = 4.2f
+            )
+
+            drawSideMirror(left + width * 0.655f, top + height * 0.385f)
+            drawDoorHandle(left + width * 0.43f, top + height * 0.46f)
+            drawDoorHandle(left + width * 0.57f, top + height * 0.46f)
+            drawModernTaillight(left + width * 0.048f, top + height * 0.44f, wT = 10f, hT = 12f)
+            drawModernHeadlight(left + width * 0.89f, top + height * 0.49f)
+
+            drawWheelArchCutout(rearX, wheelY, wheelR * 1.15f)
+            drawWheelArchCutout(frontX, wheelY, wheelR * 1.15f)
+            drawMultiSpokeAlloyWheel(rearX, wheelY, wheelR, pairs = 6)
+            drawMultiSpokeAlloyWheel(frontX, wheelY, wheelR, pairs = 6)
         }
 
         VehicleBodyType.MINIVAN -> {
-            val wheelR = height * 0.21f
+            val wheelR = height * 0.215f
             val wheelY = top + height - wheelR
-            drawHeadlightBeam(left + width * 0.96f, top + height * 0.62f)
+            val rearX = left + width * 0.22f
+            val frontX = left + width * 0.80f
+
+            drawHeadlightBeam(left + width * 0.96f, top + height * 0.61f)
 
             val body = Path().apply {
-                moveTo(left + width * 0.05f, top + height * 0.76f)
+                moveTo(left + width * 0.05f, top + height * 0.75f)
                 lineTo(left + width * 0.07f, top + height * 0.20f)
                 quadraticTo(left + width * 0.35f, top + height * 0.14f, left + width * 0.64f, top + height * 0.17f)
                 lineTo(left + width * 0.85f, top + height * 0.45f)
-                quadraticTo(left + width * 0.95f, top + height * 0.49f, left + width * 0.97f, top + height * 0.62f)
-                lineTo(left + width * 0.96f, top + height * 0.78f)
+                quadraticTo(left + width * 0.95f, top + height * 0.49f, left + width * 0.965f, top + height * 0.62f)
+                lineTo(left + width * 0.955f, top + height * 0.78f)
                 close()
             }
-            drawPath(body, brush = bodyGradient)
-            drawPath(body, color = outlineColor, style = Stroke(width = 1.6f))
+            drawBodySculpting(
+                bodyPath = body,
+                beltStartX = left + width * 0.08f,
+                beltEndX = left + width * 0.91f,
+                beltY = top + height * 0.48f,
+                skirtStartX = left + width * 0.055f,
+                skirtEndX = left + width * 0.96f,
+                skirtY = top + height * 0.74f,
+                doorSeams = listOf(
+                    Triple(left + width * 0.31f, top + height * 0.44f, top + height * 0.73f),
+                    Triple(left + width * 0.56f, top + height * 0.44f, top + height * 0.74f),
+                    Triple(left + width * 0.75f, top + height * 0.44f, top + height * 0.73f)
+                )
+            )
 
             val glass = Path().apply {
                 moveTo(left + width * 0.11f, top + height * 0.44f)
@@ -1245,25 +1752,49 @@ fun DrawScope.DrawDetailedVehicle(
                 lineTo(left + width * 0.80f, top + height * 0.44f)
                 close()
             }
-            drawPath(glass, brush = glassGradient)
+            drawPath(glass, brush = tintedGlassBrush)
+            drawPath(glass, color = chromeTrimColor, style = Stroke(width = 1.4f))
+            drawLine(
+                color = Color(0xFF090D16),
+                start = Offset(left + width * 0.32f, top + height * 0.21f),
+                end = Offset(left + width * 0.32f, top + height * 0.44f),
+                strokeWidth = 4f
+            )
+            drawLine(
+                color = Color(0xFF090D16),
+                start = Offset(left + width * 0.56f, top + height * 0.21f),
+                end = Offset(left + width * 0.56f, top + height * 0.44f),
+                strokeWidth = 4.4f
+            )
+
             // Направляющая сдвижной двери
             drawLine(
-                color = Color(0xFF38BDF8).copy(alpha = 0.6f),
-                start = Offset(left + width * 0.12f, top + height * 0.48f),
-                end = Offset(left + width * 0.46f, top + height * 0.48f),
+                color = Color(0xFF475569),
+                start = Offset(left + width * 0.12f, top + height * 0.485f),
+                end = Offset(left + width * 0.48f, top + height * 0.485f),
                 strokeWidth = 2f
             )
-            drawTaillight(left + width * 0.055f, top + height * 0.42f, wRect = 10f, hRect = 14f)
-            drawSportWheel(left + width * 0.22f, wheelY, wheelR)
-            drawSportWheel(left + width * 0.80f, wheelY, wheelR)
+
+            drawSideMirror(left + width * 0.71f, top + height * 0.425f)
+            drawDoorHandle(left + width * 0.50f, top + height * 0.51f)
+            drawDoorHandle(left + width * 0.60f, top + height * 0.51f)
+            drawModernTaillight(left + width * 0.058f, top + height * 0.41f, wT = 11f, hT = 14f)
+            drawModernHeadlight(left + width * 0.89f, top + height * 0.56f)
+
+            drawWheelArchCutout(rearX, wheelY, wheelR * 1.14f)
+            drawWheelArchCutout(frontX, wheelY, wheelR * 1.14f)
+            drawMultiSpokeAlloyWheel(rearX, wheelY, wheelR)
+            drawMultiSpokeAlloyWheel(frontX, wheelY, wheelR)
         }
 
         VehicleBodyType.CAMPER -> {
-            val wheelR = height * 0.21f
+            val wheelR = height * 0.215f
             val wheelY = top + height - wheelR
-            drawHeadlightBeam(left + width * 0.97f, top + height * 0.62f, spread = 1.1f)
+            val rearX = left + width * 0.22f
+            val frontX = left + width * 0.81f
 
-            // Жилой модуль с альковом над кабиной
+            drawHeadlightBeam(left + width * 0.97f, top + height * 0.61f, spread = 1.1f)
+
             val body = Path().apply {
                 moveTo(left + width * 0.04f, top + height * 0.75f)
                 lineTo(left + width * 0.04f, top + height * 0.08f)
@@ -1275,30 +1806,55 @@ fun DrawScope.DrawDetailedVehicle(
                 lineTo(left + width * 0.97f, top + height * 0.75f)
                 close()
             }
-            drawPath(body, brush = bodyGradient)
-            drawPath(body, color = outlineColor, style = Stroke(width = 1.7f))
-
-            // Маркиза и жилые окна кемпера
-            drawLine(
-                color = Color(0xFF34D399),
-                start = Offset(left + width * 0.08f, top + height * 0.14f),
-                end = Offset(left + width * 0.64f, top + height * 0.14f),
-                strokeWidth = 3f,
-                cap = StrokeCap.Round
+            drawBodySculpting(
+                bodyPath = body,
+                beltStartX = left + width * 0.05f,
+                beltEndX = left + width * 0.94f,
+                beltY = top + height * 0.48f,
+                skirtStartX = left + width * 0.04f,
+                skirtEndX = left + width * 0.97f,
+                skirtY = top + height * 0.72f,
+                doorSeams = listOf(
+                    Triple(left + width * 0.54f, top + height * 0.24f, top + height * 0.71f),
+                    Triple(left + width * 0.64f, top + height * 0.26f, top + height * 0.71f)
+                )
             )
+
+            // Кассета маркизы
             drawRoundRect(
-                brush = glassGradient,
+                color = Color(0xFF334155),
+                topLeft = Offset(left + width * 0.08f, top + height * 0.12f),
+                size = Size(width * 0.54f, height * 0.04f),
+                cornerRadius = CornerRadius(3f, 3f)
+            )
+            // Жилые окна
+            drawRoundRect(
+                brush = tintedGlassBrush,
                 topLeft = Offset(left + width * 0.12f, top + height * 0.22f),
                 size = Size(width * 0.18f, height * 0.16f),
-                cornerRadius = CornerRadius(4f, 4f)
+                cornerRadius = CornerRadius(5f, 5f)
             )
             drawRoundRect(
-                brush = glassGradient,
-                topLeft = Offset(left + width * 0.36f, top + height * 0.22f),
+                color = chromeTrimColor,
+                topLeft = Offset(left + width * 0.12f, top + height * 0.22f),
                 size = Size(width * 0.18f, height * 0.16f),
-                cornerRadius = CornerRadius(4f, 4f)
+                cornerRadius = CornerRadius(5f, 5f),
+                style = Stroke(width = 1.4f)
             )
-            // Лобовое стекло кабины
+            drawRoundRect(
+                brush = tintedGlassBrush,
+                topLeft = Offset(left + width * 0.34f, top + height * 0.22f),
+                size = Size(width * 0.17f, height * 0.16f),
+                cornerRadius = CornerRadius(5f, 5f)
+            )
+            drawRoundRect(
+                color = chromeTrimColor,
+                topLeft = Offset(left + width * 0.34f, top + height * 0.22f),
+                size = Size(width * 0.17f, height * 0.16f),
+                cornerRadius = CornerRadius(5f, 5f),
+                style = Stroke(width = 1.4f)
+            )
+
             val cabGlass = Path().apply {
                 moveTo(left + width * 0.66f, top + height * 0.45f)
                 lineTo(left + width * 0.66f, top + height * 0.26f)
@@ -1306,31 +1862,46 @@ fun DrawScope.DrawDetailedVehicle(
                 lineTo(left + width * 0.81f, top + height * 0.45f)
                 close()
             }
-            drawPath(cabGlass, brush = glassGradient)
-            drawTaillight(left + width * 0.045f, top + height * 0.50f, wRect = 9f, hRect = 14f)
-            drawSportWheel(left + width * 0.22f, wheelY, wheelR)
-            drawSportWheel(left + width * 0.81f, wheelY, wheelR)
+            drawPath(cabGlass, brush = tintedGlassBrush)
+            drawSideMirror(left + width * 0.75f, top + height * 0.43f)
+            drawModernTaillight(left + width * 0.048f, top + height * 0.50f, wT = 10f, hT = 14f)
+            drawModernHeadlight(left + width * 0.90f, top + height * 0.56f)
+
+            drawWheelArchCutout(rearX, wheelY, wheelR * 1.14f)
+            drawWheelArchCutout(frontX, wheelY, wheelR * 1.14f)
+            drawMultiSpokeAlloyWheel(rearX, wheelY, wheelR)
+            drawMultiSpokeAlloyWheel(frontX, wheelY, wheelR)
         }
 
         VehicleBodyType.TRACTOR_TRUCK -> {
             val wheelR = height * 0.22f
             val wheelY = top + height - wheelR
-            drawHeadlightBeam(left + width * 0.96f, top + height * 0.64f, spread = 1.2f)
+            drawHeadlightBeam(left + width * 0.96f, top + height * 0.63f, spread = 1.2f)
 
-            // Седло тягача на раме
+            // Рама и седельно-сцепное устройство
             drawRect(
                 color = Color(0xFF0F172A),
-                topLeft = Offset(left + width * 0.06f, top + height * 0.60f),
-                size = Size(width * 0.48f, height * 0.10f)
+                topLeft = Offset(left + width * 0.06f, top + height * 0.59f),
+                size = Size(width * 0.48f, height * 0.11f)
             )
             drawRoundRect(
-                color = Color(0xFF38BDF8),
-                topLeft = Offset(left + width * 0.18f, top + height * 0.54f),
+                color = Color(0xFF94A3B8),
+                topLeft = Offset(left + width * 0.18f, top + height * 0.53f),
                 size = Size(width * 0.16f, height * 0.06f),
                 cornerRadius = CornerRadius(3f, 3f)
             )
+            // Топливный бак
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color(0xFFF8FAFC), Color(0xFF94A3B8), Color(0xFF475569)),
+                    startY = top + height * 0.56f,
+                    endY = top + height * 0.72f
+                ),
+                topLeft = Offset(left + width * 0.45f, top + height * 0.56f),
+                size = Size(width * 0.18f, height * 0.15f),
+                cornerRadius = CornerRadius(8f, 8f)
+            )
 
-            // Высокая кабина магистрального тягача с аэродинамическим обтекателем
             val cab = Path().apply {
                 moveTo(left + width * 0.52f, top + height * 0.72f)
                 lineTo(left + width * 0.52f, top + height * 0.06f)
@@ -1339,8 +1910,18 @@ fun DrawScope.DrawDetailedVehicle(
                 lineTo(left + width * 0.96f, top + height * 0.74f)
                 close()
             }
-            drawPath(cab, brush = bodyGradient)
-            drawPath(cab, color = outlineColor, style = Stroke(width = 1.8f))
+            drawBodySculpting(
+                bodyPath = cab,
+                beltStartX = left + width * 0.53f,
+                beltEndX = left + width * 0.94f,
+                beltY = top + height * 0.47f,
+                skirtStartX = left + width * 0.52f,
+                skirtEndX = left + width * 0.96f,
+                skirtY = top + height * 0.70f,
+                doorSeams = listOf(
+                    Triple(left + width * 0.66f, top + height * 0.22f, top + height * 0.69f)
+                )
+            )
 
             val cabGlass = Path().apply {
                 moveTo(left + width * 0.68f, top + height * 0.44f)
@@ -1349,21 +1930,28 @@ fun DrawScope.DrawDetailedVehicle(
                 lineTo(left + width * 0.92f, top + height * 0.44f)
                 close()
             }
-            drawPath(cabGlass, brush = glassGradient)
-            drawTaillight(left + width * 0.06f, top + height * 0.62f, wRect = 10f, hRect = 7f)
+            drawPath(cabGlass, brush = tintedGlassBrush)
+            drawPath(cabGlass, color = chromeTrimColor, style = Stroke(width = 1.4f))
 
-            // 3 оси тягача (задняя тележка + передняя управляемая)
-            drawSportWheel(left + width * 0.15f, wheelY, wheelR, spokes = 6)
-            drawSportWheel(left + width * 0.34f, wheelY, wheelR, spokes = 6)
-            drawSportWheel(left + width * 0.83f, wheelY, wheelR, spokes = 6)
+            drawSideMirror(left + width * 0.83f, top + height * 0.36f)
+            drawDoorHandle(left + width * 0.70f, top + height * 0.52f)
+            drawModernTaillight(left + width * 0.06f, top + height * 0.61f, wT = 11f, hT = 7f)
+            drawModernHeadlight(left + width * 0.90f, top + height * 0.60f)
+
+            drawWheelArchCutout(left + width * 0.15f, wheelY, wheelR * 1.12f)
+            drawWheelArchCutout(left + width * 0.34f, wheelY, wheelR * 1.12f)
+            drawWheelArchCutout(left + width * 0.83f, wheelY, wheelR * 1.14f)
+            drawMultiSpokeAlloyWheel(left + width * 0.15f, wheelY, wheelR, pairs = 6)
+            drawMultiSpokeAlloyWheel(left + width * 0.34f, wheelY, wheelR, pairs = 6)
+            drawMultiSpokeAlloyWheel(left + width * 0.83f, wheelY, wheelR, pairs = 6)
         }
 
         VehicleBodyType.CARGO_TRUCK -> {
             val wheelR = height * 0.22f
             val wheelY = top + height - wheelR
-            drawHeadlightBeam(left + width * 0.97f, top + height * 0.64f, spread = 1.2f)
+            drawHeadlightBeam(left + width * 0.97f, top + height * 0.63f, spread = 1.2f)
 
-            // Изотермический / промтоварный фургон
+            // Перламутровый фургон с обтекателем
             val box = Path().apply {
                 moveTo(left + width * 0.04f, top + height * 0.66f)
                 lineTo(left + width * 0.04f, top + height * 0.08f)
@@ -1371,27 +1959,18 @@ fun DrawScope.DrawDetailedVehicle(
                 lineTo(left + width * 0.64f, top + height * 0.66f)
                 close()
             }
-            drawPath(
-                path = box,
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFF1E3A8A), Color(0xFF0F172A)),
-                    startY = top + height * 0.08f,
-                    endY = top + height * 0.66f
-                )
-            )
-            drawPath(box, color = outlineColor, style = Stroke(width = 1.6f))
-            // Рёбра жёсткости фургона
+            drawPath(box, brush = studioPaintBrush)
+            drawPath(box, color = bodyRimStroke, style = Stroke(width = 1.5f))
             for (rib in 1..4) {
                 val rx = left + width * (0.04f + rib * 0.12f)
                 drawLine(
-                    color = Color(0xFF38BDF8).copy(alpha = 0.28f),
+                    color = Color(0xFF94A3B8).copy(alpha = 0.55f),
                     start = Offset(rx, top + height * 0.11f),
                     end = Offset(rx, top + height * 0.63f),
-                    strokeWidth = 1.5f
+                    strokeWidth = 1.6f
                 )
             }
 
-            // Кабина грузовика
             val cab = Path().apply {
                 moveTo(left + width * 0.65f, top + height * 0.72f)
                 lineTo(left + width * 0.65f, top + height * 0.18f)
@@ -1400,8 +1979,18 @@ fun DrawScope.DrawDetailedVehicle(
                 lineTo(left + width * 0.97f, top + height * 0.72f)
                 close()
             }
-            drawPath(cab, brush = bodyGradient)
-            drawPath(cab, color = outlineColor, style = Stroke(width = 1.7f))
+            drawBodySculpting(
+                bodyPath = cab,
+                beltStartX = left + width * 0.66f,
+                beltEndX = left + width * 0.95f,
+                beltY = top + height * 0.47f,
+                skirtStartX = left + width * 0.65f,
+                skirtEndX = left + width * 0.97f,
+                skirtY = top + height * 0.68f,
+                doorSeams = listOf(
+                    Triple(left + width * 0.69f, top + height * 0.23f, top + height * 0.67f)
+                )
+            )
 
             val cabGlass = Path().apply {
                 moveTo(left + width * 0.71f, top + height * 0.44f)
@@ -1410,12 +1999,20 @@ fun DrawScope.DrawDetailedVehicle(
                 lineTo(left + width * 0.92f, top + height * 0.44f)
                 close()
             }
-            drawPath(cabGlass, brush = glassGradient)
-            drawTaillight(left + width * 0.045f, top + height * 0.56f, wRect = 9f, hRect = 10f)
+            drawPath(cabGlass, brush = tintedGlassBrush)
+            drawPath(cabGlass, color = chromeTrimColor, style = Stroke(width = 1.4f))
 
-            drawSportWheel(left + width * 0.17f, wheelY, wheelR, spokes = 6)
-            drawSportWheel(left + width * 0.36f, wheelY, wheelR, spokes = 6)
-            drawSportWheel(left + width * 0.83f, wheelY, wheelR, spokes = 6)
+            drawSideMirror(left + width * 0.84f, top + height * 0.36f)
+            drawDoorHandle(left + width * 0.72f, top + height * 0.51f)
+            drawModernTaillight(left + width * 0.045f, top + height * 0.56f, wT = 10f, hT = 10f)
+            drawModernHeadlight(left + width * 0.90f, top + height * 0.58f)
+
+            drawWheelArchCutout(left + width * 0.17f, wheelY, wheelR * 1.12f)
+            drawWheelArchCutout(left + width * 0.36f, wheelY, wheelR * 1.12f)
+            drawWheelArchCutout(left + width * 0.83f, wheelY, wheelR * 1.14f)
+            drawMultiSpokeAlloyWheel(left + width * 0.17f, wheelY, wheelR, pairs = 6)
+            drawMultiSpokeAlloyWheel(left + width * 0.36f, wheelY, wheelR, pairs = 6)
+            drawMultiSpokeAlloyWheel(left + width * 0.83f, wheelY, wheelR, pairs = 6)
         }
     }
 }
