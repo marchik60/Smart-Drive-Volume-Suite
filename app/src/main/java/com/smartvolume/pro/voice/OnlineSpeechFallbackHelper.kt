@@ -2,6 +2,7 @@ package com.smartvolume.pro.voice
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,12 +12,8 @@ import android.speech.SpeechRecognizer
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.SettingsStore
+import java.util.Locale
 
-/**
- * Нейросетевой распознаватель речи Android (второй каскад после Wake-word Vosk, как в умных колонках).
- * Используется для точного распознавания длинных вопросов, редких городов и сложных терминов,
- * когда доступен интернет.
- */
 class OnlineSpeechFallbackHelper(private val context: Context) {
 
     private val appCtx = context.applicationContext
@@ -39,10 +36,13 @@ class OnlineSpeechFallbackHelper(private val context: Context) {
     }
 
     fun isAvailable(): Boolean {
-        return isInternetAvailable(appCtx) && SpeechRecognizer.isRecognitionAvailable(appCtx)
+        if (!isInternetAvailable(appCtx)) return false
+        if (SpeechRecognizer.isRecognitionAvailable(appCtx)) return true
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(appCtx)
     }
 
-    fun listenSingleCommand(maxDurationMs: Long = 7_500L, onResult: (String?) -> Unit) {
+    fun listenSingleCommand(maxDurationMs: Long = 8_000L, onResult: (String?) -> Unit) {
         if (!isAvailable()) {
             onResult(null)
             return
@@ -53,7 +53,6 @@ class OnlineSpeechFallbackHelper(private val context: Context) {
             currentCallback = onResult
             isListening = true
 
-            // Ставим Vosk на паузу, чтобы системный SpeechRecognizer монопольно забрал микрофон
             VoiceSessionBridge.pauseListening()
             SettingsStore.voiceEngineStatus = AppStrings.tr(
                 "Слушаю вопрос (HD-распознавание)...",
@@ -61,7 +60,13 @@ class OnlineSpeechFallbackHelper(private val context: Context) {
             )
 
             try {
-                val sr = SpeechRecognizer.createSpeechRecognizer(appCtx)
+                val sr = if (SpeechRecognizer.isRecognitionAvailable(appCtx)) {
+                    SpeechRecognizer.createSpeechRecognizer(appCtx)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(appCtx)
+                } else {
+                    SpeechRecognizer.createSpeechRecognizer(appCtx)
+                }
                 recognizer = sr
                 sr.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
@@ -94,7 +99,7 @@ class OnlineSpeechFallbackHelper(private val context: Context) {
 
                     override fun onResults(results: Bundle?) {
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val best = matches?.firstOrNull { it.isNotBlank() }?.trim()
+                        val best = pickBestMatch(matches)
                         AppLog.i("VOICE", "HD-распознано: ${best ?: "<пусто>"}")
                         finishSession(best)
                     }
@@ -118,9 +123,9 @@ class OnlineSpeechFallbackHelper(private val context: Context) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_400L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_100L)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_500L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_200L)
                 }
 
                 mainHandler.postDelayed(timeoutRunnable, maxDurationMs)
@@ -130,6 +135,14 @@ class OnlineSpeechFallbackHelper(private val context: Context) {
                 finishSession(null)
             }
         }
+    }
+
+    private fun pickBestMatch(matches: List<String>?): String? {
+        if (matches.isNullOrEmpty()) return null
+        val wakeWord = SettingsStore.voiceWakeWord.trim().lowercase(Locale.ROOT)
+        val nonEmpty = matches.map { it.trim() }.filter { it.isNotBlank() }
+        if (nonEmpty.isEmpty()) return null
+        return nonEmpty.firstOrNull { it.lowercase(Locale.ROOT) != wakeWord } ?: nonEmpty.first()
     }
 
     fun cancel() {
