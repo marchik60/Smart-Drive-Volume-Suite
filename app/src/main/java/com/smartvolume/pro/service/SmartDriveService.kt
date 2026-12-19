@@ -206,12 +206,10 @@ class SmartDriveService : Service() {
     private val screenUnlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_USER_PRESENT || intent?.action == Intent.ACTION_SCREEN_ON) {
-                if (SettingsStore.isSafeStartActive) {
-                    VolumeController.applySafeStartImmediate(this@SmartDriveService)
-                    updateOverlayVolumeText()
-                }
+                // Не сбрасываем громкость при каждой разблокировке экрана — только обновляем тему и статус подключений
                 SettingsStore.resolveIsNight(this@SmartDriveService)
                 syncOverlayState(forceStyleUpdate = true)
+                updateOverlayVolumeText()
                 HotspotController.syncHotspotState(this@SmartDriveService)
                 HotspotController.evaluateAutoHotspotTriggers(this@SmartDriveService, "SCREEN_ON")
                 CarProjectionManager.refreshStatusSummary(this@SmartDriveService)
@@ -386,7 +384,6 @@ class SmartDriveService : Service() {
                 }
             }
 
-            // Периодическая проверка лимитатора скорости даже между GPS-апдейтами (например, при изменении порога в настройках)
             if (SettingsStore.isProActive && SettingsStore.speedLimiterEnabled && SettingsStore.currentSpeedKmh > 0) {
                 ProDriveFeaturesManager.onSpeedUpdated(this@SmartDriveService, SettingsStore.currentSpeedKmh)
             }
@@ -491,8 +488,17 @@ class SmartDriveService : Service() {
                 CarProjectionManager.evaluateAutoConnect(this, triggerSource = "ACTION_REFRESH_UI")
             }
             ACTION_RELOAD_VOICE -> {
-                stopVoiceEngineInternal()
-                syncVoiceAssistantState()
+                // Если движок уже активен и нужно только обновить имя активации / параметры — не убиваем Vosk-модель
+                if (SettingsStore.voiceAssistantEnabled && isVoiceEngineStarted) {
+                    voiceEngine?.forceResetAfterStuck()
+                    SettingsStore.voiceEngineStatus = AppStrings.tr(
+                        "Микрофон активен — жду «${SettingsStore.voiceWakeWord}»",
+                        "Mic active — waiting for \"${SettingsStore.voiceWakeWord}\""
+                    )
+                } else {
+                    stopVoiceEngineInternal()
+                    syncVoiceAssistantState()
+                }
             }
             ACTION_START_INSPECTOR_RECORD -> {
                 val reason = intent.getStringExtra("reason") ?: "Голосовой триггер"
@@ -668,7 +674,6 @@ class SmartDriveService : Service() {
             registerReceiver(projectionHardwareReceiver, projectionFilter)
         }
 
-        // Следим только за живыми системными ключами STREAM_MUSIC (без зависших vendor-ключей в Settings.System)
         volumeObserver = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
                 VolumeController.onExternalVolumeChanged(this@SmartDriveService)
