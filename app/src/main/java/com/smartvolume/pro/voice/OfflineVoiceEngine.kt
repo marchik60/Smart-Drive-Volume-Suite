@@ -10,7 +10,6 @@ import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Handler
@@ -70,9 +69,6 @@ class OfflineVoiceEngine(private val context: Context) {
 
     @Volatile
     private var hwEchoCanceler: AcousticEchoCanceler? = null
-
-    @Volatile
-    private var hwAgc: AutomaticGainControl? = null
 
     @Volatile
     private var workerThread: Thread? = null
@@ -225,14 +221,16 @@ class OfflineVoiceEngine(private val context: Context) {
 
                 if (otherAppRecording && !isYieldedToExternalApp.get()) {
                     isYieldedToExternalApp.set(true)
+                    releaseHardwareAudioEffects()
                     applyHardwareRecordState()
                     SettingsStore.voiceEngineStatus = AppStrings.tr(
                         "Микрофон занят другим приложением...",
                         "Microphone in use by another app..."
                     )
-                    AppLog.i("VOICE", "Уступил микрофон стороннему приложению")
+                    AppLog.i("VOICE", "Уступил микрофон и очистил эффекты для стороннего приложения")
                 } else if (!otherAppRecording && isYieldedToExternalApp.get()) {
                     isYieldedToExternalApp.set(false)
+                    audioRecord?.audioSessionId?.let { attachHardwareAudioEffects(it) }
                     applyHardwareRecordState()
                     if (isRunning.get() && !isPaused.get()) {
                         SettingsStore.voiceEngineStatus = AppStrings.tr(
@@ -268,14 +266,15 @@ class OfflineVoiceEngine(private val context: Context) {
         hwNoiseSuppressor = null
         runCatching { hwEchoCanceler?.release() }
         hwEchoCanceler = null
-        runCatching { hwAgc?.release() }
-        hwAgc = null
     }
 
     private fun attachHardwareAudioEffects(sessionId: Int) {
         releaseHardwareAudioEffects()
         if (sessionId <= 0) return
 
+        // Используем только локальные эффекты сессии (NS + AEC).
+        // Аппаратный AutomaticGainControl намеренно НЕ включаем, чтобы не менять усиление
+        // микрофонного тракта на уровне HAL для Telegram, WhatsApp и диктофона.
         if (SettingsStore.micNoiseSuppression && NoiseSuppressor.isAvailable()) {
             runCatching {
                 hwNoiseSuppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
@@ -286,14 +285,9 @@ class OfflineVoiceEngine(private val context: Context) {
                 hwEchoCanceler = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
             }
         }
-        if (AutomaticGainControl.isAvailable()) {
-            runCatching {
-                hwAgc = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
-            }
-        }
         AppLog.i(
             "VOICE",
-            "Аппаратные эффекты: NS=${hwNoiseSuppressor?.enabled == true}, AEC=${hwEchoCanceler?.enabled == true}, AGC=${hwAgc?.enabled == true}"
+            "Локальные эффекты сессии: NS=${hwNoiseSuppressor?.enabled == true}, AEC=${hwEchoCanceler?.enabled == true}"
         )
     }
 
@@ -403,7 +397,9 @@ class OfflineVoiceEngine(private val context: Context) {
             }
 
             audioRecord = rec
-            attachHardwareAudioEffects(rec.audioSessionId)
+            if (!isYieldedToExternalApp.get()) {
+                attachHardwareAudioEffects(rec.audioSessionId)
+            }
 
             recognizer = Recognizer(model, sampleRate.toFloat()).apply {
                 runCatching { setWords(true) }
@@ -525,7 +521,7 @@ class OfflineVoiceEngine(private val context: Context) {
             prevSign = sign
         }
 
-        // Шум воды / шипение имеет высокий ZCR (> 0.30); вокальная речь имеет ZCR в диапазоне 0.04..0.28
+        // Шум воды / шипение имеет высокий ZCR (> 0.31); вокальная речь имеет ZCR в диапазоне 0.04..0.28
         val zcrRatio = zeroCrossings.toFloat() / count.toFloat()
         val isWaterOrHissLike = zcrRatio > 0.31f
 
