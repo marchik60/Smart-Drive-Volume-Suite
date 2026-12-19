@@ -124,9 +124,9 @@ class VoiceAudioArbiter(
      * Поднимает громкость усилителя ГУ на время озвучивания ответа/уточнения ассистентом,
      * чтобы голос TTS не тонул на уровне приглушения 1 (на FYT/Teyes мастер-громкость единая).
      */
-    fun prepareSpeechVolume() {
+        fun prepareSpeechVolume() {
         synchronized(duckLock) {
-            if (!isDucked || SettingsStore.isMuted) return
+            if (!isDucked || SettingsStore.isMuted) return@synchronized
             val targetDisplay = savedDisplayVol
             if (targetDisplay > 1) {
                 runCatching {
@@ -137,8 +137,10 @@ class VoiceAudioArbiter(
                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicStreamVol, 0)
                 }
             }
+            return@synchronized
         }
     }
+
 
     /**
      * Возвращает громкость обратно на уровень приглушения 1 после окончания речи ассистента,
