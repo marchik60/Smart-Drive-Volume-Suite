@@ -104,7 +104,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
 
         // На Android 8.0+ (API 26) используем continuous strokes (willContinue = true),
         // чтобы перетаскивание карты (Яндекс Навигатор / 2ГИС) и скролл работали в реальном времени!
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             gestureExecutor.execute {
                 runCatching {
                     when (action.uppercase()) {
@@ -164,6 +164,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
                                 )
                             }
                         }
+                        else -> Unit
                     }
                 }.onFailure {
                     activeStroke = null
@@ -201,6 +202,8 @@ class RemoteControlAccessibilityService : AccessibilityService() {
                     }
                 }
             }
+            else -> Unit
         }
+
     }
 }
