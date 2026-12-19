@@ -1,0 +1,341 @@
+{
+  "version": 1,
+  "brands": [
+    {
+      "id": "chevrolet",
+      "nameRu": "Chevrolet",
+      "nameEn": "Chevrolet",
+      "models": [
+        {
+          "id": "cruze",
+          "nameRu": "Cruze",
+          "nameEn": "Cruze",
+          "allowedBodies": ["SEDAN", "HATCHBACK_5D", "WAGON"],
+          "preset": "SPORT_TOURING"
+        },
+        {
+          "id": "tahoe",
+          "nameRu": "Tahoe",
+          "nameEn": "Tahoe",
+          "allowedBodies": ["SUV"],
+          "preset": "OFFROAD_PRO"
+        },
+        {
+          "id": "camaro",
+          "nameRu": "Camaro",
+          "nameEn": "Camaro",
+          "allowedBodies": ["COUPE"],
+          "preset": "AERO_GT"
+        }
+      ]
+    },
+    {
+      "id": "lada",
+      "nameRu": "LADA (ВАЗ)",
+      "nameEn": "LADA",
+      "models": [
+        {
+          "id": "vesta",
+          "nameRu": "Vesta",
+          "nameEn": "Vesta",
+          "allowedBodies": ["SEDAN", "WAGON", "CROSSOVER"],
+          "preset": "CROSS_LINE"
+        },
+        {
+          "id": "granta",
+          "nameRu": "Granta",
+          "nameEn": "Granta",
+          "allowedBodies": ["SEDAN", "HATCHBACK_5D", "WAGON"],
+          "preset": "CITY_LINE"
+        },
+        {
+          "id": "niva_legend",
+          "nameRu": "Niva Legend / Travel",
+          "nameEn": "Niva Legend / Travel",
+          "allowedBodies": ["SUV"],
+          "preset": "OFFROAD_PRO"
+        }
+      ]
+    },
+    {
+      "id": "toyota",
+      "nameRu": "Toyota",
+      "nameEn": "Toyota",
+      "models": [
+        {
+          "id": "camry",
+          "nameRu": "Camry",
+          "nameEn": "Camry",
+          "allowedBodies": ["SEDAN"],
+          "preset": "EXEC_AERO"
+        },
+        {
+          "id": "corolla",
+          "nameRu": "Corolla",
+          "nameEn": "Corolla",
+          "allowedBodies": ["SEDAN", "HATCHBACK_5D", "WAGON"],
+          "preset": "SPORT_TOURING"
+        },
+        {
+          "id": "rav4",
+          "nameRu": "RAV4",
+          "nameEn": "RAV4",
+          "allowedBodies": ["CROSSOVER"],
+          "preset": "CROSS_LINE"
+        },
+        {
+          "id": "land_cruiser",
+          "nameRu": "Land Cruiser 300 / Prado",
+          "nameEn": "Land Cruiser 300 / Prado",
+          "allowedBodies": ["SUV"],
+          "preset": "OFFROAD_PRO"
+        },
+        {
+          "id": "hilux",
+          "nameRu": "Hilux",
+          "nameEn": "Hilux",
+          "allowedBodies": ["PICKUP"],
+          "preset": "OFFROAD_PRO"
+        }
+      ]
+    },
+    {
+      "id": "hyundai",
+      "nameRu": "Hyundai",
+      "nameEn": "Hyundai",
+      "models": [
+        {
+          "id": "solaris",
+          "nameRu": "Solaris",
+          "nameEn": "Solaris",
+          "allowedBodies": ["SEDAN", "HATCHBACK_5D"],
+          "preset": "CITY_LINE"
+        },
+        {
+          "id": "creta",
+          "nameRu": "Creta",
+          "nameEn": "Creta",
+          "allowedBodies": ["CROSSOVER"],
+          "preset": "CROSS_LINE"
+        },
+        {
+          "id": "santa_fe",
+          "nameRu": "Santa Fe",
+          "nameEn": "Santa Fe",
+          "allowedBodies": ["CROSSOVER", "SUV"],
+          "preset": "EXEC_AERO"
+        },
+        {
+          "id": "staria",
+          "nameRu": "Staria / H-1",
+          "nameEn": "Staria / H-1",
+          "allowedBodies": ["MINIVAN"],
+          "preset": "VAN_MATRIX"
+        }
+      ]
+    },
+    {
+      "id": "kia",
+      "nameRu": "Kia",
+      "nameEn": "Kia",
+      "models": [
+        {
+          "id": "rio",
+          "nameRu": "Rio",
+          "nameEn": "Rio",
+          "allowedBodies": ["SEDAN", "HATCHBACK_5D"],
+          "preset": "CITY_LINE"
+        },
+        {
+          "id": "k5",
+          "nameRu": "K5 / Optima",
+          "nameEn": "K5 / Optima",
+          "allowedBodies": ["SEDAN"],
+          "preset": "EXEC_AERO"
+        },
+        {
+          "id": "ceed",
+          "nameRu": "Ceed",
+          "nameEn": "Ceed",
+          "allowedBodies": ["HATCHBACK_5D", "WAGON"],
+          "preset": "SPORT_TOURING"
+        },
+        {
+          "id": "sportage",
+          "nameRu": "Sportage",
+          "nameEn": "Sportage",
+          "allowedBodies": ["CROSSOVER"],
+          "preset": "CROSS_LINE"
+        },
+        {
+          "id": "carnival",
+          "nameRu": "Carnival",
+          "nameEn": "Carnival",
+          "allowedBodies": ["MINIVAN"],
+          "preset": "VAN_MATRIX"
+        }
+      ]
+    },
+    {
+      "id": "volkswagen",
+      "nameRu": "Volkswagen",
+      "nameEn": "Volkswagen",
+      "models": [
+        {
+          "id": "polo",
+          "nameRu": "Polo",
+          "nameEn": "Polo",
+          "allowedBodies": ["SEDAN", "HATCHBACK_5D"],
+          "preset": "CITY_LINE"
+        },
+        {
+          "id": "golf",
+          "nameRu": "Golf",
+          "nameEn": "Golf",
+          "allowedBodies": ["HATCHBACK_5D", "HATCHBACK_3D", "WAGON"],
+          "preset": "SPORT_TOURING"
+        },
+        {
+          "id": "passat",
+          "nameRu": "Passat",
+          "nameEn": "Passat",
+          "allowedBodies": ["SEDAN", "WAGON"],
+          "preset": "EXEC_AERO"
+        },
+        {
+          "id": "tiguan",
+          "nameRu": "Tiguan",
+          "nameEn": "Tiguan",
+          "allowedBodies": ["CROSSOVER"],
+          "preset": "CROSS_LINE"
+        },
+        {
+          "id": "california",
+          "nameRu": "California / Crafter",
+          "nameEn": "California / Crafter",
+          "allowedBodies": ["CAMPER", "MINIVAN"],
+          "preset": "VAN_MATRIX"
+        }
+      ]
+    },
+    {
+      "id": "skoda",
+      "nameRu": "Škoda",
+      "nameEn": "Škoda",
+      "models": [
+        {
+          "id": "octavia",
+          "nameRu": "Octavia",
+          "nameEn": "Octavia",
+          "allowedBodies": ["SEDAN", "WAGON"],
+          "preset": "SPORT_TOURING"
+        },
+        {
+          "id": "rapid",
+          "nameRu": "Rapid",
+          "nameEn": "Rapid",
+          "allowedBodies": ["SEDAN"],
+          "preset": "CITY_LINE"
+        },
+        {
+          "id": "kodiaq",
+          "nameRu": "Kodiaq",
+          "nameEn": "Kodiaq",
+          "allowedBodies": ["CROSSOVER", "SUV"],
+          "preset": "CROSS_LINE"
+        }
+      ]
+    },
+    {
+      "id": "bmw",
+      "nameRu": "BMW",
+      "nameEn": "BMW",
+      "models": [
+        {
+          "id": "series3",
+          "nameRu": "3 Series",
+          "nameEn": "3 Series",
+          "allowedBodies": ["SEDAN", "WAGON"],
+          "preset": "AERO_GT"
+        },
+        {
+          "id": "series4",
+          "nameRu": "4 Series",
+          "nameEn": "4 Series",
+          "allowedBodies": ["COUPE"],
+          "preset": "AERO_GT"
+        },
+        {
+          "id": "x5",
+          "nameRu": "X5",
+          "nameEn": "X5",
+          "allowedBodies": ["CROSSOVER", "SUV"],
+          "preset": "EXEC_AERO"
+        },
+        {
+          "id": "s1000rr",
+          "nameRu": "S 1000 RR",
+          "nameEn": "S 1000 RR",
+          "allowedBodies": ["MOTORCYCLE"],
+          "preset": "AERO_GT"
+        }
+      ]
+    },
+    {
+      "id": "geely_haval_chery",
+      "nameRu": "Geely / Haval / Chery",
+      "nameEn": "Geely / Haval / Chery",
+      "models": [
+        {
+          "id": "monjaro",
+          "nameRu": "Geely Monjaro",
+          "nameEn": "Geely Monjaro",
+          "allowedBodies": ["CROSSOVER"],
+          "preset": "EXEC_AERO"
+        },
+        {
+          "id": "coolray",
+          "nameRu": "Geely Coolray",
+          "nameEn": "Geely Coolray",
+          "allowedBodies": ["CROSSOVER"],
+          "preset": "AERO_GT"
+        },
+        {
+          "id": "jolion",
+          "nameRu": "Haval Jolion",
+          "nameEn": "Haval Jolion",
+          "allowedBodies": ["CROSSOVER"],
+          "preset": "CROSS_LINE"
+        },
+        {
+          "id": "tiggo7",
+          "nameRu": "Chery Tiggo 7 Pro",
+          "nameEn": "Chery Tiggo 7 Pro",
+          "allowedBodies": ["CROSSOVER"],
+          "preset": "CROSS_LINE"
+        }
+      ]
+    },
+    {
+      "id": "commercial_trucks",
+      "nameRu": "КАМАЗ / GAZ / Volvo Trucks",
+      "nameEn": "KAMAZ / GAZ / Volvo Trucks",
+      "models": [
+        {
+          "id": "kamaz_54901",
+          "nameRu": "КАМАЗ-54901 / Volvo FH",
+          "nameEn": "KAMAZ-54901 / Volvo FH",
+          "allowedBodies": ["TRACTOR_TRUCK"],
+          "preset": "HEAVY_RIG"
+        },
+        {
+          "id": "gazelle_next",
+          "nameRu": "ГАЗель NEXT Фургон",
+          "nameEn": "GAZelle NEXT Box",
+          "allowedBodies": ["CARGO_TRUCK"],
+          "preset": "HEAVY_RIG"
+        }
+      ]
+    }
+  ]
+}
