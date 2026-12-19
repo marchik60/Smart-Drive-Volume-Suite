@@ -48,23 +48,25 @@ class OfflineVoiceEngine(private val context: Context) {
 
     private var onlineAssistant: OnlineAssistantHelper? = null
 
-    private val arbiter: VoiceAudioArbiter = VoiceAudioArbiter(
-        context = appCtx,
-        onPauseVosk = { isPaused: Boolean -> setPaused(isPaused) },
-        onOnlineQuery = { query: String ->
-            val helper: OnlineAssistantHelper = getOrCreateOnlineAssistant()
-            helper.askQuestion(query)
-        },
-        onSpeakClarification = { question: String, contextPrefix: String ->
-            val helper: OnlineAssistantHelper = getOrCreateOnlineAssistant()
-            helper.speakClarificationPrompt(question) { speechDurationMs: Long ->
-                arbiter.openClarificationWindow(
-                    contextPrefix = contextPrefix,
-                    delayAfterSpeechMs = speechDurationMs
-                )
+    private val arbiter: VoiceAudioArbiter by lazy {
+        VoiceAudioArbiter(
+            context = appCtx,
+            onPauseVosk = { isPaused: Boolean -> setPaused(isPaused) },
+            onOnlineQuery = { query: String ->
+                val helper: OnlineAssistantHelper = getOrCreateOnlineAssistant()
+                helper.askQuestion(query)
+            },
+            onSpeakClarification = { question: String, contextPrefix: String ->
+                val helper: OnlineAssistantHelper = getOrCreateOnlineAssistant()
+                helper.speakClarificationPrompt(question) { speechDurationMs: Long ->
+                    arbiter.openClarificationWindow(
+                        contextPrefix = contextPrefix,
+                        delayAfterSpeechMs = speechDurationMs
+                    )
+                }
             }
-        }
-    )
+        )
+    }
 
     private val recordingCallback: AudioManager.AudioRecordingCallback? = createRecordingCallback()
 
