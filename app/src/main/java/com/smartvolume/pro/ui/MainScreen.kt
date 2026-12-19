@@ -132,6 +132,7 @@ fun MainScreen(
     var showSettingsDialog by remember { mutableStateOf(openedDirectlyToSettings) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var initialPermissionsAsked by remember { mutableStateOf(false) }
+    var vehicleSetupDone by remember { mutableStateOf(SettingsStore.vehicleSetupCompleted) }
 
     var hasOverlayPermission by remember { mutableStateOf(android.provider.Settings.canDrawOverlays(context)) }
     var hasMediaNotificationAccess by remember {
@@ -276,8 +277,8 @@ fun MainScreen(
         }
     }
 
-    LaunchedEffect(showSplash) {
-        if (!showSplash && !initialPermissionsAsked) {
+    LaunchedEffect(showSplash, vehicleSetupDone) {
+        if (!showSplash && vehicleSetupDone && !initialPermissionsAsked) {
             initialPermissionsAsked = true
             delay(200L)
             requestAllPermissions()
@@ -567,6 +568,16 @@ fun MainScreen(
             context = context,
             onDismiss = { showSplash = false }
         )
+
+        VehicleFirstRunSetupDialog(
+            context = context,
+            splashVisible = showSplash,
+            isNight = isNight,
+            onCompleted = {
+                vehicleSetupDone = true
+                mainUiRevision++
+            }
+        )
     }
 
     if (showSettingsDialog) {
@@ -589,6 +600,7 @@ fun MainScreen(
             onDismiss = {
                 ProDriveFeaturesManager.stopInspectorPlayback()
                 restartDriveService(context)
+                vehicleSetupDone = SettingsStore.vehicleSetupCompleted
                 mainUiRevision++
                 showSettingsDialog = false
             },
