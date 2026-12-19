@@ -5,21 +5,30 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -27,6 +36,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,6 +47,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -52,9 +65,11 @@ import com.smartvolume.pro.data.ProLicenseManager
 import com.smartvolume.pro.data.ScreenOrientationMode
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.ThemeScheduleMode
+import com.smartvolume.pro.data.VehicleBodyType
 import com.smartvolume.pro.network.HotspotController
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
 import com.smartvolume.pro.service.HotspotAccessibilityService
+import kotlin.math.roundToInt
 
 @Composable
 fun CarWifiSettingsTab(
@@ -69,8 +84,125 @@ fun CarWifiSettingsTab(
     val chipColors = style.chipColors()
     val textFieldColors = style.textFieldColors()
     var localTick by remember { mutableIntStateOf(0) }
+    var selectedBody by remember(SettingsStore.vehicleBodyType) {
+        mutableStateOf(SettingsStore.vehicleBodyType)
+    }
     var carBluetoothNameInput by remember(SettingsStore.carBluetoothName) {
         mutableStateOf(SettingsStore.carBluetoothName)
+    }
+
+    // Блок выбора кузова транспорта для заставки
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = style.cardBorder.copy(alpha = 0.22f),
+        border = BorderStroke(1.dp, style.cardBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DirectionsCar,
+                        contentDescription = null,
+                        tint = style.accentBlue,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = AppStrings.tr("Кузов транспорта в заставке", "Splash Vehicle Body Type"),
+                        color = style.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = style.accentBlue.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = AppStrings.vehicleBodyName(selectedBody),
+                        color = style.accentBlue,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            // Живое векторное превью выбранного кузова
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(82.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xFF040A17), Color(0xFF0B1C38))
+                        )
+                    )
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val vW = (size.width * 0.62f).coerceIn(170f, 320f)
+                    val vH = vW * 0.36f
+                    val vLeft = (size.width - vW) * 0.42f
+                    val vTop = (size.height - vH) * 0.56f
+                    drawLine(
+                        color = Color(0xFF38BDF8).copy(alpha = 0.45f),
+                        start = Offset(0f, vTop + vH),
+                        end = Offset(size.width, vTop + vH),
+                        strokeWidth = 2f
+                    )
+                    DrawDetailedVehicle(
+                        bodyType = selectedBody,
+                        left = vLeft,
+                        top = vTop,
+                        width = vW,
+                        height = vH,
+                        wheelRotation = 25f,
+                        canvasWidth = size.width
+                    )
+                }
+            }
+
+            // Горизонтальный список всех 13 типов транспорта
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                VehicleBodyType.entries.forEach { body ->
+                    val isSelected = selectedBody == body && localTick >= 0
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = {
+                            selectedBody = body
+                            SettingsStore.vehicleBodyType = body
+                            SettingsStore.save(context)
+                            localTick++
+                            onUiChanged()
+                        },
+                        colors = chipColors,
+                        label = {
+                            Text(
+                                text = AppStrings.vehicleBodyName(body),
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    )
+                }
+            }
+        }
     }
 
     SettingSwitchRow(
@@ -264,6 +396,9 @@ fun SafetySettingsTab(
     var speedLimitKmh by remember(SettingsStore.speedLimitKmh) {
         mutableIntStateOf(SettingsStore.speedLimitKmh)
     }
+    var speedLimitOffsetKmh by remember(SettingsStore.speedLimitOffsetKmh) {
+        mutableIntStateOf(SettingsStore.speedLimitOffsetKmh)
+    }
     var valetPinInput by remember(SettingsStore.valetPinCode) {
         mutableStateOf(SettingsStore.valetPinCode)
     }
@@ -283,10 +418,13 @@ fun SafetySettingsTab(
     ProSectionDivider(accentAmber = style.accentAmber)
 
     ProSwitchRow(
-        title = AppStrings.tr("Голосовой «Лимитатор» (+20 км/ч)", "Voice Speed Limiter (+20 km/h)"),
+        title = AppStrings.tr(
+            "Голосовой «Лимитатор» (+$speedLimitOffsetKmh км/ч)",
+            "Voice Speed Limiter (+$speedLimitOffsetKmh km/h)"
+        ),
         subtitle = AppStrings.tr(
-            "Команда «Лимит $speedLimitKmh»: сигнал при подходе к порогу штрафа",
-            "Say \"Limit $speedLimitKmh\": alert near fine threshold"
+            "Команда «Лимит $speedLimitKmh»: тревога при пороге ${speedLimitKmh + speedLimitOffsetKmh} км/ч",
+            "Say \"Limit $speedLimitKmh\": alert at ${speedLimitKmh + speedLimitOffsetKmh} km/h threshold"
         ),
         checked = isPro && SettingsStore.speedLimiterEnabled && localTick >= 0,
         isPro = isPro,
@@ -302,22 +440,188 @@ fun SafetySettingsTab(
     }
 
     if (isPro && SettingsStore.speedLimiterEnabled && localTick >= 0) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = style.cardBorder.copy(alpha = 0.25f),
+            border = BorderStroke(1.dp, style.cardBorder),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            listOf(40, 60, 90, 110).forEach { lim ->
-                FilterChip(
-                    selected = speedLimitKmh == lim,
-                    onClick = {
-                        speedLimitKmh = lim
-                        SettingsStore.speedLimitKmh = lim
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Speed,
+                            contentDescription = null,
+                            tint = style.accentAmber,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = AppStrings.tr("Базовый лимит знака:", "Base Road Speed Limit:"),
+                            color = style.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = AppStrings.tr(
+                            "Порог: ${speedLimitKmh + speedLimitOffsetKmh} км/ч",
+                            "Threshold: ${speedLimitKmh + speedLimitOffsetKmh} km/h"
+                        ),
+                        color = style.accentAmber,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(20, 40, 60, 80, 90, 110, 130).forEach { lim ->
+                        FilterChip(
+                            selected = speedLimitKmh == lim,
+                            onClick = {
+                                speedLimitKmh = lim
+                                SettingsStore.speedLimitKmh = lim
+                                SettingsStore.save(context)
+                                localTick++
+                                onUiChanged()
+                            },
+                            colors = chipColors,
+                            label = { Text("$lim км/ч", fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                DividerLine(style.cardBorder)
+
+                // Правка нештрафуемого / пользовательского допуска +0..+40 км/ч
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = AppStrings.tr(
+                            "Допуск превышения: +$speedLimitOffsetKmh км/ч",
+                            "Speed Offset Tolerance: +$speedLimitOffsetKmh km/h"
+                        ),
+                        color = style.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = style.cardBorder.copy(alpha = 0.55f),
+                            modifier = Modifier.clickable {
+                                val next = (speedLimitOffsetKmh - 1).coerceIn(0, 40)
+                                speedLimitOffsetKmh = next
+                                SettingsStore.speedLimitOffsetKmh = next
+                                SettingsStore.save(context)
+                                localTick++
+                                onUiChanged()
+                            }
+                        ) {
+                            Box(modifier = Modifier.padding(6.dp)) {
+                                Icon(
+                                    imageVector = Icons.Default.Remove,
+                                    contentDescription = "-1",
+                                    tint = style.textPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = style.accentBlue.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, style.accentBlue.copy(alpha = 0.55f))
+                        ) {
+                            Text(
+                                text = "+$speedLimitOffsetKmh",
+                                color = style.accentBlue,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = style.cardBorder.copy(alpha = 0.55f),
+                            modifier = Modifier.clickable {
+                                val next = (speedLimitOffsetKmh + 1).coerceIn(0, 40)
+                                speedLimitOffsetKmh = next
+                                SettingsStore.speedLimitOffsetKmh = next
+                                SettingsStore.save(context)
+                                localTick++
+                                onUiChanged()
+                            }
+                        ) {
+                            Box(modifier = Modifier.padding(6.dp)) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "+1",
+                                    tint = style.textPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Быстрые пресеты допуска
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(0, 5, 10, 15, 20).forEach { offsetPreset ->
+                        FilterChip(
+                            selected = speedLimitOffsetKmh == offsetPreset,
+                            onClick = {
+                                speedLimitOffsetKmh = offsetPreset
+                                SettingsStore.speedLimitOffsetKmh = offsetPreset
+                                SettingsStore.save(context)
+                                localTick++
+                                onUiChanged()
+                            },
+                            colors = chipColors,
+                            label = { Text("+$offsetPreset км/ч", fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                Slider(
+                    value = speedLimitOffsetKmh.toFloat(),
+                    onValueChange = { raw ->
+                        val next = raw.roundToInt().coerceIn(0, 40)
+                        speedLimitOffsetKmh = next
+                        SettingsStore.speedLimitOffsetKmh = next
+                    },
+                    onValueChangeFinished = {
                         SettingsStore.save(context)
                         localTick++
                         onUiChanged()
                     },
-                    colors = chipColors,
-                    label = { Text("$lim км/ч", fontSize = 11.sp) }
+                    valueRange = 0f..40f
                 )
             }
         }
@@ -864,7 +1168,7 @@ fun ProLicenseSettingsTab(
                 text = AppStrings.tr(
                     "• 200 ₽ (разово) — 1 устройство: Телефон ИЛИ Автомагнитола\n" +
                         "• 300 ₽ (разово) — 2 устройства (Duo): Телефон + Автомагнитола\n\n" +
-                        "Открывает все PRO-модули: встроенный ресивер Android Auto и Apple CarPlay (в том числе по обычному кабелю iPhone без донглов), свой график громкости, Безопасный старт, Адаптивный бас, приглушение под антирадары, Лимитатор (+20 км/ч), Якоря навигации, Карусель радио/музыки, Valet Guard со своим PIN, Чёрный ящик, скрытый диктофон, Антисон, контроль гололёда и Watchdog магнитолы.",
+                        "Открывает все PRO-модули: встроенный ресивер Android Auto и Apple CarPlay (в том числе по обычному кабелю iPhone без донглов), свой график громкости, Безопасный старт, Адаптивный бас, приглушение под антирадары, Лимитатор (+0..+40 км/ч), Якоря навигации, Карусель радио/музыки, Valet Guard со своим PIN, Чёрный ящик, скрытый диктофон, Антисон, контроль гололёда и Watchdog магнитолы.",
                     "• 200 ₽ (one-time) — 1 device: Phone OR Car Head Unit\n" +
                         "• 300 ₽ (one-time) — 2 devices (Duo): Phone + Car Head Unit"
                 ),
