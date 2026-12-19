@@ -165,6 +165,11 @@ object SettingsStore {
     @Volatile var overlaySwipesEnabled: Boolean = true
     @Volatile var overlaySnapAnchor: SnapAnchor? = null
 
+    // Конструктор главного экрана (блоки, сетка, свободный холст и сторонние виджеты)
+    @Volatile var dashboardLayoutMode: DashboardLayoutMode = DashboardLayoutMode.TWO_COLUMNS
+    @Volatile var dashboardBlocksSerialized: String = ""
+    @Volatile var preferredNavigatorPackage: String = "ru.yandex.yandexnavi"
+
     // Гараж, марка, модель, кузов и флаг однократной 3D-сборки при следующем запуске
     @Volatile var vehicleBodyType: VehicleBodyType = VehicleBodyType.SEDAN
     @Volatile var vehicleBrandId: String = ""
@@ -511,6 +516,14 @@ object SettingsStore {
             runCatching { SnapAnchor.valueOf(it) }.getOrNull()
         }
 
+        dashboardLayoutMode = runCatching {
+            DashboardLayoutMode.valueOf(
+                prefs.getString("dashboardLayoutMode", DashboardLayoutMode.TWO_COLUMNS.name)!!
+            )
+        }.getOrDefault(DashboardLayoutMode.TWO_COLUMNS)
+        dashboardBlocksSerialized = prefs.getString("dashboardBlocksSerialized", "") ?: ""
+        preferredNavigatorPackage = prefs.getString("preferredNavigatorPackage", "ru.yandex.yandexnavi") ?: "ru.yandex.yandexnavi"
+
         vehicleBodyType = runCatching {
             VehicleBodyType.valueOf(prefs.getString("vehicleBodyType", VehicleBodyType.SEDAN.name)!!)
         }.getOrDefault(VehicleBodyType.SEDAN)
@@ -642,10 +655,12 @@ object SettingsStore {
         showShadeNotification = prefs.getBoolean("showShadeNotification", true)
         lockScreenGesturesEnabled = prefs.getBoolean("lockScreenGesturesEnabled", true)
 
+        DashboardLayoutManager.ensureLoaded()
         resolveIsNight(context)
     }
 
     fun save(context: Context) {
+        dashboardBlocksSerialized = DashboardLayoutManager.serializeBlocks()
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val anchorsSerialized = navAnchors.joinToString(";") { "${it.name}|${it.lat}|${it.lon}" }
         val editor = prefs.edit()
@@ -661,6 +676,9 @@ object SettingsStore {
             .putInt("overlayY", overlayY)
             .putBoolean("overlaySwipesEnabled", overlaySwipesEnabled)
             .putString("overlaySnapAnchor", overlaySnapAnchor?.name)
+            .putString("dashboardLayoutMode", dashboardLayoutMode.name)
+            .putString("dashboardBlocksSerialized", dashboardBlocksSerialized)
+            .putString("preferredNavigatorPackage", preferredNavigatorPackage)
             .putString("vehicleBodyType", vehicleBodyType.name)
             .putString("vehicleBrandId", vehicleBrandId)
             .putString("vehicleModelId", vehicleModelId)
