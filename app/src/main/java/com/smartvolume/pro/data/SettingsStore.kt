@@ -21,6 +21,22 @@ enum class OverlayOrientation {
     VERTICAL
 }
 
+enum class VehicleBodyType {
+    MOTORCYCLE,
+    SEDAN,
+    COUPE,
+    HATCHBACK_5D,
+    HATCHBACK_3D,
+    WAGON,
+    CROSSOVER,
+    SUV,
+    PICKUP,
+    MINIVAN,
+    CAMPER,
+    TRACTOR_TRUCK,
+    CARGO_TRUCK
+}
+
 enum class AudioControlMethod {
     AUTO,
     UNIVERSAL_MULTI_PROBE,
@@ -148,6 +164,8 @@ object SettingsStore {
     @Volatile var overlayY: Int = 220
     @Volatile var overlaySwipesEnabled: Boolean = true
     @Volatile var overlaySnapAnchor: SnapAnchor? = null
+
+    @Volatile var vehicleBodyType: VehicleBodyType = VehicleBodyType.SEDAN
 
     @Volatile var audioControlMethod: AudioControlMethod = AudioControlMethod.AUTO
 
@@ -478,6 +496,10 @@ object SettingsStore {
             runCatching { SnapAnchor.valueOf(it) }.getOrNull()
         }
 
+        vehicleBodyType = runCatching {
+            VehicleBodyType.valueOf(prefs.getString("vehicleBodyType", VehicleBodyType.SEDAN.name)!!)
+        }.getOrDefault(VehicleBodyType.SEDAN)
+
         audioControlMethod = runCatching {
             AudioControlMethod.valueOf(prefs.getString("audioControlMethod", AudioControlMethod.AUTO.name)!!)
         }.getOrDefault(AudioControlMethod.AUTO)
@@ -616,6 +638,7 @@ object SettingsStore {
             .putInt("overlayY", overlayY)
             .putBoolean("overlaySwipesEnabled", overlaySwipesEnabled)
             .putString("overlaySnapAnchor", overlaySnapAnchor?.name)
+            .putString("vehicleBodyType", vehicleBodyType.name)
             .putString("audioControlMethod", audioControlMethod.name)
             .putBoolean("safeStartEnabled", safeStartEnabled)
             .putInt("safeStartVolume", safeStartVolume)
