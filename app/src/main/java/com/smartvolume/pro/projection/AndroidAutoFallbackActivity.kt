@@ -26,7 +26,10 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -43,8 +46,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,16 +60,24 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BluetoothConnected
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhoneIphone
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiTethering
@@ -73,9 +86,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -108,6 +124,7 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -145,6 +162,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
 
     private var mirrorEngine: UniversalMirrorEngine? = null
     private val mirrorStreamingState = mutableStateOf(false)
+    private val mirrorIsAirPlayState = mutableStateOf(false)
     private val mirrorSourceLabelState = mutableStateOf("")
     private val latestWebFrameState = mutableStateOf<Bitmap?>(null)
     private val videoWidthState = mutableIntStateOf(0)
@@ -157,9 +175,10 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         running.set(true)
 
         val engine = UniversalMirrorEngine(
-            onStreamStateChanged = { active, label ->
+            onStreamStateChanged = { active, label, isAirPlay ->
                 runOnUiThread {
                     mirrorStreamingState.value = active
+                    mirrorIsAirPlayState.value = isAirPlay
                     mirrorSourceLabelState.value = label
                     CarProjectionManager.isCarProjectionConnected = active || activeStreamClientsCount.get() > 0
                     SettingsStore.isCarProjectionConnected = CarProjectionManager.isCarProjectionConnected
@@ -212,6 +231,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         setContent {
             val isNight = SettingsStore.resolveIsNight(this)
             val isMirrorActive by mirrorStreamingState
+            val isAirPlayActive by mirrorIsAirPlayState
             val mirrorLabel by mirrorSourceLabelState
             val webFrame by latestWebFrameState
             val vidW by videoWidthState
@@ -220,6 +240,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             if (isMirrorActive) {
                 LiveProjectionViewport(
                     sourceLabel = mirrorLabel,
+                    isAirPlay = isAirPlayActive,
                     webFrame = webFrame,
                     videoWidth = vidW,
                     videoHeight = vidH,
@@ -227,13 +248,11 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                     onTouchEvent = { action, normX, normY ->
                         mirrorEngine?.sendTouchToPhone(action, normX, normY)
                     },
-                    onSystemKey = { key ->
-                        mirrorEngine?.sendKeyToPhone(key)
-                    },
+                    onSystemKey = { key -> mirrorEngine?.sendKeyToPhone(key) },
                     onStopStream = {
-                        mirrorEngine?.stop()
-                        mirrorEngine?.start()
+                        mirrorEngine?.disconnectActiveStream()
                         mirrorStreamingState.value = false
+                        mirrorIsAirPlayState.value = false
                         latestWebFrameState.value = null
                         videoWidthState.intValue = 0
                         videoHeightState.intValue = 0
@@ -374,7 +393,6 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                 val version = if (protoLen >= 2) {
                     (protoBuf[0].toInt() and 0xFF) or ((protoBuf[1].toInt() and 0xFF) shl 8)
                 } else 0
-
                 if (version < 1) return@execute
 
                 fun sendAoaString(index: Int, value: String) {
@@ -388,11 +406,8 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                 sendAoaString(3, "2.0.1")
                 sendAoaString(4, "https://www.android.com/auto")
                 sendAoaString(5, "0000000012345678")
-
                 conn.controlTransfer(0x40, 53, 0, 0, null, 0, 1000)
-                AppLog.i("PROJ-USB", "Отправлена команда AOA_START для ${device.productName}")
-            } catch (e: Exception) {
-                AppLog.w("PROJ-USB", "Ошибка перевода USB в AOA: ${e.message}")
+            } catch (_: Exception) {
             } finally {
                 runCatching { conn.close() }
             }
@@ -408,21 +423,16 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             try {
                 val pfd = usbManager.openAccessory(accessory) ?: return@execute
                 usbPfd = pfd
-                val fd = pfd.fileDescriptor
-                val input = FileInputStream(fd)
-                val output = FileOutputStream(fd)
-
+                val input = FileInputStream(pfd.fileDescriptor)
+                val output = FileOutputStream(pfd.fileDescriptor)
                 runCatching {
                     output.write(byteArrayOf(0x00, 0x03, 0x00, 0x06, 0x00, 0x01, 0x00, 0x01))
                     output.flush()
                 }
                 incrementClients(accessory.model ?: "USB Android")
                 counted = true
-
                 val buf = ByteArray(16 * 1024)
-                while (running.get()) {
-                    val read = input.read(buf)
-                    if (read < 0) break
+                while (running.get() && input.read(buf) >= 0) {
                 }
             } catch (_: Exception) {
             } finally {
@@ -437,9 +447,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) return
-
-        val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return
-        val adapter = btManager.adapter ?: return
+        val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return
         if (!adapter.isEnabled) return
 
         ioExecutor.execute {
@@ -450,8 +458,6 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                     val socket = runCatching { serverSocket.accept() }.getOrNull() ?: break
                     handleAaBluetoothSocket(socket)
                 }
-            }.onFailure {
-                AppLog.w("PROJ-BT", "BT RFCOMM сервер: ${it.message}")
             }
         }
     }
@@ -461,9 +467,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) return
-
-        val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return
-        val adapter = btManager.adapter ?: return
+        val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return
         if (!adapter.isEnabled) return
 
         ioExecutor.execute {
@@ -485,7 +489,6 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                 val localIp = CarProjectionManager.resolveLocalIp(this)
                 val out = socket.outputStream
                 val inp = socket.inputStream
-
                 val payload = buildAaWifiStartProtobuf(localIp, AA_WIRELESS_TCP_PORT)
                 val header = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN)
                     .putShort(payload.size.toShort())
@@ -494,11 +497,8 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
                 out.write(header)
                 out.write(payload)
                 out.flush()
-
                 val buf = ByteArray(1024)
-                while (running.get()) {
-                    val n = inp.read(buf)
-                    if (n < 0) break
+                while (running.get() && inp.read(buf) >= 0) {
                 }
             } catch (_: Exception) {
             } finally {
@@ -545,6 +545,28 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             )
         )
 
+        // Пара RAOP — обязательна для обнаружения на iOS 15–18+
+        registerNsdEndpoint(
+            manager = manager,
+            serviceName = "5855CA1AE288@Smart Drive CarPlay",
+            serviceType = "_raop._tcp.",
+            preferredPort = AIRPLAY_TCP_PORT,
+            isAirPlay = true,
+            attributes = mapOf(
+                "tp" to "UDP",
+                "sm" to "false",
+                "sv" to "false",
+                "ek" to "1",
+                "et" to "0,3,5",
+                "cn" to "0,1,2,3",
+                "ch" to "2",
+                "ss" to "16",
+                "sr" to "44100",
+                "vn" to "3",
+                "txtvers" to "1"
+            )
+        )
+
         registerNsdEndpoint(
             manager = manager,
             serviceName = "Smart Drive Android Auto",
@@ -568,18 +590,21 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         attributes: Map<String, String>
     ) {
         runCatching {
-            val socket = runCatching { ServerSocket(preferredPort) }.getOrElse { ServerSocket(0) }
-            openSockets.add(socket)
-            val port = socket.localPort
-
-            ioExecutor.execute {
-                while (running.get() && !socket.isClosed) {
-                    val client = runCatching { socket.accept() }.getOrNull() ?: break
+            val socket = if (serviceType == "_raop._tcp.") {
+                null
+            } else {
+                runCatching { ServerSocket(preferredPort) }.getOrElse { ServerSocket(0) }.also {
+                    openSockets.add(it)
+                    val port = it.localPort
                     ioExecutor.execute {
-                        handleIncomingProjectionClient(client, serviceType, isAirPlay)
+                        while (running.get() && !it.isClosed) {
+                            val client = runCatching { it.accept() }.getOrNull() ?: break
+                            ioExecutor.execute { handleIncomingProjectionClient(client, isAirPlay) }
+                        }
                     }
                 }
             }
+            val port = socket?.localPort ?: preferredPort
 
             val localInet = runCatching {
                 InetAddress.getByName(CarProjectionManager.resolveLocalIp(this))
@@ -597,24 +622,20 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
 
             val listener = object : NsdManager.RegistrationListener {
                 override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
-                    AppLog.i("PROJ", "Встроенный ресивер активен: ${serviceInfo.serviceName} ($serviceType:$port)")
+                    AppLog.i("PROJ", "mDNS активен: ${serviceInfo.serviceName} ($serviceType:$port)")
                 }
-
                 override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                    AppLog.w("PROJ", "mDNS ошибка регистрации $serviceType: $errorCode")
+                    AppLog.w("PROJ", "mDNS ошибка $serviceType: $errorCode")
                 }
-
-                override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {}
-                override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+                override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
+                override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
             }
             registrationListeners.add(listener)
             manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
-        }.onFailure {
-            AppLog.w("PROJ", "Ошибка запуска службы $serviceType: ${it.message}")
         }
     }
 
-    private fun handleIncomingProjectionClient(client: Socket, serviceType: String, isAirPlay: Boolean) {
+    private fun handleIncomingProjectionClient(client: Socket, isAirPlay: Boolean) {
         val endpoint = client.inetAddress?.hostAddress ?: "Phone"
         incrementClients(endpoint)
         SettingsStore.carProjectionStatusText = AppStrings.tr(
@@ -623,26 +644,59 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         )
 
         try {
+            client.tcpNoDelay = true
             val inp = BufferedInputStream(client.getInputStream())
             val out = client.getOutputStream()
-            val buf = ByteArray(8192)
 
-            while (running.get() && !client.isClosed) {
-                val read = inp.read(buf)
-                if (read == -1) break
-                if (read == 0) continue
+            if (isAirPlay) {
+                while (running.get() && !client.isClosed) {
+                    val headerBytes = readRtspOrHttpHeaders(inp) ?: break
+                    val headerText = String(headerBytes, StandardCharsets.ISO_8859_1)
+                    val lines = headerText.split("\r\n")
+                    val firstLine = lines.firstOrNull().orEmpty()
+                    val parts = firstLine.split(" ")
+                    val method = parts.getOrNull(0).orEmpty()
+                    val path = parts.getOrNull(1).orEmpty()
+                    val isRtsp = firstLine.contains("RTSP/1.0")
 
-                if (isAirPlay) {
-                    val reqPreview = String(buf, 0, read.coerceAtMost(1024), StandardCharsets.ISO_8859_1)
-                    val firstLine = reqPreview.lineSequence().firstOrNull().orEmpty()
-                    val cseq = reqPreview.lineSequence()
-                        .firstOrNull { it.startsWith("CSeq:", ignoreCase = true) }
-                        ?.substringAfter(":")?.trim()
+                    var cseq: String? = null
+                    var contentLength = 0
+                    for (i in 1 until lines.size) {
+                        val line = lines[i]
+                        if (line.startsWith("CSeq:", ignoreCase = true)) {
+                            cseq = line.substringAfter(":").trim()
+                        } else if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                            contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                        }
+                    }
 
-                    val response = buildAirPlayHandshakeResponse(firstLine, cseq)
-                    out.write(response)
+                    val body = if (contentLength in 1..262144) {
+                        ByteArray(contentLength).also { buf ->
+                            var readTotal = 0
+                            while (readTotal < contentLength) {
+                                val r = inp.read(buf, readTotal, contentLength - readTotal)
+                                if (r <= 0) break
+                                readTotal += r
+                            }
+                        }
+                    } else ByteArray(0)
+
+                    val reply = AirPlayProtocolHelper.handleAirPlayRequest(
+                        method = method,
+                        path = path,
+                        isRtsp = isRtsp,
+                        cseq = cseq,
+                        body = body
+                    )
+                    out.write(reply.responseBytes)
                     out.flush()
-                } else {
+                    if (reply.isTeardown) break
+                }
+            } else {
+                val buf = ByteArray(8192)
+                while (running.get() && !client.isClosed) {
+                    val read = inp.read(buf)
+                    if (read == -1) break
                     if (read >= 4 && buf[2] == 0x00.toByte() && buf[3] == 0x01.toByte()) {
                         out.write(byteArrayOf(0x00, 0x03, 0x00, 0x06, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00))
                         out.flush()
@@ -656,64 +710,23 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
         }
     }
 
-    private fun buildAirPlayHandshakeResponse(requestLine: String, cseq: String?): ByteArray {
-        val isRtsp = requestLine.contains("RTSP/1.0")
-        val proto = if (isRtsp) "RTSP/1.0" else "HTTP/1.1"
-        val cseqHeader = if (cseq != null) "CSeq: $cseq\r\n" else ""
-
-        if (requestLine.startsWith("SETUP")) {
-            val xml = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-                <plist version="1.0">
-                <dict>
-                    <key>streams</key>
-                    <array>
-                        <dict>
-                            <key>type</key><integer>110</integer>
-                            <key>dataPort</key><integer>${UniversalMirrorEngine.AIRPLAY_MIRROR_VIDEO_PORT}</integer>
-                        </dict>
-                    </array>
-                </dict>
-                </plist>
-            """.trimIndent().toByteArray(StandardCharsets.UTF_8)
-
-            val headers = "$proto 200 OK\r\n" +
-                cseqHeader +
-                "Content-Type: text/x-apple-plist+xml\r\n" +
-                "Content-Length: ${xml.size}\r\n\r\n"
-            return headers.toByteArray(StandardCharsets.UTF_8) + xml
+    private fun readRtspOrHttpHeaders(inp: InputStream): ByteArray? {
+        val buf = ByteArrayOutputStream()
+        var state = 0
+        while (buf.size() < 16384) {
+            val b = inp.read()
+            if (b == -1) return null
+            buf.write(b)
+            state = when (state) {
+                0 -> if (b == '\r'.code) 1 else 0
+                1 -> if (b == '\n'.code) 2 else 0
+                2 -> if (b == '\r'.code) 3 else 0
+                3 -> if (b == '\n'.code) 4 else 0
+                else -> 0
+            }
+            if (state == 4) return buf.toByteArray()
         }
-
-        if (requestLine.startsWith("GET /info") || requestLine.startsWith("GET /server-info")) {
-            val xml = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-                <plist version="1.0">
-                <dict>
-                    <key>deviceid</key><string>58:55:CA:1A:E2:88</string>
-                    <key>features</key><integer>1518338039</integer>
-                    <key>model</key><string>AppleTV3,2</string>
-                    <key>protovers</key><string>1.0</string>
-                    <key>srcvers</key><string>220.68</string>
-                    <key>vv</key><integer>2</integer>
-                </dict>
-                </plist>
-            """.trimIndent().toByteArray(StandardCharsets.UTF_8)
-
-            val headers = "$proto 200 OK\r\n" +
-                cseqHeader +
-                "Content-Type: text/x-apple-plist+xml\r\n" +
-                "Content-Length: ${xml.size}\r\n\r\n"
-            return headers.toByteArray(StandardCharsets.UTF_8) + xml
-        }
-
-        val okHeaders = "$proto 200 OK\r\n" +
-            cseqHeader +
-            "Server: AirTunes/220.68\r\n" +
-            "Public: ANNOUNCE, SETUP, RECORD, PAUSE, FLUSH, TEARDOWN, OPTIONS, GET_PARAMETER, SET_PARAMETER, POST, GET\r\n" +
-            "Content-Length: 0\r\n\r\n"
-        return okHeaders.toByteArray(StandardCharsets.UTF_8)
+        return null
     }
 
     private fun stopBuiltInProjectionBeacons() {
@@ -721,9 +734,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
             runCatching { nsdManager?.unregisterService(listener) }
         }
         registrationListeners.clear()
-        openSockets.forEach { socket ->
-            runCatching { socket.close() }
-        }
+        openSockets.forEach { socket -> runCatching { socket.close() } }
         openSockets.clear()
     }
 }
@@ -732,6 +743,7 @@ class AndroidAutoFallbackActivity : ComponentActivity() {
 @Composable
 private fun LiveProjectionViewport(
     sourceLabel: String,
+    isAirPlay: Boolean,
     webFrame: Bitmap?,
     videoWidth: Int,
     videoHeight: Int,
@@ -741,8 +753,10 @@ private fun LiveProjectionViewport(
     onStopStream: () -> Unit,
     onBack: () -> Unit
 ) {
-    // 0 = FIT (целиком), 1 = CROP (на весь экран с обрезкой), 2 = ПО ШИРИНЕ, 3 = ПО ВЫСОТЕ
+    // 0 = FIT (целиком), 1 = CROP (на весь экран), 2 = ПО ШИРИНЕ, 3 = ПО ВЫСОТЕ
     var scaleMode by remember { mutableIntStateOf(0) }
+    var dockExpanded by remember { mutableStateOf(true) }
+
     val scaleLabel = when (scaleMode) {
         0 -> AppStrings.tr("Целиком", "Fit")
         1 -> AppStrings.tr("Весь экран", "Crop Fill")
@@ -755,187 +769,243 @@ private fun LiveProjectionViewport(
     val videoAspect = safeW / safeH
     val density = LocalDensity.current
 
-    BoxWithConstraints(
+    Row(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
-        contentAlignment = Alignment.Center
+            .background(Color.Black)
     ) {
-        val containerW = maxWidth
-        val containerH = maxHeight
-        val containerAspect = if (containerH.value > 0f) containerW.value / containerH.value else 16f / 9f
+        // Боковая водительская панель слева — только для Android / Huawei (управление как в Android Auto)
+        if (!isAirPlay) {
+            if (dockExpanded) {
+                Surface(
+                    shape = RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp),
+                    color = Color(0xE0090E1A),
+                    border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                    modifier = Modifier
+                        .width(74.dp)
+                        .fillMaxHeight()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            DockControlButton(
+                                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDesc = "Back",
+                                onClick = { onSystemKey("BACK") }
+                            )
+                            DockControlButton(
+                                icon = Icons.Default.Home,
+                                contentDesc = "Home",
+                                onClick = { onSystemKey("HOME") }
+                            )
+                            DockControlButton(
+                                icon = Icons.Default.CropSquare,
+                                contentDesc = "Recents",
+                                onClick = { onSystemKey("RECENTS") }
+                            )
+                            DockControlButton(
+                                icon = Icons.Default.Notifications,
+                                contentDesc = "Notifications",
+                                onClick = { onSystemKey("NOTIFICATIONS") }
+                            )
+                        }
 
-        val (targetW, targetH) = when (scaleMode) {
-            1 -> { // CROP: заполняем весь экран с обрезкой лишнего
-                if (videoAspect > containerAspect) {
-                    (containerH * videoAspect) to containerH
-                } else {
-                    containerW to (containerW / videoAspect)
-                }
-            }
-            2 -> containerW to (containerW / videoAspect) // По ширине
-            3 -> (containerH * videoAspect) to containerH // По высоте
-            else -> { // FIT: целиком без обрезки
-                if (videoAspect > containerAspect) {
-                    containerW to (containerW / videoAspect)
-                } else {
-                    (containerH * videoAspect) to containerH
-                }
-            }
-        }
-
-        val targetWPx = with(density) { targetW.toPx() }.coerceAtLeast(1f)
-        val targetHPx = with(density) { targetH.toPx() }.coerceAtLeast(1f)
-
-        val contentModifier = Modifier
-            .size(width = targetW, height = targetH)
-            .pointerInteropFilter { event ->
-                val normX = (event.x / targetWPx).coerceIn(0f, 1f)
-                val normY = (event.y / targetHPx).coerceIn(0f, 1f)
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        onTouchEvent("DOWN", normX, normY)
-                        true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        onTouchEvent("MOVE", normX, normY)
-                        true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        onTouchEvent("UP", normX, normY)
-                        true
-                    }
-                    else -> false
-                }
-            }
-
-        if (webFrame != null) {
-            Image(
-                bitmap = webFrame.asImageBitmap(),
-                contentDescription = "Phone Mirror",
-                contentScale = ContentScale.Crop,
-                modifier = contentModifier
-            )
-        } else {
-            AndroidView(
-                factory = { ctx ->
-                    SurfaceView(ctx).apply {
-                        holder.addCallback(object : SurfaceHolder.Callback {
-                            override fun surfaceCreated(holder: SurfaceHolder) {
-                                onSurfaceAvailable(holder.surface)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0x2238BDF8))
+                                    .clickable { scaleMode = (scaleMode + 1) % 4 }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = scaleLabel,
+                                    color = Color(0xFF38BDF8),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
                             }
 
-                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                                onSurfaceAvailable(holder.surface)
+                            IconButton(
+                                onClick = onStopStream,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0x33EF4444))
+                            ) {
+                                Icon(Icons.Default.Stop, contentDescription = "Stop", tint = Color(0xFFEF4444))
                             }
 
-                            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                onSurfaceAvailable(null)
+                            IconButton(
+                                onClick = { dockExpanded = false },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Hide Dock", tint = Color(0xFF94A3B8))
                             }
-                        })
+                        }
                     }
-                },
-                modifier = contentModifier
-            )
-        }
-
-        // Верхняя панель: Назад (выход), статус, кнопки управления телефоном (Назад / Домой / Недавние), масштаб, отключить
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .background(Color(0xAA090D16))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Exit", tint = Color.White)
                 }
-                Spacer(Modifier.width(6.dp))
+            } else {
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
+                        .align(Alignment.CenterStart)
+                        .padding(start = 6.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF34D399))
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = sourceLabel.ifBlank { "Smart Drive Projection" },
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
-                )
-            }
-
-            // Системные кнопки управления телефоном (как в Android Auto)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                IconButton(
-                    onClick = { onSystemKey("BACK") },
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0x33FFFFFF))
+                        .background(Color(0xCC090E1A))
+                        .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.6f), CircleShape)
+                        .clickable { dockExpanded = true }
+                        .padding(10.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Phone Back", tint = Color.White, modifier = Modifier.size(18.dp))
-                }
-                IconButton(
-                    onClick = { onSystemKey("HOME") },
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0x33FFFFFF))
-                ) {
-                    Icon(Icons.Default.Home, contentDescription = "Phone Home", tint = Color.White, modifier = Modifier.size(18.dp))
-                }
-                IconButton(
-                    onClick = { onSystemKey("RECENTS") },
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0x33FFFFFF))
-                ) {
-                    Icon(Icons.Default.CropSquare, contentDescription = "Phone Recents", tint = Color.White, modifier = Modifier.size(18.dp))
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { scaleMode = (scaleMode + 1) % 4 },
-                    border = BorderStroke(1.dp, Color(0xFF38BDF8)),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text(
-                        text = scaleLabel,
-                        color = Color(0xFF38BDF8),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onStopStream,
-                    border = BorderStroke(1.dp, Color(0xFFEF4444)),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = AppStrings.tr("Отключить", "Disconnect"),
-                        color = Color(0xFFEF4444),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Icon(Icons.Default.TouchApp, contentDescription = "Show Dock", tint = Color(0xFF38BDF8))
                 }
             }
         }
+
+        // Область отображения экрана телефона
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            val containerW = maxWidth
+            val containerH = maxHeight
+            val containerAspect = if (containerH.value > 0f) containerW.value / containerH.value else 16f / 9f
+
+            val (targetW, targetH) = when (scaleMode) {
+                1 -> {
+                    if (videoAspect > containerAspect) (containerH * videoAspect) to containerH
+                    else containerW to (containerW / videoAspect)
+                }
+                2 -> containerW to (containerW / videoAspect)
+                3 -> (containerH * videoAspect) to containerH
+                else -> {
+                    if (videoAspect > containerAspect) containerW to (containerW / videoAspect)
+                    else (containerH * videoAspect) to containerH
+                }
+            }
+
+            val targetWPx = with(density) { targetW.toPx() }.coerceAtLeast(1f)
+            val targetHPx = with(density) { targetH.toPx() }.coerceAtLeast(1f)
+
+            val baseModifier = Modifier.size(width = targetW, height = targetH)
+            val contentModifier = if (!isAirPlay) {
+                baseModifier.pointerInteropFilter { event ->
+                    val normX = (event.x / targetWPx).coerceIn(0f, 1f)
+                    val normY = (event.y / targetHPx).coerceIn(0f, 1f)
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            onTouchEvent("DOWN", normX, normY)
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            onTouchEvent("MOVE", normX, normY)
+                            true
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            onTouchEvent("UP", normX, normY)
+                            true
+                        }
+                        else -> false
+                    }
+                }
+            } else {
+                baseModifier
+            }
+
+            if (webFrame != null) {
+                Image(
+                    bitmap = webFrame.asImageBitmap(),
+                    contentDescription = "Phone Mirror",
+                    contentScale = ContentScale.Crop,
+                    modifier = contentModifier
+                )
+            } else {
+                AndroidView(
+                    factory = { ctx ->
+                        SurfaceView(ctx).apply {
+                            holder.addCallback(object : SurfaceHolder.Callback {
+                                override fun surfaceCreated(holder: SurfaceHolder) = onSurfaceAvailable(holder.surface)
+                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
+                                    onSurfaceAvailable(holder.surface)
+                                override fun surfaceDestroyed(holder: SurfaceHolder) = onSurfaceAvailable(null)
+                            })
+                        }
+                    },
+                    modifier = contentModifier
+                )
+            }
+
+            // Для iPhone — только компактная плашка масштаба и выхода (без кнопок управления)
+            if (isAirPlay) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xCC090E1A),
+                    border = BorderStroke(1.dp, Color(0xFF818CF8).copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = sourceLabel.ifBlank { "iPhone AirPlay" },
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        OutlinedButton(
+                            onClick = { scaleMode = (scaleMode + 1) % 4 },
+                            border = BorderStroke(1.dp, Color(0xFF818CF8)),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(scaleLabel, color = Color(0xFF818CF8), fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onStopStream,
+                            border = BorderStroke(1.dp, Color(0xFFEF4444)),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(AppStrings.tr("Стоп", "Stop"), color = Color(0xFFEF4444), fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockControlButton(
+    icon: ImageVector,
+    contentDesc: String,
+    onClick: () -> Unit
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0x2AFFFFFF))
+            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(12.dp))
+    ) {
+        Icon(icon, contentDescription = contentDesc, tint = Color.White, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -949,24 +1019,70 @@ private fun BuiltInCarProjectionScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    var deviceRole by remember { mutableIntStateOf(0) }
     var selectedTab by remember { mutableIntStateOf(initialTab) }
     var tick by remember { mutableIntStateOf(0) }
     var env by remember { mutableStateOf(CarProjectionManager.inspectEnvironment(context)) }
+
+    var targetHuIp by remember { mutableStateOf("192.168.43.1") }
+    var discoveredUnits by remember { mutableStateOf<List<DiscoveredHeadUnit>>(emptyList()) }
+    var isScanning by remember { mutableStateOf(false) }
+    var isSendingScreen by remember { mutableStateOf(false) }
+    var senderStatus by remember {
+        mutableStateOf(AppStrings.tr("Готов к передаче экрана на магнитолу", "Ready to mirror screen to Head Unit"))
+    }
+    var accessibilityEnabled by remember { mutableStateOf(RemoteControlAccessibilityService.isConnected()) }
+
+    val screenSender = remember {
+        PhoneScreenSender(context) { running, status ->
+            isSendingScreen = running
+            senderStatus = status
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { screenSender.stopStreaming() }
+    }
+
+    val capturePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (data != null) {
+            screenSender.startStreaming(
+                resultCode = result.resultCode,
+                resultData = data,
+                targetHost = targetHuIp.trim().ifBlank { "192.168.43.1" }
+            )
+        } else {
+            senderStatus = AppStrings.tr("Захват экрана отменён", "Screen capture cancelled")
+        }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
             delay(1500L)
             env = CarProjectionManager.inspectEnvironment(context)
+            accessibilityEnabled = RemoteControlAccessibilityService.isConnected()
             tick++
+        }
+    }
+
+    LaunchedEffect(deviceRole) {
+        if (deviceRole == 1) {
+            isScanning = true
+            screenSender.discoverHeadUnits { list ->
+                discoveredUnits = list
+                isScanning = false
+                list.firstOrNull()?.let { targetHuIp = it.ipAddress }
+            }
         }
     }
 
     val mirrorUrl = remember(env.localIpAddress) {
         "http://${env.localIpAddress}:${UniversalMirrorEngine.WEB_MIRROR_PORT}"
     }
-    val qrBitmap = remember(mirrorUrl) {
-        SimpleQrGenerator.generateQrBitmap(mirrorUrl, sizePx = 320)
-    }
+    val qrBitmap = remember(mirrorUrl) { SimpleQrGenerator.generateQrBitmap(mirrorUrl, sizePx = 320) }
 
     val bgPrimary = if (isNight) Color(0xFF060B16) else Color(0xFFF1F5F9)
     val bgCard = if (isNight) Color(0xFF0F172A) else Color(0xFFFFFFFF)
@@ -977,15 +1093,13 @@ private fun BuiltInCarProjectionScreen(
     val accentBlue = if (isNight) Color(0xFF38BDF8) else Color(0xFF2563EB)
     val accentGreen = if (isNight) Color(0xFF34D399) else Color(0xFF059669)
     val accentIndigo = if (isNight) Color(0xFF818CF8) else Color(0xFF4F46E5)
+    val accentAmber = if (isNight) Color(0xFFFBBF24) else Color(0xFFD97706)
 
     val pulseTransition = rememberInfiniteTransition(label = "radarPulse")
     val pulseAlpha by pulseTransition.animateFloat(
         initialValue = 0.25f,
         targetValue = 0.85f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1100),
-            repeatMode = RepeatMode.Reverse
-        ),
+        animationSpec = infiniteRepeatable(animation = tween(1100), repeatMode = RepeatMode.Reverse),
         label = "pulseAlpha"
     )
 
@@ -1002,7 +1116,7 @@ private fun BuiltInCarProjectionScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             color = bgCard,
             border = BorderStroke(1.dp, borderCol)
         ) {
@@ -1020,52 +1134,26 @@ private fun BuiltInCarProjectionScreen(
                     Spacer(Modifier.width(6.dp))
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(42.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(accentBlue.copy(alpha = 0.25f), accentIndigo.copy(alpha = 0.25f))
-                                )
-                            ),
+                            .background(Brush.linearGradient(listOf(accentBlue.copy(alpha = 0.25f), accentIndigo.copy(alpha = 0.25f)))),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = accentBlue)
                     }
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Smart Drive Projection PRO",
-                                color = textPrimary,
-                                fontWeight = FontWeight.Black,
-                                fontSize = 16.sp
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(accentGreen.copy(alpha = 0.18f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = "UNIVERSAL",
-                                    color = accentGreen,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 10.sp
-                                )
-                            }
-                        }
+                        Text("Smart Drive Projection PRO", color = textPrimary, fontWeight = FontWeight.Black, fontSize = 16.sp)
                         Text(
                             text = AppStrings.tr(
-                                "Huawei (без Google) • Любой Android • Apple CarPlay / AirPlay",
-                                "Huawei (No Google) • Any Android • Apple CarPlay / AirPlay"
+                                "Android / Huawei: экран + управление • iPhone: только экран",
+                                "Android / Huawei: mirror + touch • iPhone: mirror only"
                             ),
                             color = textSecondary,
                             fontSize = 12.sp
                         )
                     }
                 }
-
                 IconButton(onClick = {
                     env = CarProjectionManager.inspectEnvironment(context)
                     onTriggerBtHandshake()
@@ -1076,339 +1164,320 @@ private fun BuiltInCarProjectionScreen(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ProjectionModeChip(
-                title = AppStrings.tr("Авто / QR", "Auto / QR"),
-                icon = Icons.Default.QrCode2,
-                selected = selectedTab == CarProjectionManager.TAB_AUTO,
+                title = AppStrings.tr("Магнитола (Приёмник)", "Head Unit (Receiver)"),
+                icon = Icons.Default.DirectionsCar,
+                selected = deviceRole == 0,
                 accent = accentBlue,
                 bgCard = bgCard,
                 borderCol = borderCol,
                 textPrimary = textPrimary,
                 modifier = Modifier.weight(1f),
-                onClick = { selectedTab = CarProjectionManager.TAB_AUTO }
+                onClick = { deviceRole = 0 }
             )
             ProjectionModeChip(
-                title = "Huawei / Android",
-                icon = Icons.Default.PhoneAndroid,
-                selected = selectedTab == CarProjectionManager.TAB_ANDROID_AUTO,
+                title = AppStrings.tr("Смартфон (Передатчик)", "Phone (Sender)"),
+                icon = Icons.Default.Cast,
+                selected = deviceRole == 1,
                 accent = accentGreen,
                 bgCard = bgCard,
                 borderCol = borderCol,
                 textPrimary = textPrimary,
                 modifier = Modifier.weight(1f),
-                onClick = {
-                    selectedTab = CarProjectionManager.TAB_ANDROID_AUTO
-                    onTriggerBtHandshake()
-                }
-            )
-            ProjectionModeChip(
-                title = "iPhone / CarPlay",
-                icon = Icons.Default.PhoneIphone,
-                selected = selectedTab == CarProjectionManager.TAB_CARPLAY,
-                accent = accentIndigo,
-                bgCard = bgCard,
-                borderCol = borderCol,
-                textPrimary = textPrimary,
-                modifier = Modifier.weight(1f),
-                onClick = { selectedTab = CarProjectionManager.TAB_CARPLAY }
+                onClick = { deviceRole = 1 }
             )
         }
 
-        if (selectedTab == CarProjectionManager.TAB_CARPLAY) {
+        AnimatedVisibility(visible = deviceRole == 1) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = bgCard,
-                border = BorderStroke(1.5.dp, accentIndigo.copy(alpha = 0.7f))
+                border = BorderStroke(1.5.dp, if (isSendingScreen) accentGreen else accentBlue.copy(alpha = 0.6f))
             ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.PhoneIphone,
-                            contentDescription = null,
-                            tint = accentIndigo,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = AppStrings.tr(
-                                "Подключение iPhone по AirPlay (без приложений)",
-                                "Connect iPhone via AirPlay (No App Needed)"
-                            ),
-                            color = textPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        )
-                    }
-                    Text(
-                        text = AppStrings.tr(
-                            "1. Подключите iPhone и магнитолу к одной Wi-Fi сети (или включите «Точку доступа Wi-Fi» на ГУ и подключитесь к ней с iPhone).\n" +
-                                "2. На iPhone смахните вниз из правого верхнего угла, чтобы открыть «Пункт управления».\n" +
-                                "3. Нажмите значок «Повтор экрана» (два прямоугольника).\n" +
-                                "4. Выберите в списке «Smart Drive CarPlay».\n" +
-                                "5. Если экран вытянулся — нажмите кнопку «Целиком / Весь экран» сверху.",
-                            "1. Connect iPhone and head unit to the same Wi-Fi network (or enable Wi-Fi Hotspot on the head unit).\n" +
-                                "2. Swipe down from the top-right corner of your iPhone to open Control Center.\n" +
-                                "3. Tap Screen Mirroring.\n" +
-                                "4. Select 'Smart Drive CarPlay'.\n" +
-                                "5. Use the Fit / Crop Fill button at the top to adjust the aspect ratio."
-                        ),
-                        color = textSecondary,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(accentIndigo.copy(alpha = 0.14f))
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = "AirPlay: Smart Drive CarPlay • RTSP: ${AndroidAutoFallbackActivity.AIRPLAY_TCP_PORT} • H.264: ${UniversalMirrorEngine.AIRPLAY_MIRROR_VIDEO_PORT}",
-                            color = accentIndigo,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-            }
-        }
-
-        // Карточка быстрого подключения: QR-код + статус каналов
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = bgCard,
-            border = BorderStroke(
-                width = if (isConnected) 2.dp else 1.dp,
-                color = if (isConnected) accentGreen else accentBlue.copy(alpha = pulseAlpha)
-            )
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    if (qrBitmap != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(116.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White)
-                                .padding(6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Image(
-                                bitmap = qrBitmap.asImageBitmap(),
-                                contentDescription = "QR Mirror",
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (isConnected) Icons.Default.CheckCircle else Icons.Default.CastConnected,
-                                contentDescription = null,
-                                tint = if (isConnected) accentGreen else accentBlue,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
+                            Icon(Icons.Default.CastConnected, contentDescription = null, tint = if (isSendingScreen) accentGreen else accentBlue)
+                            Spacer(Modifier.width(8.dp))
                             Text(
-                                text = when {
-                                    env.usbTetheringIp != null -> AppStrings.tr(
-                                        "iPhone USB-модем активен",
-                                        "iPhone USB Tether Active"
-                                    )
-                                    env.usbAccessory != null -> AppStrings.tr(
-                                        "USB AOA подключён",
-                                        "USB AOA Connected"
-                                    )
-                                    activeClients > 0 -> AppStrings.tr(
-                                        "Подключено: $lastClient",
-                                        "Connected: $lastClient"
-                                    )
-                                    else -> AppStrings.tr(
-                                        "Наведите камеру телефона на QR-код",
-                                        "Scan QR Code with Phone Camera"
-                                    )
-                                },
+                                text = AppStrings.tr("Трансляция экрана телефона на ГУ", "Mirror Phone Screen to Head Unit"),
                                 color = textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
                             )
                         }
-
-                        Text(
-                            text = AppStrings.tr(
-                                "Подходит для Huawei (без Google), Honor, Xiaomi, Samsung и iPhone.",
-                                "Works on Huawei (without Google), Honor, Xiaomi, Samsung & iPhone."
-                            ),
-                            color = textSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(accentBlue.copy(alpha = 0.14f))
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = mirrorUrl,
-                                color = accentBlue,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 13.sp
-                            )
+                        OutlinedButton(onClick = {
+                            isScanning = true
+                            screenSender.discoverHeadUnits { list ->
+                                discoveredUnits = list
+                                isScanning = false
+                                list.firstOrNull()?.let { targetHuIp = it.ipAddress }
+                            }
+                        }) {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = accentBlue, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isScanning) "..." else AppStrings.tr("Найти ГУ", "Find HU"), color = accentBlue, fontSize = 12.sp)
                         }
                     }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ChannelStatusBadge(
-                        icon = Icons.Default.Usb,
-                        label = if (env.isAppleUsbCableConnected) "iPhone USB" else "USB AOA",
-                        value = when {
-                            env.usbTetheringIp != null -> AppStrings.tr("Модем OK", "Tether OK")
-                            env.isAppleUsbCableConnected -> AppStrings.tr("Кабель OK", "Cable OK")
-                            env.usbAccessory != null || env.usbDevicesCount > 0 -> AppStrings.tr(
-                                "Готов (${env.usbDevicesCount})",
-                                "Ready (${env.usbDevicesCount})"
-                            )
-                            else -> AppStrings.tr("Ожидание", "Standby")
-                        },
-                        isActive = env.isAppleUsbCableConnected || env.usbAccessory != null || env.usbDevicesCount > 0,
-                        accent = accentGreen,
-                        bgAlt = bgCardAlt,
-                        textPrimary = textPrimary,
-                        textSecondary = textSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ChannelStatusBadge(
-                        icon = Icons.Default.Wifi,
-                        label = "Wi-Fi / Web",
-                        value = if (env.isWifiOrHotspotReady) env.localIpAddress else AppStrings.tr("Выкл", "Off"),
-                        isActive = env.isWifiOrHotspotReady,
-                        accent = accentBlue,
-                        bgAlt = bgCardAlt,
-                        textPrimary = textPrimary,
-                        textSecondary = textSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ChannelStatusBadge(
-                        icon = Icons.Default.BluetoothConnected,
-                        label = "Bluetooth",
-                        value = if (env.btPhoneConnected || SettingsStore.isCarConnected) {
-                            env.connectedBtName.ifBlank { AppStrings.tr("Связан", "Paired") }
-                        } else {
-                            AppStrings.tr("Поиск", "Scan")
-                        },
-                        isActive = env.btPhoneConnected || SettingsStore.isCarConnected,
-                        accent = accentIndigo,
-                        bgAlt = bgCardAlt,
-                        textPrimary = textPrimary,
-                        textSecondary = textSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = { HotspotController.triggerHotspotToggle(context) },
-                        colors = ButtonDefaults.buttonColors(containerColor = accentBlue),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.WifiTethering, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = AppStrings.tr("Точка доступа Wi-Fi", "Wi-Fi Hotspot"),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
+                    if (discoveredUnits.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            discoveredUnits.forEach { hu ->
+                                val isSelected = targetHuIp == hu.ipAddress
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (isSelected) accentGreen.copy(alpha = 0.16f) else bgCardAlt)
+                                        .border(1.dp, if (isSelected) accentGreen else borderCol, RoundedCornerShape(12.dp))
+                                        .clickable { targetHuIp = hu.ipAddress }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("${hu.name} (${hu.ipAddress})", color = textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    if (isSelected) Icon(Icons.Default.CheckCircle, contentDescription = null, tint = accentGreen)
+                                }
+                            }
+                        }
                     }
 
-                    OutlinedButton(
-                        onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    OutlinedTextField(
+                        value = targetHuIp,
+                        onValueChange = { targetHuIp = it },
+                        label = { Text(AppStrings.tr("IP-адрес магнитолы", "Head Unit IP Address"), fontSize = 12.sp) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accentBlue,
+                            unfocusedBorderColor = borderCol,
+                            focusedTextColor = textPrimary,
+                            unfocusedTextColor = textPrimary
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (accessibilityEnabled) accentGreen.copy(alpha = 0.14f) else accentAmber.copy(alpha = 0.14f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = Icons.Default.TouchApp,
+                                contentDescription = null,
+                                tint = if (accessibilityEnabled) accentGreen else accentAmber
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = if (accessibilityEnabled) AppStrings.tr("Управление с магнитолы включено", "Touch Control Enabled")
+                                    else AppStrings.tr("Управление касаниями с ГУ выключено", "Touch Control Disabled"),
+                                    color = textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                                Text(
+                                    text = AppStrings.tr("Включите «Smart Drive» в Спецвозможностях", "Enable 'Smart Drive' in Accessibility"),
+                                    color = textSecondary,
+                                    fontSize = 11.sp
                                 )
                             }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.Wifi, contentDescription = null, tint = textPrimary, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = AppStrings.tr("Настройки Wi-Fi", "Wi-Fi Settings"),
-                            color = textPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
+                        }
+                        if (!accessibilityEnabled) {
+                            OutlinedButton(onClick = { RemoteControlAccessibilityService.openAccessibilitySettings(context) }) {
+                                Text(AppStrings.tr("Включить", "Enable"), color = accentAmber, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    Text(senderStatus, color = if (isSendingScreen) accentGreen else textSecondary, fontSize = 12.sp)
+
+                    if (!isSendingScreen) {
+                        Button(
+                            onClick = { capturePermissionLauncher.launch(screenSender.createCaptureIntent()) },
+                            colors = ButtonDefaults.buttonColors(containerColor = accentGreen),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
+                            Spacer(Modifier.width(8.dp))
+                            Text(AppStrings.tr("Начать трансляцию экрана", "Start Screen Mirroring"), color = Color.White, fontWeight = FontWeight.ExtraBold)
+                        }
+                    } else {
+                        Button(
+                            onClick = { screenSender.stopStreaming() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) {
+                            Icon(Icons.Default.Stop, contentDescription = null, tint = Color.White)
+                            Spacer(Modifier.width(8.dp))
+                            Text(AppStrings.tr("Остановить трансляцию", "Stop Screen Mirroring"), color = Color.White, fontWeight = FontWeight.ExtraBold)
+                        }
                     }
                 }
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = bgCard,
-            border = BorderStroke(1.dp, borderCol)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = AppStrings.tr(
-                        "Как подключить любой смартфон за 5 секунд:",
-                        "How to connect any smartphone in 5 seconds:"
-                    ),
-                    color = textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
-                Text(
-                    text = AppStrings.tr(
-                        "1. Huawei / Honor (без Google) и любой Android: соедините телефон и ГУ по Wi-Fi (точка доступа ГУ или телефона), откройте приложение Smart Drive Suite (PRO), введите ${env.localIpAddress} и нажмите «Транслировать экран».",
-                        "1. Huawei / Honor (no Google) & any Android: connect phone and HU via Wi-Fi (hotspot), open Smart Drive Suite (PRO), enter ${env.localIpAddress} and tap 'Start Screen Mirror'."
-                    ),
-                    color = textSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp
-                )
-                Text(
-                    text = AppStrings.tr(
-                        "2. iPhone: откройте «Пункт управления» → «Повтор экрана» и выберите «Smart Drive CarPlay» (или подключите USB-кабель с «Режимом модема»).",
-                        "2. iPhone: open Control Center → Screen Mirroring and select 'Smart Drive CarPlay' (or plug in USB cable with Personal Hotspot)."
-                    ),
-                    color = textSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp
-                )
+        AnimatedVisibility(visible = deviceRole == 0) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProjectionModeChip(
+                        title = AppStrings.tr("Авто / QR", "Auto / QR"),
+                        icon = Icons.Default.QrCode2,
+                        selected = selectedTab == CarProjectionManager.TAB_AUTO,
+                        accent = accentBlue,
+                        bgCard = bgCard,
+                        borderCol = borderCol,
+                        textPrimary = textPrimary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { selectedTab = CarProjectionManager.TAB_AUTO }
+                    )
+                    ProjectionModeChip(
+                        title = "Huawei / Android",
+                        icon = Icons.Default.PhoneAndroid,
+                        selected = selectedTab == CarProjectionManager.TAB_ANDROID_AUTO,
+                        accent = accentGreen,
+                        bgCard = bgCard,
+                        borderCol = borderCol,
+                        textPrimary = textPrimary,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            selectedTab = CarProjectionManager.TAB_ANDROID_AUTO
+                            onTriggerBtHandshake()
+                        }
+                    )
+                    ProjectionModeChip(
+                        title = "iPhone / AirPlay",
+                        icon = Icons.Default.PhoneIphone,
+                        selected = selectedTab == CarProjectionManager.TAB_CARPLAY,
+                        accent = accentIndigo,
+                        bgCard = bgCard,
+                        borderCol = borderCol,
+                        textPrimary = textPrimary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { selectedTab = CarProjectionManager.TAB_CARPLAY }
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = bgCard,
+                    border = BorderStroke(
+                        width = if (isConnected) 2.dp else 1.dp,
+                        color = if (isConnected) accentGreen else accentBlue.copy(alpha = pulseAlpha)
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            if (qrBitmap != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(112.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.White)
+                                        .padding(6.dp)
+                                ) {
+                                    Image(bitmap = qrBitmap.asImageBitmap(), contentDescription = "QR", modifier = Modifier.fillMaxSize())
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = if (activeClients > 0) AppStrings.tr("Подключено: $lastClient", "Connected: $lastClient")
+                                    else AppStrings.tr("Ожидание подключения смартфона...", "Waiting for Smartphone..."),
+                                    color = textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                                Text(mirrorUrl, color = accentBlue, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                                Text(
+                                    text = AppStrings.tr(
+                                        "Android/Huawei: экран + управление с ГУ • iPhone: только отображение экрана",
+                                        "Android/Huawei: mirror + touch • iPhone: display only"
+                                    ),
+                                    color = textSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ChannelStatusBadge(
+                                icon = Icons.Default.Usb,
+                                label = "USB",
+                                value = if (env.usbPhoneConnected) "OK" else AppStrings.tr("Нет", "Off"),
+                                isActive = env.usbPhoneConnected,
+                                accent = accentGreen,
+                                bgAlt = bgCardAlt,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ChannelStatusBadge(
+                                icon = Icons.Default.Wifi,
+                                label = "Wi-Fi",
+                                value = env.localIpAddress,
+                                isActive = env.isWifiOrHotspotReady,
+                                accent = accentBlue,
+                                bgAlt = bgCardAlt,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ChannelStatusBadge(
+                                icon = Icons.Default.BluetoothConnected,
+                                label = "BT",
+                                value = env.connectedBtName.ifBlank { "Scan" },
+                                isActive = env.btPhoneConnected || SettingsStore.isCarConnected,
+                                accent = accentIndigo,
+                                bgAlt = bgCardAlt,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = { HotspotController.triggerHotspotToggle(context) },
+                                colors = ButtonDefaults.buttonColors(containerColor = accentBlue),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.WifiTethering, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(AppStrings.tr("Точка доступа Wi-Fi", "Hotspot"), color = Color.White, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Wifi, contentDescription = null, tint = textPrimary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(AppStrings.tr("Настройки Wi-Fi", "Wi-Fi"), color = textPrimary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1429,35 +1498,17 @@ private fun ProjectionModeChip(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (selected) accent.copy(alpha = 0.16f) else bgCard,
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) accent else borderCol
-        ),
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) accent else borderCol),
+        modifier = modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) accent else textPrimary,
-                modifier = Modifier.size(16.dp)
-            )
+            Icon(icon, contentDescription = null, tint = if (selected) accent else textPrimary, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text(
-                text = title,
-                color = if (selected) accent else textPrimary,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                fontSize = 12.sp,
-                maxLines = 1
-            )
+            Text(title, color = if (selected) accent else textPrimary, fontSize = 12.sp, maxLines = 1)
         }
     }
 }
@@ -1478,36 +1529,14 @@ private fun ChannelStatusBadge(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(if (isActive) accent.copy(alpha = 0.14f) else bgAlt)
-            .border(
-                width = 1.dp,
-                color = if (isActive) accent.copy(alpha = 0.45f) else Color.Transparent,
-                shape = RoundedCornerShape(12.dp)
-            )
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (isActive) accent else textSecondary,
-                modifier = Modifier.size(14.dp)
-            )
+            Icon(icon, contentDescription = null, tint = if (isActive) accent else textSecondary, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(5.dp))
-            Text(
-                text = label,
-                color = textSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1
-            )
+            Text(label, color = textSecondary, fontSize = 11.sp, maxLines = 1)
         }
-        Text(
-            text = value,
-            color = if (isActive) accent else textPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1
-        )
+        Text(value, color = if (isActive) accent else textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
