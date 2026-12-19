@@ -44,6 +44,9 @@ object VolumeController {
     @Volatile
     private var lastWrittenTarget: Int = -1
 
+    @Volatile
+    private var initialSyncDone: Boolean = false
+
     private val fytSettingsKeys = listOf(
         "fyt_volume",
         "syu_volume",
@@ -208,25 +211,35 @@ object VolumeController {
         }
     }
 
+    /**
+     * Вызывается только один раз при холодном старте службы.
+     * Повторные вызовы при навигации по экранам или изменении настроек не дёргают громкость.
+     */
     fun applySafeStartImmediate(context: Context) {
         val maxSteps = getMaxVolumeSteps(context)
         SettingsStore.maxVolumeSteps = maxSteps
-        val currentVol = readCurrentSystemVolume(context, forceFresh = true)
-        if (SettingsStore.isSafeStartActive && currentVol > SettingsStore.safeStartVolume) {
-            val safeTarget = SettingsStore.safeStartVolume.coerceIn(0, maxSteps)
-            SettingsStore.baseVolume = safeTarget
-            SettingsStore.currentVolumeBoost = 0
-            writeSystemVolume(context, currentVol, safeTarget, showUi = false)
-            SettingsStore.save(context)
-            AppLog.i("AUDIO", "Безопасный старт применён мгновенно: $currentVol -> $safeTarget")
-        } else {
-            val clamped = currentVol.coerceIn(0, maxSteps)
-            lastAppliedVolume = clamped
-            lastObservedVolume = clamped
-            lastWrittenTarget = clamped
-            SettingsStore.baseVolume = clamped
-            SettingsStore.currentDisplayVolume = clamped
+        val currentVol = readCurrentSystemVolume(context, forceFresh = true).coerceIn(0, maxSteps)
+
+        if (!initialSyncDone) {
+            initialSyncDone = true
+            if (SettingsStore.safeStartEnabled && SettingsStore.isSafeStartActive && currentVol > SettingsStore.safeStartVolume) {
+                val safeTarget = SettingsStore.safeStartVolume.coerceIn(0, maxSteps)
+                SettingsStore.baseVolume = safeTarget
+                SettingsStore.currentVolumeBoost = 0
+                writeSystemVolume(context, currentVol, safeTarget, showUi = false)
+                SettingsStore.save(context)
+                AppLog.i("AUDIO", "Безопасный старт применён: $currentVol -> $safeTarget")
+                return
+            }
         }
+
+        // Синхронизируем трекеры без изменения текущей громкости и без перезаписи baseVolume,
+        // если система уже в актуальном состоянии
+        lastAppliedVolume = currentVol
+        lastObservedVolume = currentVol
+        lastWrittenTarget = currentVol
+        SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else currentVol
+        manualGraceUntilMs = SystemClock.elapsedRealtime() + 2_500L
     }
 
     fun pollExternalVolume(context: Context) {
@@ -241,7 +254,6 @@ object VolumeController {
             lastObservedVolume = current
             lastAppliedVolume = current
             lastWrittenTarget = current
-            SettingsStore.baseVolume = (current - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
             SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else current
             return
         }
@@ -251,7 +263,7 @@ object VolumeController {
             SettingsStore.baseVolume = newBase
             SettingsStore.isMuted = (current == 0)
             SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else current
-            manualGraceUntilMs = now + 4000L
+            manualGraceUntilMs = now + 4500L
             lastAppliedVolume = current
             lastObservedVolume = current
             lastWrittenTarget = current
@@ -287,7 +299,6 @@ object VolumeController {
                 lastAppliedVolume = explicitMcuVol
                 lastObservedVolume = explicitMcuVol
                 lastWrittenTarget = explicitMcuVol
-                SettingsStore.baseVolume = (explicitMcuVol - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
                 SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else explicitMcuVol
             }
             return
@@ -302,11 +313,11 @@ object VolumeController {
         SettingsStore.currentDisplayVolume = if (SettingsStore.isMuted) 0 else current
         SettingsStore.save(context)
 
-        manualGraceUntilMs = now + 4000L
+        manualGraceUntilMs = now + 4500L
         lastAppliedVolume = current
         lastObservedVolume = current
         lastWrittenTarget = current
-        AppLog.i("VOL", "Ручное изменение громкости: $current -> новая база=$newBase (grace 4s)")
+        AppLog.i("VOL", "Ручное изменение громкости: $current -> новая база=$newBase (grace 4.5s)")
     }
 
     private fun extractVolumeFromIntent(intent: Intent, maxSteps: Int): Int? {
@@ -385,6 +396,18 @@ object VolumeController {
         manualGraceUntilMs = SystemClock.elapsedRealtime() + 4500L
         writeSystemVolume(context, current, clamped, showUi = showUi)
         SettingsStore.save(context)
+    }
+
+    /**
+     * Временное приглушение и восстановление звука для голосового ассистента
+     * БЕЗ перезаписи SettingsStore.baseVolume и без лишнего сохранения на диск.
+     */
+    fun setDuckVolumeTemporary(context: Context, volume: Int) {
+        val maxSteps = getMaxVolumeSteps(context)
+        val current = readCurrentSystemVolume(context, forceFresh = false)
+        val clamped = volume.coerceIn(0, maxSteps)
+        manualGraceUntilMs = SystemClock.elapsedRealtime() + 3_000L
+        writeSystemVolume(context, current, clamped, showUi = false)
     }
 
     fun toggleMute(context: Context) {
@@ -561,24 +584,18 @@ object VolumeController {
     ): Int {
         val now = SystemClock.elapsedRealtime()
 
-        // 1. В течение 1400 мс после нашей записи держим целевое значение,
-        // чтобы опрос не откатывал цифру назад на устаревший ключ прошивки
         if (lastWrittenTarget in 0..targetMax && (now - lastWriteAtMs) < 1_400L) {
             return lastWrittenTarget
         }
 
-        // 2. Свежий Broadcast от самого MCU (при кручении руля или шторки ГУ)
         if (lastBroadcastMcuVolume in 0..targetMax && (now - lastBroadcastMcuAtMs) < 4_000L) {
             return lastBroadcastMcuVolume
         }
 
-        // 3. Если прошивка отдаёт полную шкалу 0..36 напрямую в STREAM_MUSIC
         if (streamMax == targetMax) {
             return streamCur
         }
 
-        // 4. Читаем ключи MCU / SystemProperties / AudioManager, НО только если они
-        // согласованы с реальным уровнем STREAM_MUSIC (защита от зависшей константы типа "8" в Settings.System!)
         readSystemPropertyInt(fytPropKeys, targetMax)?.let { propVal ->
             if (isConsistentWithStream(propVal, targetMax, streamCur, streamMax)) return propVal
         }
@@ -589,13 +606,11 @@ object VolumeController {
             if (isConsistentWithStream(sysVal, targetMax, streamCur, streamMax)) return sysVal
         }
 
-        // 5. Основной надёжный источник истины: пропорциональный перевод STREAM_MUSIC (0..15) <-> (0..36)
         return mapStreamToVirtualMax(am, targetMax, forceFresh)
     }
 
     private fun isConsistentWithStream(mcuVol: Int, mcuMax: Int, streamCur: Int, streamMax: Int): Boolean {
         if (streamMax <= 0 || mcuMax <= 0) return true
-        // Если STREAM_MUSIC прижат к 0, а mcuVol показывает > 3 — значит ключ в Settings устарел
         if (streamCur == 0 && mcuVol > 3) return false
         val expectedStream = ((mcuVol.toFloat() / mcuMax.toFloat()) * streamMax.toFloat()).roundToInt()
         return abs(expectedStream - streamCur) <= 1
