@@ -966,4 +966,47 @@ private fun VehicleStepByStepWizard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.clickable {
                                 proHintText = AppStrings.tr(
-                                    "В PRO открываются все 
+                                    "В PRO открываются все 13 типов кузова: Купе, 3-дв. хэтчбек, Пикап, Минивэн, Автодом, Тягач, Грузовик и Мотоцикл.",
+                                    "PRO unlocks all 13 body styles: Coupe, 3D Hatchback, Pickup, Minivan, Camper, Tractor Truck, Cargo Truck & Motorcycle."
+                                )
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = accentAmber,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = AppStrings.tr(
+                                    "Ещё 8 редких кузовов (Купе, Пикап, Автодом, Тягач, Мото...) — в PRO",
+                                    "8 more rare body styles (Coupe, Pickup, Camper, Truck, Moto...) in PRO"
+                                ),
+                                color = accentAmber,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (proHintText.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = accentAmber.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = proHintText,
+                    color = textPrimary,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+    }
+}
