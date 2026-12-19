@@ -32,6 +32,7 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 data class InspectorRecordItem(
     val file: File,
@@ -56,6 +57,12 @@ object ProDriveFeaturesManager {
 
     @Volatile
     private var lastAlertElapsedMs: Long = 0L
+
+    @Volatile
+    private var lastSpeedLimitAlertMs: Long = 0L
+
+    @Volatile
+    private var isSpeedLimitAlertActive: Boolean = false
 
     @Volatile
     private var duckedStepsApplied: Int = 0
@@ -90,7 +97,7 @@ object ProDriveFeaturesManager {
                     override fun onDone(utteranceId: String?) {
                         mainHandler.removeCallbacks(ttsSafetyRunnable)
                         VoiceSessionBridge.setSpeaking(false)
-                        if (utteranceId?.startsWith("msg_") == true) {
+                        if (utteranceId?.startsWith("msg_") == true || utteranceId?.startsWith("alert_") == true) {
                             restoreVolumeAfterDuck(appCtx)
                         }
                     }
@@ -99,7 +106,7 @@ object ProDriveFeaturesManager {
                     override fun onError(utteranceId: String?) {
                         mainHandler.removeCallbacks(ttsSafetyRunnable)
                         VoiceSessionBridge.setSpeaking(false)
-                        if (utteranceId?.startsWith("msg_") == true) {
+                        if (utteranceId?.startsWith("msg_") == true || utteranceId?.startsWith("alert_") == true) {
                             restoreVolumeAfterDuck(appCtx)
                         }
                     }
@@ -230,7 +237,8 @@ object ProDriveFeaturesManager {
         if (duckedStepsApplied > 0) return
         val current = VolumeController.readCurrentSystemVolume(context)
         if (current <= 3) return
-        val drop = minOf(3, current - 2)
+        val duckTarget = (current * 0.25f).roundToInt().coerceAtLeast(2)
+        val drop = (current - duckTarget).coerceAtLeast(1)
         if (drop > 0) {
             duckedStepsApplied = drop
             VolumeController.stepVolume(context, -drop, showUi = false)
@@ -280,19 +288,57 @@ object ProDriveFeaturesManager {
         return if (cleaned.length <= maxLen) cleaned else cleaned.take(maxLen).trimEnd() + "..."
     }
 
+    fun resetSpeedLimiterAlertState() {
+        isSpeedLimitAlertActive = false
+        lastSpeedLimitAlertMs = 0L
+    }
+
     fun onSpeedUpdated(context: Context, speedKmh: Int) {
         val now = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+
+        // 1. Голосовой лимитатор скорости (срабатывает при достижении лимит + допустимый порог)
         if (SettingsStore.isProActive && SettingsStore.speedLimiterEnabled) {
+            val baseLimit = SettingsStore.speedLimitKmh.coerceIn(20, 180)
             val offset = SettingsStore.speedLimitOffsetKmh.coerceIn(0, 40)
-            val warnLimit = SettingsStore.speedLimitKmh + offset
+            val warnLimit = baseLimit + offset
+
             if (speedKmh >= warnLimit) {
-                AppLog.w(
-                    "PRO-LIMIT",
-                    "Превышение порога лимитатора: $speedKmh км/ч (лимит ${SettingsStore.speedLimitKmh} + $offset)"
-                )
+                val shouldAnnounce = !isSpeedLimitAlertActive || (nowElapsed - lastSpeedLimitAlertMs) >= 15_000L
+                if (shouldAnnounce && !VoiceSessionBridge.isSpeaking && !SettingsStore.isInspectorRecordingNow) {
+                    isSpeedLimitAlertActive = true
+                    lastSpeedLimitAlertMs = nowElapsed
+                    AppLog.w(
+                        "PRO-LIMIT",
+                        "Превышение порога лимитатора: $speedKmh км/ч (порог $warnLimit = $baseLimit + $offset)"
+                    )
+                    duckVolumeForAnnouncement(context)
+                    val alertPhrase = if (offset > 0) {
+                        AppStrings.tr(
+                            "Внимание! Превышение скорости: $speedKmh километров в час при лимите $baseLimit.",
+                            "Attention! Speed limit exceeded: $speedKmh kilometers per hour, limit is $baseLimit."
+                        )
+                    } else {
+                        AppStrings.tr(
+                            "Внимание! Скорость $speedKmh километров в час. Сбавьте скорость.",
+                            "Attention! Speed is $speedKmh kilometers per hour. Slow down."
+                        )
+                    }
+                    speakText(
+                        context = context,
+                        text = alertPhrase,
+                        forceSpeak = true,
+                        utteranceId = "alert_speed_${System.currentTimeMillis()}"
+                    )
+                }
+            } else if (speedKmh <= (warnLimit - 3).coerceAtLeast(0)) {
+                isSpeedLimitAlertActive = false
             }
+        } else {
+            isSpeedLimitAlertActive = false
         }
 
+        // 2. Детектор длительной парковки
         if (!SettingsStore.isProActive || !SettingsStore.parkingGuardEnabled) {
             SettingsStore.parkingGuardLastMoveMs = now
             SettingsStore.parkingGuardAlertSent = false
@@ -314,13 +360,15 @@ object ProDriveFeaturesManager {
         if (idleMs >= 45_000L && !SettingsStore.parkingGuardAlertSent) {
             SettingsStore.parkingGuardAlertSent = true
             AppLog.w("PRO-GUARD", "Обнаружена длительная стоянка (45+ сек) при включённом Детекторе парковки")
+            duckVolumeForAnnouncement(context)
             speakText(
                 context,
                 AppStrings.tr(
                     "Внимание! Машина стоит на месте. Проверьте ручной тормоз и выключение фар.",
                     "Attention! Vehicle is stationary. Check handbrake and headlights."
                 ),
-                forceSpeak = true
+                forceSpeak = true,
+                utteranceId = "alert_park_${System.currentTimeMillis()}"
             )
         }
     }
@@ -335,13 +383,15 @@ object ProDriveFeaturesManager {
             return
         }
         AppLog.w("PRO-CAM", "Экстренный запуск фиксации инспектора: $reason")
+        duckVolumeForAnnouncement(context)
         speakText(
             context,
             AppStrings.tr(
                 "Включаю экстренную запись инспектора.",
                 "Starting emergency inspector recording."
             ),
-            forceSpeak = true
+            forceSpeak = true,
+            utteranceId = "alert_rec_${System.currentTimeMillis()}"
         )
         val intent = Intent(context, SmartDriveService::class.java).apply {
             action = SmartDriveService.ACTION_START_INSPECTOR_RECORD
@@ -611,10 +661,12 @@ object ProDriveFeaturesManager {
             outFile.writeText(csvContent, Charsets.UTF_8)
             AppLog.i("PRO-BLACKBOX", "Трек чёрного ящика сохранён: ${outFile.name}")
 
+            duckVolumeForAnnouncement(context)
             speakText(
                 context,
                 AppStrings.tr("Трек чёрного ящика сохранён.", "Black box track exported."),
-                forceSpeak = true
+                forceSpeak = true,
+                utteranceId = "alert_bb_${System.currentTimeMillis()}"
             )
 
             if (shareImmediately) {
