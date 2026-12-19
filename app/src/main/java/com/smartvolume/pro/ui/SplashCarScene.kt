@@ -1,6 +1,8 @@
 package com.smartvolume.pro.ui
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -19,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,10 +29,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,12 +57,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.HardwareInfo
+import com.smartvolume.pro.data.SettingsStore
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 
 @Composable
@@ -68,97 +74,206 @@ fun SplashOverlayScreen(
     context: Context,
     onDismiss: () -> Unit
 ) {
+    val versionTag = remember(context) {
+        runCatching {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
+            val v = info.versionName?.trim().orEmpty()
+            if (v.isNotEmpty()) "v. $v" else "v. 3.0"
+        }.getOrDefault("v. 3.0")
+    }
+
+    val bootProgress = remember { Animatable(0f) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            bootProgress.snapTo(0f)
+            bootProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 2550, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(),
-        exit = fadeOut(animationSpec = tween(durationMillis = 360))
+        enter = fadeIn(animationSpec = tween(220)),
+        exit = fadeOut(animationSpec = tween(420))
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFF02040A),
-                            Color(0xFF071022),
-                            Color(0xFF040812)
-                        )
-                    )
-                )
+                .background(Color(0xFF02040A))
                 .clickable { onDismiss() }
         ) {
+            // Полноэкранная 3D-сцена ночного автобана
+            CinematicNightAutobahnScene(
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Верхний HUD-блок бренда и телеметрии запуска
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding(),
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // Эмблема с живым эквалайзером
+                    LiveEqualizerEmblem()
+
+                    Column(horizontalAlignment = Alignment.Start) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "SMART DRIVE SUITE",
+                                color = Color.White,
+                                fontSize = 23.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 1.4.sp
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0xFF38BDF8).copy(alpha = 0.20f),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    Color(0xFF38BDF8).copy(alpha = 0.65f)
+                                )
+                            ) {
+                                Text(
+                                    text = if (SettingsStore.isProActive) "$versionTag PRO" else versionTag,
+                                    color = Color(0xFF7DD3FC),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(2.dp))
+
+                        Text(
+                            text = HardwareInfo.getPlatformSummary(context),
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // Индикатор инициализации систем автомобиля
+                val p = bootProgress.value
+                val stageText = when {
+                    p < 0.35f -> AppStrings.tr("Инициализация аудиошины MCU...", "Initializing MCU audio bus...")
+                    p < 0.72f -> AppStrings.tr("Калибровка GPS и нейросети голоса...", "Calibrating GPS & voice engine...")
+                    else -> AppStrings.tr("Системы кокпита готовы к движению", "Cockpit systems ready")
+                }
+
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(0.40f)
-                        .padding(horizontal = 24.dp, vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                    modifier = Modifier.width(300.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(72.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        Color(0xFF38BDF8).copy(alpha = 0.34f),
-                                        Color(0xFF1E3A8A).copy(alpha = 0.16f)
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(p.coerceIn(0.05f, 1f))
+                                .height(3.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        colors = listOf(
+                                            Color(0xFF0284C7),
+                                            Color(0xFF38BDF8),
+                                            Color(0xFF34D399)
+                                        )
                                     )
                                 )
-                            )
-                            .border(1.8.dp, Color(0xFF38BDF8), RoundedCornerShape(22.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.VolumeUp,
-                            contentDescription = "Logo",
-                            tint = Color(0xFF7DD3FC),
-                            modifier = Modifier.size(38.dp)
                         )
                     }
-
-                    Spacer(Modifier.height(10.dp))
-
+                    Spacer(Modifier.height(5.dp))
                     Text(
-                        text = "Smart Drive Suite",
-                        color = Color.White,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        text = stageText,
+                        color = Color(0xFF7DD3FC).copy(alpha = 0.85f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center
                     )
-
-                    Spacer(Modifier.height(3.dp))
-
-                    Text(
-                        text = "v. 2.0",
-                        color = Color(0xFF38BDF8),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Spacer(Modifier.height(5.dp))
-
-                    Text(
-                        text = HardwareInfo.getPlatformSummary(context),
-                        color = Color(0xFF94A3B8),
-                        fontSize = 12.sp,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
+            }
+        }
+    }
+}
 
-                RealisticNightHighwayScene(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(0.60f)
+@Composable
+private fun LiveEqualizerEmblem() {
+    val infinite = rememberInfiniteTransition(label = "splash_eq")
+    val phase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "eq_phase"
+    )
+
+    Box(
+        modifier = Modifier
+            .size(54.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF0F294A),
+                        Color(0xFF071326)
+                    )
+                )
+            )
+            .border(
+                width = 1.4.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF7DD3FC), Color(0xFF0284C7))
+                ),
+                shape = RoundedCornerShape(16.dp)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(30.dp)) {
+            val bars = 5
+            val barW = size.width / (bars * 1.85f)
+            val gap = (size.width - barW * bars) / (bars - 1)
+            for (i in 0 until bars) {
+                val wave = 0.35f + 0.65f * ((sin(phase + i * 1.15f) + 1f) * 0.5f)
+                val barH = size.height * wave
+                val x = i * (barW + gap)
+                val y = (size.height - barH) * 0.5f
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color(0xFFE0F2FE), Color(0xFF38BDF8))
+                    ),
+                    topLeft = Offset(x, y),
+                    size = Size(barW, barH),
+                    cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f)
                 )
             }
         }
@@ -166,48 +281,44 @@ fun SplashOverlayScreen(
 }
 
 @Composable
-fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
-    val infiniteTransition = rememberInfiniteTransition(label = "realistic_highway_loop")
+fun CinematicNightAutobahnScene(modifier: Modifier = Modifier) {
+    val infiniteTransition = rememberInfiniteTransition(label = "cinematic_autobahn_loop")
 
-    // Быстрое движение асфальта и фонарных столбов (передний/средний план)
     val roadProgress by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 480, easing = LinearEasing),
+            animation = tween(durationMillis = 440, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "road_progress"
     )
 
-    // Средний параллакс: эстакады и пригородные огни
     val midCityProgress by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3200, easing = LinearEasing),
+            animation = tween(durationMillis = 3600, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "mid_city_progress"
     )
 
-    // Дальний параллакс: небоскрёбы мегаполиса на горизонте
     val farSkylineProgress by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 6800, easing = LinearEasing),
+            animation = tween(durationMillis = 8200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "far_skyline_progress"
     )
 
-    // Вращение колёс и лёгкая работа подвески на стыках трассы
     val wheelAngleDeg by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 390, easing = LinearEasing),
+            animation = tween(durationMillis = 340, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "wheel_rotation"
@@ -217,13 +328,12 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 480, easing = LinearEasing),
+            animation = tween(durationMillis = 440, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "suspension_bounce"
     )
 
-    // Таймлайн двойного моргания дальним светом (как приветствие на трассе)
     val blinkTimeline = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         blinkTimeline.animateTo(
@@ -238,28 +348,29 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
         return exp(-d * d)
     }
 
-    val flash1 = gaussianPulse(center = 0.30f, width = 0.048f) * 0.92f
-    val flash2 = gaussianPulse(center = 0.50f, width = 0.062f) * 1.0f
+    val flash1 = gaussianPulse(center = 0.28f, width = 0.045f) * 0.92f
+    val flash2 = gaussianPulse(center = 0.48f, width = 0.060f) * 1.0f
     val blinkIntensity = max(flash1, flash2).coerceIn(0f, 1f)
-    val carAccelerationShift = (sin(t * PI.toFloat()) * 14f)
+    val carAccelerationShift = (sin(t * PI.toFloat()) * 18f)
 
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         if (w <= 10f || h <= 10f) return@Canvas
 
-        val horizonY = h * 0.25f
-        val roadTopY = h * 0.35f
-        val roadBotY = h * 0.87f
-        val roadHeight = (roadBotY - roadTopY).coerceAtLeast(24f)
+        val horizonY = h * 0.44f
+        val roadTopY = h * 0.52f
+        val roadBotY = h * 0.91f
+        val roadHeight = (roadBotY - roadTopY).coerceAtLeast(36f)
 
-        // 1. НОЧНОЕ НЕБО И АТМОСФЕРНОЕ ЗАРЕВО МЕГАПОЛИСА
+        // 1. ГЛУБОКОЕ НОЧНОЕ НЕБО И АТМОСФЕРНОЕ ЗАРЕВО МЕГАПОЛИСА
         drawRect(
             brush = Brush.verticalGradient(
                 colors = listOf(
-                    Color(0xFF02040A),
-                    Color(0xFF071126),
-                    Color(0xFF0D2144)
+                    Color(0xFF010308),
+                    Color(0xFF040A17),
+                    Color(0xFF091936),
+                    Color(0xFF0E2954)
                 ),
                 startY = 0f,
                 endY = roadTopY
@@ -268,36 +379,47 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             size = Size(w, roadTopY)
         )
 
-        // Мягкое ночное свечение города на горизонте
+        // Звёзды в верхней части неба
+        for (s in 0 until 28) {
+            val sx = ((s * 173 + 41) % 1000) / 1000f * w
+            val sy = ((s * 97 + 19) % 1000) / 1000f * (horizonY * 0.65f)
+            val alpha = 0.22f + ((s % 5) * 0.12f)
+            drawCircle(
+                color = Color(0xFFE0F2FE).copy(alpha = alpha),
+                radius = (0.8f + (s % 3) * 0.45f).dp.toPx(),
+                center = Offset(sx, sy)
+            )
+        }
+
+        // Рассеянное свечение города на горизонте
         drawRect(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color(0xFF1D4ED8).copy(alpha = 0.26f),
-                    Color(0xFF0EA5E9).copy(alpha = 0.14f + blinkIntensity * 0.08f),
+                    Color(0xFF2563EB).copy(alpha = 0.30f),
+                    Color(0xFF0EA5E9).copy(alpha = 0.16f + blinkIntensity * 0.10f),
                     Color.Transparent
                 ),
-                center = Offset(w * 0.55f, horizonY),
-                radius = max(w * 0.65f, h * 0.45f)
+                center = Offset(w * 0.62f, horizonY),
+                radius = max(w * 0.72f, h * 0.48f)
             ),
             topLeft = Offset.Zero,
             size = Size(w, roadTopY)
         )
 
-        // 2. ДАЛЬНИЙ ПЛАН: МЕГАПОЛИС С СВЕТЯЩИМИСЯ ОКНАМИ И АВИАЦИОННЫМИ ОГНЯМИ
-        val farBlockW = 54.dp.toPx()
+        // 2. ДАЛЬНИЙ ПЛАН: СИЛУЭТ МЕГАПОЛИСА С ОКНАМИ И МАЯЧКАМИ
+        val farBlockW = 58.dp.toPx()
         val farCount = (w / farBlockW).toInt() + 4
         val farShift = farSkylineProgress * farBlockW
         for (i in 0 until farCount) {
             val bx = i * farBlockW - farShift
-            val seed = (i * 29 + 7) % 7
-            val bh = h * (0.06f + seed * 0.022f)
-            val bw = farBlockW * (0.72f + (seed % 3) * 0.10f)
+            val seed = (i * 31 + 11) % 8
+            val bh = h * (0.05f + seed * 0.018f)
+            val bw = farBlockW * (0.70f + (seed % 3) * 0.11f)
             val bTop = horizonY - bh
 
-            // Силуэт небоскрёба
             drawRect(
                 brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFF0B172E), Color(0xFF060D1C)),
+                    colors = listOf(Color(0xFF0A162C), Color(0xFF040914)),
                     startY = bTop,
                     endY = roadTopY
                 ),
@@ -305,69 +427,65 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
                 size = Size(bw, bh + (roadTopY - horizonY))
             )
 
-            // Тонкая неоновая грань крыши
             drawLine(
-                color = Color(0xFF38BDF8).copy(alpha = 0.25f),
+                color = Color(0xFF38BDF8).copy(alpha = 0.28f),
                 start = Offset(bx, bTop),
                 end = Offset(bx + bw, bTop),
                 strokeWidth = 1.dp.toPx()
             )
 
-            // Ряды светящихся окон в высотках
-            val rows = (bh / 7.dp.toPx()).toInt().coerceIn(2, 8)
-            val cols = 3
+            val rows = (bh / 6.5.dp.toPx()).toInt().coerceIn(2, 9)
             for (r in 1 until rows) {
-                for (c in 0 until cols) {
+                for (c in 0 until 3) {
                     if ((i + r * 3 + c) % 3 == 0) {
                         val winColor = if ((i + r) % 4 == 0) {
-                            Color(0xFFFDE68A).copy(alpha = 0.45f)
+                            Color(0xFFFDE68A).copy(alpha = 0.46f)
                         } else {
-                            Color(0xFF7DD3FC).copy(alpha = 0.35f)
+                            Color(0xFF7DD3FC).copy(alpha = 0.34f)
                         }
                         drawRect(
                             color = winColor,
                             topLeft = Offset(
                                 bx + 5.dp.toPx() + c * (bw / 3.4f),
-                                bTop + r * 6.5.dp.toPx()
+                                bTop + r * 6.dp.toPx()
                             ),
-                            size = Size(3.5.dp.toPx(), 2.2.dp.toPx())
+                            size = Size(3.2.dp.toPx(), 2.dp.toPx())
                         )
                     }
                 }
             }
 
-            // Красный сигнальный маячок на высоких башнях
-            if (seed >= 5) {
+            if (seed >= 6) {
                 drawCircle(
-                    color = Color(0xFFEF4444).copy(alpha = 0.85f),
+                    color = Color(0xFFEF4444).copy(alpha = 0.90f),
                     radius = 1.8.dp.toPx(),
                     center = Offset(bx + bw * 0.5f, bTop - 2.dp.toPx())
                 )
             }
         }
 
-        // 3. СРЕДНИЙ ПЛАН: СИЛУЭТЫ МОСТОВ И ЗДАНИЙ ПОБЛИЖЕ
-        val midBlockW = 92.dp.toPx()
+        // 3. СРЕДНИЙ ПЛАН: ЭСТАКАДЫ И ПРИГОРОДНЫЕ КОНСТРУКЦИИ
+        val midBlockW = 104.dp.toPx()
         val midCount = (w / midBlockW).toInt() + 4
         val midShift = midCityProgress * midBlockW
         for (i in 0 until midCount) {
             val mx = i * midBlockW - midShift
-            val mh = h * (0.03f + ((i * 19) % 4) * 0.015f)
+            val mh = h * (0.025f + ((i * 17) % 4) * 0.012f)
             drawRect(
-                color = Color(0xFF050A14).copy(alpha = 0.92f),
+                color = Color(0xFF040812).copy(alpha = 0.94f),
                 topLeft = Offset(mx, roadTopY - mh),
                 size = Size(midBlockW * 0.88f, mh)
             )
         }
 
-        // 4. МОКРЫЙ АСФАЛЬТ ШОССЕ С РЕАЛИСТИЧНОЙ ТЕКСТУРОЙ И ЗЕРКАЛЬНЫМИ БЛИКАМИ
+        // 4. МОКРОЕ ПОЛОТНО АВТОБАНА С РЕАЛИСТИЧНЫМ ЗЕРКАЛЬНЫМ ОТРАЖЕНИЕМ
         drawRect(
             brush = Brush.verticalGradient(
                 colors = listOf(
-                    Color(0xFF080F1E),
-                    Color(0xFF111D35),
-                    Color(0xFF0B1426),
-                    Color(0xFF060B16)
+                    Color(0xFF060C1A),
+                    Color(0xFF0F1C36),
+                    Color(0xFF0A1326),
+                    Color(0xFF040812)
                 ),
                 startY = roadTopY,
                 endY = roadBotY
@@ -376,10 +494,10 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             size = Size(w, roadHeight)
         )
 
-        // Ближняя обочина за отбойником
+        // Ближняя обочина
         drawRect(
             brush = Brush.verticalGradient(
-                colors = listOf(Color(0xFF070C18), Color(0xFF03050B)),
+                colors = listOf(Color(0xFF050A14), Color(0xFF020409)),
                 startY = roadBotY,
                 endY = h
             ),
@@ -387,10 +505,10 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             size = Size(w, h - roadBotY)
         )
 
-        // Дальний металлический отбойник
+        // Металлический отбойник
         val guardrailY = roadTopY - 6.dp.toPx()
         drawLine(
-            color = Color(0xFF38BDF8).copy(alpha = 0.65f),
+            color = Color(0xFF38BDF8).copy(alpha = 0.70f),
             start = Offset(0f, guardrailY),
             end = Offset(w, guardrailY),
             strokeWidth = 2.dp.toPx()
@@ -402,14 +520,13 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             strokeWidth = 2.dp.toPx()
         )
 
-        // 5. ПРОНОСЯЩИЕСЯ ФОНАРНЫЕ СТОЛБЫ И СВЕТОВЫЕ ПЯТНА НА МОКРОМ АСФАЛЬТЕ
-        val polePeriod = 135.dp.toPx()
+        // 5. ФОНАРНЫЕ МАЧТЫ И СВЕТОВЫЕ КОНУСЫ НА МОКРОМ АСФАЛЬТЕ
+        val polePeriod = 148.dp.toPx()
         val poleCount = (w / polePeriod).toInt() + 4
         val poleShift = roadProgress * polePeriod
         for (i in 0 until poleCount) {
             val px = i * polePeriod - poleShift
 
-            // Стойка отбойника
             drawLine(
                 color = Color(0xFF475569),
                 start = Offset(px, guardrailY),
@@ -417,11 +534,10 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
                 strokeWidth = 2.dp.toPx()
             )
 
-            // Фонарный столб с изогнутым кронштейном
-            val poleTopY = roadTopY - h * 0.23f
-            val lampX = px + 10.dp.toPx()
+            val poleTopY = roadTopY - h * 0.19f
+            val lampX = px + 11.dp.toPx()
             drawLine(
-                color = Color(0xFF334155).copy(alpha = 0.85f),
+                color = Color(0xFF334155).copy(alpha = 0.88f),
                 start = Offset(px, roadTopY),
                 end = Offset(px, poleTopY),
                 strokeWidth = 2.4.dp.toPx()
@@ -434,28 +550,26 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
                 cap = StrokeCap.Round
             )
 
-            // Конус света от уличного фонаря
             val conePath = Path().apply {
                 moveTo(lampX - 2.dp.toPx(), poleTopY)
                 lineTo(lampX + 2.dp.toPx(), poleTopY)
-                lineTo(lampX + 38.dp.toPx(), roadTopY + roadHeight * 0.42f)
-                lineTo(lampX - 34.dp.toPx(), roadTopY + roadHeight * 0.42f)
+                lineTo(lampX + 42.dp.toPx(), roadTopY + roadHeight * 0.44f)
+                lineTo(lampX - 38.dp.toPx(), roadTopY + roadHeight * 0.44f)
                 close()
             }
             drawPath(
                 path = conePath,
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFFBAE6FD).copy(alpha = 0.22f),
+                        Color(0xFFBAE6FD).copy(alpha = 0.24f),
                         Color(0xFF38BDF8).copy(alpha = 0.06f),
                         Color.Transparent
                     ),
                     startY = poleTopY,
-                    endY = roadTopY + roadHeight * 0.42f
+                    endY = roadTopY + roadHeight * 0.44f
                 )
             )
 
-            // Яркий LED-светильник
             drawCircle(
                 color = Color.White,
                 radius = 2.4.dp.toPx(),
@@ -463,70 +577,68 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFF7DD3FC).copy(alpha = 0.65f), Color.Transparent),
+                    colors = listOf(Color(0xFF7DD3FC).copy(alpha = 0.70f), Color.Transparent),
                     center = Offset(lampX, poleTopY - 1.dp.toPx()),
-                    radius = 12.dp.toPx()
+                    radius = 13.dp.toPx()
                 ),
-                radius = 12.dp.toPx(),
+                radius = 13.dp.toPx(),
                 center = Offset(lampX, poleTopY - 1.dp.toPx())
             )
 
-            // Отражение фонаря в мокром асфальте
+            // Отражение фонаря на мокром покрытии
             drawOval(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color(0xFF38BDF8).copy(alpha = 0.16f),
+                        Color(0xFF38BDF8).copy(alpha = 0.18f),
                         Color.Transparent
                     ),
                     center = Offset(lampX, roadTopY + roadHeight * 0.22f),
-                    radius = 34.dp.toPx()
+                    radius = 36.dp.toPx()
                 ),
-                topLeft = Offset(lampX - 34.dp.toPx(), roadTopY + roadHeight * 0.12f),
-                size = Size(68.dp.toPx(), roadHeight * 0.20f)
+                topLeft = Offset(lampX - 36.dp.toPx(), roadTopY + roadHeight * 0.12f),
+                size = Size(72.dp.toPx(), roadHeight * 0.22f)
             )
         }
 
-        // 6. ДОРОЖНАЯ РАЗМЕТКА И СКОРОСТНЫЕ ПОТОКИ ВОЗДУХА
-        val laneDividerY = roadTopY + roadHeight * 0.45f
-        val dashPeriod = 96.dp.toPx()
-        val dashLength = 48.dp.toPx()
+        // 6. ДОРОЖНАЯ РАЗМЕТКА И АЭРОДИНАМИЧЕСКИЕ ПОТОКИ
+        val laneDividerY = roadTopY + roadHeight * 0.46f
+        val dashPeriod = 104.dp.toPx()
+        val dashLength = 52.dp.toPx()
         val dashCount = (w / dashPeriod).toInt() + 4
         val dashShift = roadProgress * dashPeriod
 
         for (i in 0 until dashCount) {
             val dx1 = i * dashPeriod - dashShift
             drawLine(
-                color = Color(0xFFE0F2FE).copy(alpha = 0.78f),
+                color = Color(0xFFE0F2FE).copy(alpha = 0.82f),
                 start = Offset(dx1, laneDividerY),
                 end = Offset(dx1 + dashLength, laneDividerY),
-                strokeWidth = 3.5.dp.toPx(),
+                strokeWidth = 3.6.dp.toPx(),
                 cap = StrokeCap.Round
             )
         }
 
-        // Тонкие полосы движения воздуха / мокрого асфальта
-        val streakPeriod = 145.dp.toPx()
-        val streakShift = ((roadProgress * 1.4f) % 1f) * streakPeriod
+        val streakPeriod = 150.dp.toPx()
+        val streakShift = ((roadProgress * 1.45f) % 1f) * streakPeriod
         val streakCount = (w / streakPeriod).toInt() + 4
         for (i in 0 until streakCount) {
             val sx = i * streakPeriod - streakShift
             drawLine(
-                color = Color(0xFF38BDF8).copy(alpha = 0.22f),
+                color = Color(0xFF38BDF8).copy(alpha = 0.24f),
                 start = Offset(sx, roadTopY + roadHeight * 0.20f),
-                end = Offset(sx + 34.dp.toPx(), roadTopY + roadHeight * 0.20f),
-                strokeWidth = 1.5.dp.toPx(),
+                end = Offset(sx + 38.dp.toPx(), roadTopY + roadHeight * 0.20f),
+                strokeWidth = 1.6.dp.toPx(),
                 cap = StrokeCap.Round
             )
             drawLine(
-                color = Color(0xFF38BDF8).copy(alpha = 0.25f),
-                start = Offset(sx + 60.dp.toPx(), roadTopY + roadHeight * 0.80f),
-                end = Offset(sx + 28.dp.toPx(), roadTopY + roadHeight * 0.80f),
+                color = Color(0xFF38BDF8).copy(alpha = 0.28f),
+                start = Offset(sx + 64.dp.toPx(), roadTopY + roadHeight * 0.82f),
+                end = Offset(sx + 28.dp.toPx(), roadTopY + roadHeight * 0.82f),
                 strokeWidth = 2.dp.toPx(),
                 cap = StrokeCap.Round
             )
         }
 
-        // Ближняя сплошная линия со светоотражателями (катафотами)
         drawLine(
             brush = Brush.horizontalGradient(
                 colors = listOf(
@@ -539,48 +651,36 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             end = Offset(w, roadBotY),
             strokeWidth = 2.8.dp.toPx()
         )
-        val reflectorPeriod = 72.dp.toPx()
-        val reflectorShift = roadProgress * reflectorPeriod
-        val reflectorCount = (w / reflectorPeriod).toInt() + 4
-        for (i in 0 until reflectorCount) {
-            val rx = i * reflectorPeriod - reflectorShift
-            drawRoundRect(
-                color = Color(0xFF38BDF8).copy(alpha = 0.65f),
-                topLeft = Offset(rx, roadBotY + 5.dp.toPx()),
-                size = Size(14.dp.toPx(), 3.dp.toPx()),
-                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-            )
-        }
 
-        // 7. ДЕТАЛИЗИРОВАННЫЙ 3D-АВТОМОБИЛЬ В РАКУРСЕ 3/4
-        val u = min(w * 0.35f, roadHeight * 0.90f)
-        val bounceY = sin(suspensionPhase) * (1.6.dp.toPx())
+        // 7. ДЕТАЛИЗИРОВАННЫЙ 3D-ФАСТБЭК В РАКУРСЕ 3/4
+        val u = min(w * 0.34f, roadHeight * 0.94f)
+        val bounceY = sin(suspensionPhase) * (1.5.dp.toPx())
         val cx = w * 0.40f + carAccelerationShift
-        val cy = roadTopY + roadHeight * 0.54f + bounceY
+        val cy = roadTopY + roadHeight * 0.55f + bounceY
 
         fun pt(dx: Float, dy: Float): Offset = Offset(cx + dx * u, cy + dy * u)
 
-        // Неоновая подсветка днища и густая тень на мокром асфальте
+        // Неоновое свечение под днищем и глубокая тень на мокром асфальте
         drawOval(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color(0xFF38BDF8).copy(alpha = 0.42f + blinkIntensity * 0.25f),
-                    Color(0xFF0284C7).copy(alpha = 0.16f),
+                    Color(0xFF38BDF8).copy(alpha = 0.46f + blinkIntensity * 0.26f),
+                    Color(0xFF0284C7).copy(alpha = 0.18f),
                     Color.Transparent
                 ),
                 center = pt(0.05f, 0.29f),
-                radius = 1.32f * u
+                radius = 1.35f * u
             ),
-            topLeft = pt(-1.24f, 0.08f),
-            size = Size(2.58f * u, 0.44f * u)
+            topLeft = pt(-1.26f, 0.08f),
+            size = Size(2.62f * u, 0.45f * u)
         )
         drawOval(
-            color = Color(0xFF010409).copy(alpha = 0.94f),
+            color = Color(0xFF010409).copy(alpha = 0.95f),
             topLeft = pt(-1.10f, 0.14f),
             size = Size(2.26f * u, 0.26f * u)
         )
 
-        // Дальнее переднее колесо
+        // Дальнее колесо
         drawDetailedWheel(
             center = pt(0.98f, 0.19f),
             rx = 0.10f * u,
@@ -589,7 +689,7 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             isNearSide = false
         )
 
-        // Аэродинамический силуэт кузова фастбэка
+        // Кузов фастбэка
         val bodyPath = Path().apply {
             moveTo(pt(-1.05f, 0.17f).x, pt(-1.05f, 0.17f).y)
             lineTo(pt(-1.09f, -0.05f).x, pt(-1.09f, -0.05f).y)
@@ -616,15 +716,14 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             close()
         }
 
-        // Металлик-градиент кузова
         drawPath(
             path = bodyPath,
             brush = Brush.linearGradient(
                 colors = listOf(
-                    Color(0xFF0B1E38),
-                    Color(0xFF1E40AF),
+                    Color(0xFF0A1D38),
+                    Color(0xFF1D4ED8),
                     Color(0xFF0284C7),
-                    Color(0xFF091326)
+                    Color(0xFF081224)
                 ),
                 start = pt(-1.05f, -0.46f),
                 end = pt(1.12f, 0.26f)
@@ -650,8 +749,8 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             path = hoodRoofGloss,
             brush = Brush.linearGradient(
                 colors = listOf(
-                    Color(0xFFBAE6FD).copy(alpha = 0.62f),
-                    Color(0xFF38BDF8).copy(alpha = 0.26f),
+                    Color(0xFFBAE6FD).copy(alpha = 0.65f),
+                    Color(0xFF38BDF8).copy(alpha = 0.28f),
                     Color.Transparent
                 ),
                 start = pt(-0.40f, -0.46f),
@@ -659,7 +758,7 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             )
         )
 
-        // Лобовое стекло с отражением уличных фонарей
+        // Лобовое стекло с отражением фонарей
         val windshieldPath = Path().apply {
             moveTo(pt(-0.14f, -0.40f).x, pt(-0.14f, -0.40f).y)
             lineTo(pt(0.29f, -0.38f).x, pt(0.29f, -0.38f).y)
@@ -686,9 +785,9 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             lineTo(pt(0.29f, -0.14f).x, pt(0.29f, -0.14f).y)
             close()
         }
-        drawPath(path = glassFlare, color = Color.White.copy(alpha = 0.22f))
+        drawPath(path = glassFlare, color = Color.White.copy(alpha = 0.24f))
 
-        // Боковое остекление и центральная стойка
+        // Боковое остекление
         val sideWindowPath = Path().apply {
             moveTo(pt(-0.66f, -0.38f).x, pt(-0.66f, -0.38f).y)
             lineTo(pt(-0.22f, -0.40f).x, pt(-0.22f, -0.40f).y)
@@ -711,12 +810,12 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             strokeWidth = 3.5.dp.toPx()
         )
 
-        // Плечевая выштамповка кузова и дверные ручки
+        // Плечевая выштамповка
         drawLine(
             brush = Brush.horizontalGradient(
                 colors = listOf(
-                    Color(0xFF38BDF8).copy(alpha = 0.40f),
-                    Color(0xFFBAE6FD).copy(alpha = 0.95f),
+                    Color(0xFF38BDF8).copy(alpha = 0.42f),
+                    Color(0xFFBAE6FD).copy(alpha = 0.96f),
                     Color(0xFF38BDF8).copy(alpha = 0.45f)
                 )
             ),
@@ -726,25 +825,25 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             cap = StrokeCap.Round
         )
 
-        // Задний светодиодный фонарь с красным шлейфом
+        // Задний LED-фонарь с красным шлейфом
         drawLine(
             color = Color(0xFFEF4444),
             start = pt(-1.06f, -0.05f),
             end = pt(-0.93f, -0.08f),
-            strokeWidth = 3.2.dp.toPx(),
+            strokeWidth = 3.4.dp.toPx(),
             cap = StrokeCap.Round
         )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color(0xFFEF4444).copy(alpha = 0.45f), Color.Transparent),
+                colors = listOf(Color(0xFFEF4444).copy(alpha = 0.50f), Color.Transparent),
                 center = pt(-1.02f, -0.06f),
-                radius = 0.16f * u
+                radius = 0.18f * u
             ),
-            radius = 0.16f * u,
+            radius = 0.18f * u,
             center = pt(-1.02f, -0.06f)
         )
 
-        // Боковое зеркало с повторителем поворотника
+        // Зеркало с поворотником
         drawRoundRect(
             color = Color(0xFF1E3A8A),
             topLeft = pt(0.06f, -0.18f),
@@ -770,18 +869,17 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
         drawPath(path = grillePath, color = Color(0xFF040710))
         drawPath(
             path = grillePath,
-            color = Color(0xFF38BDF8).copy(alpha = 0.75f),
+            color = Color(0xFF38BDF8).copy(alpha = 0.78f),
             style = Stroke(width = 1.6.dp.toPx(), join = StrokeJoin.Round)
         )
 
-        // Контур кузова
         drawPath(
             path = bodyPath,
-            color = Color(0xFF38BDF8).copy(alpha = 0.60f),
+            color = Color(0xFF38BDF8).copy(alpha = 0.65f),
             style = Stroke(width = 1.4.dp.toPx(), join = StrokeJoin.Round)
         )
 
-        // Ближние колёса с вращающимися дисками и суппортами
+        // Ближние колёса
         drawDetailedWheel(
             center = pt(-0.72f, 0.17f),
             rx = 0.15f * u,
@@ -797,12 +895,12 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             isNearSide = true
         )
 
-        // 8. ОБЪЁМНЫЙ СВЕТ ФАР И РЕАЛИСТИЧНОЕ МОРГАНИЕ ДАЛЬНИМ СВЕТОМ
+        // 8. ОБЪЁМНЫЙ СВЕТ МАТРИЧНЫХ ФАР И ДВОЙНОЕ МОРГАНИЕ
         val leftHeadlightCenter = pt(0.65f, 0.05f)
         val rightHeadlightCenter = pt(1.08f, -0.02f)
 
-        val beamAlpha = 0.20f + blinkIntensity * 0.64f
-        val beamReach = (1.45f + blinkIntensity * 1.25f) * u
+        val beamAlpha = 0.22f + blinkIntensity * 0.66f
+        val beamReach = (1.50f + blinkIntensity * 1.30f) * u
 
         val leftBeamPath = Path().apply {
             moveTo(leftHeadlightCenter.x, leftHeadlightCenter.y - 0.015f * u)
@@ -816,7 +914,7 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             brush = Brush.linearGradient(
                 colors = listOf(
                     Color(0xFFF0F9FF).copy(alpha = beamAlpha),
-                    Color(0xFF38BDF8).copy(alpha = beamAlpha * 0.48f),
+                    Color(0xFF38BDF8).copy(alpha = beamAlpha * 0.50f),
                     Color.Transparent
                 ),
                 start = leftHeadlightCenter,
@@ -840,7 +938,7 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             brush = Brush.linearGradient(
                 colors = listOf(
                     Color(0xFFF0F9FF).copy(alpha = beamAlpha * 0.96f),
-                    Color(0xFF38BDF8).copy(alpha = beamAlpha * 0.44f),
+                    Color(0xFF38BDF8).copy(alpha = beamAlpha * 0.45f),
                     Color.Transparent
                 ),
                 start = rightHeadlightCenter,
@@ -852,22 +950,21 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
             blendMode = BlendMode.Screen
         )
 
-        // Световой пучок фар на мокром асфальте впереди машины
+        // Световое пятно на мокром асфальте
         drawOval(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color(0xFFBAE6FD).copy(alpha = 0.18f + blinkIntensity * 0.36f),
-                    Color(0xFF38BDF8).copy(alpha = 0.08f + blinkIntensity * 0.16f),
+                    Color(0xFFBAE6FD).copy(alpha = 0.20f + blinkIntensity * 0.38f),
+                    Color(0xFF38BDF8).copy(alpha = 0.09f + blinkIntensity * 0.18f),
                     Color.Transparent
                 ),
-                center = pt(1.62f, 0.22f),
-                radius = 0.92f * u
+                center = pt(1.64f, 0.22f),
+                radius = 0.95f * u
             ),
             topLeft = pt(0.84f, 0.07f),
-            size = Size(1.56f * u, 0.30f * u)
+            size = Size(1.60f * u, 0.30f * u)
         )
 
-        // Линзы LED-фар
         val leftHeadlightPath = Path().apply {
             moveTo(pt(0.55f, 0.05f).x, pt(0.55f, 0.05f).y)
             lineTo(pt(0.74f, 0.03f).x, pt(0.74f, 0.03f).y)
@@ -887,7 +984,6 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
         drawPath(path = leftHeadlightPath, color = lampCoreColor)
         drawPath(path = rightHeadlightPath, color = lampCoreColor)
 
-        // Ослепляющая вспышка и горизонтальный анаморфотный блик в момент моргания
         if (blinkIntensity > 0.02f) {
             listOf(leftHeadlightCenter to 1.05f, rightHeadlightCenter to 0.92f).forEach { (lampPos, scale) ->
                 val haloRadius = (0.18f + blinkIntensity * 0.28f) * u * scale
@@ -895,8 +991,8 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
                     brush = Brush.radialGradient(
                         colors = listOf(
                             Color.White.copy(alpha = 0.98f * blinkIntensity),
-                            Color(0xFF7DD3FC).copy(alpha = 0.70f * blinkIntensity),
-                            Color(0xFF38BDF8).copy(alpha = 0.24f * blinkIntensity),
+                            Color(0xFF7DD3FC).copy(alpha = 0.72f * blinkIntensity),
+                            Color(0xFF38BDF8).copy(alpha = 0.25f * blinkIntensity),
                             Color.Transparent
                         ),
                         center = lampPos,
@@ -906,7 +1002,7 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
                     center = lampPos
                 )
 
-                val flareHalfW = (0.36f + blinkIntensity * 0.56f) * u * scale
+                val flareHalfW = (0.38f + blinkIntensity * 0.58f) * u * scale
                 drawLine(
                     brush = Brush.horizontalGradient(
                         colors = listOf(
@@ -921,7 +1017,7 @@ fun RealisticNightHighwayScene(modifier: Modifier = Modifier) {
                     ),
                     start = Offset(lampPos.x - flareHalfW, lampPos.y),
                     end = Offset(lampPos.x + flareHalfW, lampPos.y),
-                    strokeWidth = (2.5f + blinkIntensity * 4.0f).dp.toPx(),
+                    strokeWidth = (2.5f + blinkIntensity * 4.2f).dp.toPx(),
                     cap = StrokeCap.Round
                 )
             }
@@ -962,15 +1058,14 @@ private fun DrawScope.drawDetailedWheel(
         size = Size(rimRx * 2f, rimRy * 2f)
     )
     drawOval(
-        color = Color(0xFF38BDF8).copy(alpha = 0.80f),
+        color = Color(0xFF38BDF8).copy(alpha = 0.82f),
         topLeft = Offset(center.x - rimRx, center.y - rimRy),
         size = Size(rimRx * 2f, rimRy * 2f),
         style = Stroke(width = 1.6.dp.toPx())
     )
 
-    // Спортивный тормозной суппорт
     drawArc(
-        color = Color(0xFFFBBF24).copy(alpha = 0.90f),
+        color = Color(0xFFFBBF24).copy(alpha = 0.92f),
         startAngle = 195f,
         sweepAngle = 55f,
         useCenter = false,
@@ -979,7 +1074,6 @@ private fun DrawScope.drawDetailedWheel(
         style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
     )
 
-    // 5 вращающихся спиц диска
     val radBase = (wheelAngleDeg * PI / 180.0).toFloat()
     for (i in 0 until 5) {
         val angle = radBase + (i * (2.0 * PI / 5.0)).toFloat()
