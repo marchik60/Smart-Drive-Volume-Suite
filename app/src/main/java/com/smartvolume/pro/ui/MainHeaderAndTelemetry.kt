@@ -7,20 +7,26 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.DropdownMenu
@@ -36,6 +42,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -65,51 +73,138 @@ fun MainTopHeader(
 ) {
     var audioMenuExpanded by remember { mutableStateOf(false) }
     val isPro = SettingsStore.isProActive || revisionTick < 0
+    val appVersionLabel = remember(context) { resolveAppVersionLabel(context) }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = cardBg,
+        border = BorderStroke(1.dp, cardBorder),
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            // Левый блок: Эмблема + Бренд + PRO/Версия
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Text(
-                    text = "Smart Drive Suite",
-                    color = textPrimary,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (isPro) accentAmber.copy(alpha = 0.22f) else cardBorder,
-                    modifier = Modifier.clickable { onOpenProTab() }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(accentBlue, Color(0xFF0284C7))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = if (isPro) "PRO" else "FREE",
-                        color = if (isPro) accentAmber else textSecondary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    Icon(
+                        imageVector = Icons.Default.GraphicEq,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
                     )
+                }
+
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "SMART DRIVE",
+                            color = textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.8.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (isPro) accentAmber.copy(alpha = 0.22f) else cardBorder,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isPro) accentAmber.copy(alpha = 0.55f) else Color.Transparent
+                            ),
+                            modifier = Modifier.clickable { onOpenProTab() }
+                        ) {
+                            Text(
+                                text = if (isPro) "PRO" else "FREE",
+                                color = if (isPro) accentAmber else textSecondary,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    // Селектор MCU / Аудиоканала прямо под названием
+                    Box {
+                        val modePrefix = VolumeController.getAudioMethodShortLabel(SettingsStore.audioControlMethod)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable { audioMenuExpanded = true }
+                        ) {
+                            Text(
+                                text = "$appVersionLabel • $modePrefix (0..${SettingsStore.maxVolumeSteps})",
+                                color = accentBlue,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "Audio Stream",
+                                tint = accentBlue,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = audioMenuExpanded,
+                            onDismissRequest = { audioMenuExpanded = false },
+                            modifier = Modifier.background(cardBg)
+                        ) {
+                            AudioControlMethod.entries.forEach { method ->
+                                val title = VolumeController.getAudioMethodFullLabel(method)
+                                val isSelected = SettingsStore.audioControlMethod == method
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (isSelected) "✓ $title" else title,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isSelected) accentBlue else textPrimary,
+                                            fontSize = 13.sp
+                                        )
+                                    },
+                                    onClick = {
+                                        audioMenuExpanded = false
+                                        applyAudioControlMethod(context, method)
+                                        onStateChanged()
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
+            // Правый блок: Язык, Центр управления (Настройки), Выход
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = cardBg,
-                    border = BorderStroke(1.dp, cardBorder),
+                    color = cardBorder.copy(alpha = 0.45f),
                     modifier = Modifier.clickable {
                         SettingsStore.appLanguage = if (SettingsStore.appLanguage == "ru") "en" else "ru"
                         SettingsStore.save(context)
@@ -120,125 +215,53 @@ fun MainTopHeader(
                         text = SettingsStore.appLanguage.uppercase(Locale.US),
                         color = textPrimary,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)
                     )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = accentBlue,
+                    modifier = Modifier.clickable { onOpenSettings() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Settings",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = AppStrings.tr("Управление", "Control"),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
 
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = accentRed.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, accentRed.copy(alpha = 0.45f)),
+                    border = BorderStroke(1.dp, accentRed.copy(alpha = 0.40f)),
                     modifier = Modifier.clickable { onExitApp() }
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    Box(
+                        modifier = Modifier.padding(7.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ExitToApp,
                             contentDescription = "Exit",
                             tint = accentRed,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = AppStrings.tr("Выход", "Exit"),
-                            color = accentRed,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            val modePrefix = VolumeController.getAudioMethodShortLabel(SettingsStore.audioControlMethod)
-            val audioModeLabel = "$modePrefix • 0..${SettingsStore.maxVolumeSteps}"
-
-            androidx.compose.foundation.layout.Box {
-                Surface(
-                    shape = RoundedCornerShape(9.dp),
-                    color = accentBlue.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.35f)),
-                    modifier = Modifier.clickable { audioMenuExpanded = true }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = audioModeLabel,
-                            color = accentBlue,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                        Icon(
-                            imageVector = Icons.Default.ArrowDropDown,
-                            contentDescription = "Select Audio Stream",
-                            tint = accentBlue,
                             modifier = Modifier.size(16.dp)
                         )
                     }
-                }
-
-                DropdownMenu(
-                    expanded = audioMenuExpanded,
-                    onDismissRequest = { audioMenuExpanded = false },
-                    modifier = Modifier.background(cardBg)
-                ) {
-                    AudioControlMethod.entries.forEach { method ->
-                        val title = VolumeController.getAudioMethodFullLabel(method)
-                        val isSelected = SettingsStore.audioControlMethod == method
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (isSelected) "✓ $title" else title,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected) accentBlue else textPrimary,
-                                    fontSize = 13.sp
-                                )
-                            },
-                            onClick = {
-                                audioMenuExpanded = false
-                                applyAudioControlMethod(context, method)
-                                onStateChanged()
-                            }
-                        )
-                    }
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = accentBlue.copy(alpha = 0.15f),
-                border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.45f)),
-                modifier = Modifier.clickable { onOpenSettings() }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Settings",
-                        tint = accentBlue,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = AppStrings.tr("Настройки", "Settings"),
-                        color = accentBlue,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
                 }
             }
         }
@@ -259,21 +282,21 @@ fun TelemetryAndVolumeCard(
     onOpenCustomCurve: () -> Unit,
     onStateChanged: () -> Unit
 ) {
-    val appVersionLabel = remember(context) { resolveAppVersionLabel(context) }
-
     val currentSpeed = if (liveTick >= 0) SettingsStore.currentSpeedKmh else 0
     val activeSrc = if (liveTick >= 0) SettingsStore.activeSpeedSource else "GPS"
     val sats = if (liveTick >= 0) SettingsStore.connectedSatellites else 0
     val hasFix = if (liveTick >= 0) SettingsStore.hasGpsFix else false
     val displayVol = if (liveTick >= 0) SettingsStore.currentDisplayVolume else 0
+    val maxVol = SettingsStore.maxVolumeSteps.coerceAtLeast(1)
 
     Card3D(
         isNight = isNight,
-        cornerRadius = 22.dp,
-        elevation = 10.dp,
+        cornerRadius = 24.dp,
+        elevation = 12.dp,
         contentPadding = PaddingValues(16.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
+        // Верхняя полоса телеметрии датчиков
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -281,7 +304,7 @@ fun TelemetryAndVolumeCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val satBadgeColor = when {
                     sats <= 0 -> textSecondary
@@ -290,43 +313,63 @@ fun TelemetryAndVolumeCard(
                 }
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = satBadgeColor.copy(alpha = 0.14f)
+                    color = satBadgeColor.copy(alpha = 0.15f),
+                    border = BorderStroke(1.dp, satBadgeColor.copy(alpha = 0.35f))
                 ) {
-                    Text(
-                        text = "$activeSrc • $sats SAT",
-                        color = satBadgeColor,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(satBadgeColor)
+                        )
+                        Text(
+                            text = "$activeSrc • $sats SAT",
+                            color = satBadgeColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = accentBlue.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.4f))
-                ) {
-                    Text(
-                        text = appVersionLabel,
-                        color = accentBlue,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                    )
+                if (SettingsStore.speedLimiterEnabled) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = accentAmber.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = null,
+                                tint = accentAmber,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "${SettingsStore.speedLimitKmh}+${SettingsStore.speedLimitOffsetKmh}",
+                                color = accentAmber,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
                 }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = AppStrings.tr("Автогромкость", "Auto Volume"),
-                    color = textSecondary,
+                    text = AppStrings.tr("Автозвук", "Auto Vol"),
+                    color = if (SettingsStore.isEnabled) accentBlue else textSecondary,
                     fontSize = 12.sp,
-                    maxLines = 1,
-                    softWrap = false,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(end = 6.dp)
                 )
                 Switch(
@@ -340,12 +383,13 @@ fun TelemetryAndVolumeCard(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
 
+        // Основной блок: 3D-спидометр слева + цифровой пульт громкости справа
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceEvenly
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Speedometer3DGauge(
                 speedKmh = currentSpeed,
@@ -354,33 +398,73 @@ fun TelemetryAndVolumeCard(
                 accentBlue = accentBlue,
                 textPrimary = textPrimary,
                 textSecondary = textSecondary,
-                modifier = Modifier.size(144.dp)
+                modifier = Modifier.size(146.dp)
             )
 
             Column(
+                modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = if (SettingsStore.isMuted || displayVol == 0) "MUTE" else "$displayVol",
-                    color = if (SettingsStore.isMuted) accentAmber else textPrimary,
-                    fontSize = 38.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (SettingsStore.isMuted || displayVol == 0) "MUTE" else "$displayVol",
+                        color = if (SettingsStore.isMuted) accentAmber else textPrimary,
+                        fontSize = 40.sp,
+                        fontWeight = FontWeight.Black,
+                        lineHeight = 40.sp
+                    )
+                    if (!SettingsStore.isMuted && displayVol > 0) {
+                        Text(
+                            text = "/ $maxVol",
+                            color = textSecondary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(bottom = 5.dp)
+                        )
+                    }
+                }
+
+                // Неоновая сегментная шкала громкости
+                val volFraction = if (SettingsStore.isMuted) 0f else (displayVol.toFloat() / maxVol).coerceIn(0f, 1f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(CircleShape)
+                        .background(if (isNight) Color(0xFF1E293B) else Color(0xFFE2E8F0))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(volFraction)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(Color(0xFF0284C7), accentBlue, accentGreen)
+                                )
+                            )
+                    )
+                }
 
                 val boostSign = if (SettingsStore.currentVolumeBoost >= 0) "+" else ""
                 Text(
                     text = AppStrings.tr(
-                        "База: ${SettingsStore.baseVolume}  ($boostSign${SettingsStore.currentVolumeBoost})",
-                        "Base: ${SettingsStore.baseVolume}  ($boostSign${SettingsStore.currentVolumeBoost})"
+                        "База: ${SettingsStore.baseVolume}  •  Прирост: $boostSign${SettingsStore.currentVolumeBoost}",
+                        "Base: ${SettingsStore.baseVolume}  •  Boost: $boostSign${SettingsStore.currentVolumeBoost}"
                     ),
                     color = accentBlue,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
                 )
 
+                // Крупные тактильные клавиши громкости
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TactileButton3D(
@@ -390,13 +474,15 @@ fun TelemetryAndVolumeCard(
                         },
                         isNight = isNight,
                         cornerRadius = 14.dp,
-                        modifier = Modifier.size(46.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
                     ) {
                         Text(
                             text = "−",
                             color = accentBlue,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Black
                         )
                     }
 
@@ -425,13 +511,15 @@ fun TelemetryAndVolumeCard(
                         },
                         isNight = isNight,
                         cornerRadius = 14.dp,
-                        modifier = Modifier.size(46.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
                     ) {
                         Text(
                             text = "+",
                             color = accentBlue,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Black
                         )
                     }
                 }
@@ -440,26 +528,34 @@ fun TelemetryAndVolumeCard(
 
         DividerLine(cardBorder)
 
+        // Строка активной кривой усиления + пресеты в один тап
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = AppStrings.tr("Профиль звука:", "Sound Profile:"),
+                text = AppStrings.tr("Кривая скорости:", "Speed Curve:"),
                 color = textSecondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = "${SettingsStore.speedThreshold1}→+${SettingsStore.speedBoost1} | ${SettingsStore.speedThreshold2}→+${SettingsStore.speedBoost2} | ${SettingsStore.speedThreshold3}→+${SettingsStore.speedBoost3}",
-                color = accentBlue,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )
+            Surface(
+                shape = RoundedCornerShape(7.dp),
+                color = accentBlue.copy(alpha = 0.14f),
+                modifier = Modifier.clickable { onOpenCustomCurve() }
+            ) {
+                Text(
+                    text = "${SettingsStore.speedThreshold1}→+${SettingsStore.speedBoost1}  •  ${SettingsStore.speedThreshold2}→+${SettingsStore.speedBoost2}  •  ${SettingsStore.speedThreshold3}→+${SettingsStore.speedBoost3}",
+                    color = accentBlue,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
 
         Row(
             modifier = Modifier
@@ -475,7 +571,7 @@ fun TelemetryAndVolumeCard(
             ).forEach { (mode, label) ->
                 val selected = SettingsStore.activePreset == mode
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(11.dp),
                     color = if (selected) accentBlue else cardBorder.copy(alpha = 0.35f),
                     border = BorderStroke(1.dp, if (selected) accentBlue else cardBorder),
                     modifier = Modifier.clickable {
