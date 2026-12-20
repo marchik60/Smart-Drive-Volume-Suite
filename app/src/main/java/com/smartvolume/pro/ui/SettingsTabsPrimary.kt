@@ -273,6 +273,8 @@ fun AudioSettingsTab(
         }
     }
 
+    ProSectionDivider(accentAmber = style.accentAmber)
+
     InteractiveSpeedCurveEditor(
         context = context,
         isPro = isPro,
@@ -287,8 +289,6 @@ fun AudioSettingsTab(
         accentBlue = style.accentBlue,
         accentGreen = style.accentGreen
     )
-
-    ProSectionDivider(accentAmber = style.accentAmber)
 
     ProSwitchRow(
         title = AppStrings.tr("Безопасный старт (защита от резкого звука)", "Safe Start Volume Limit"),
