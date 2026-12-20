@@ -125,7 +125,7 @@ object HardwareInfo {
     }
 
     fun detectRecommendedMethod(): AudioControlMethod {
-        val combined = "${Build.BOARD} ${Build.MANUFACTURER} ${Build.BRAND} ${Build.HARDWARE} ${Build.MODEL} ${Build.DISPLAY}".lowercase()
+        val combined = "${Build.BOARD} ${Build.MANUFACTURER} ${Build.BRAND}${Build.HARDWARE} ${Build.MODEL}${Build.DISPLAY}".lowercase()
         return when {
             combined.contains("fyt") || combined.contains("syu") || combined.contains("teyes") ||
                 combined.contains("dudu") || combined.contains("uis7862") || combined.contains("ums512") ||
@@ -169,6 +169,7 @@ object SettingsStore {
     @Volatile var dashboardLayoutMode: DashboardLayoutMode = DashboardLayoutMode.TWO_COLUMNS
     @Volatile var dashboardBlocksSerialized: String = ""
     @Volatile var preferredNavigatorPackage: String = "ru.yandex.yandexnavi"
+    @Volatile var navigatorWindowOpenMode: String = "SPLIT" // SPLIT или OVERLAY_POPUP
 
     // Гараж, марка, модель, кузов и флаг однократной 3D-сборки при следующем запуске
     @Volatile var vehicleBodyType: VehicleBodyType = VehicleBodyType.SEDAN
@@ -180,6 +181,7 @@ object SettingsStore {
     @Volatile var vehicleNeedsAssemblyAnimation: Boolean = true
 
     @Volatile var audioControlMethod: AudioControlMethod = AudioControlMethod.AUTO
+    @Volatile var learnedVolumeSource: String = ""
 
     val resolvedAudioMethod: AudioControlMethod
         get() = if (audioControlMethod == AudioControlMethod.AUTO) {
@@ -523,6 +525,7 @@ object SettingsStore {
         }.getOrDefault(DashboardLayoutMode.TWO_COLUMNS)
         dashboardBlocksSerialized = prefs.getString("dashboardBlocksSerialized", "") ?: ""
         preferredNavigatorPackage = prefs.getString("preferredNavigatorPackage", "ru.yandex.yandexnavi") ?: "ru.yandex.yandexnavi"
+        navigatorWindowOpenMode = prefs.getString("navigatorWindowOpenMode", "SPLIT") ?: "SPLIT"
 
         vehicleBodyType = runCatching {
             VehicleBodyType.valueOf(prefs.getString("vehicleBodyType", VehicleBodyType.SEDAN.name)!!)
@@ -539,6 +542,7 @@ object SettingsStore {
         audioControlMethod = runCatching {
             AudioControlMethod.valueOf(prefs.getString("audioControlMethod", AudioControlMethod.AUTO.name)!!)
         }.getOrDefault(AudioControlMethod.AUTO)
+        learnedVolumeSource = prefs.getString("learnedVolumeSource", "") ?: ""
 
         safeStartEnabled = prefs.getBoolean("safeStartEnabled", false)
         safeStartVolume = prefs.getInt("safeStartVolume", 10).coerceIn(1, 36)
@@ -679,6 +683,7 @@ object SettingsStore {
             .putString("dashboardLayoutMode", dashboardLayoutMode.name)
             .putString("dashboardBlocksSerialized", dashboardBlocksSerialized)
             .putString("preferredNavigatorPackage", preferredNavigatorPackage)
+            .putString("navigatorWindowOpenMode", navigatorWindowOpenMode)
             .putString("vehicleBodyType", vehicleBodyType.name)
             .putString("vehicleBrandId", vehicleBrandId)
             .putString("vehicleModelId", vehicleModelId)
@@ -687,6 +692,7 @@ object SettingsStore {
             .putBoolean("vehicleSetupCompleted", vehicleSetupCompleted)
             .putBoolean("vehicleNeedsAssemblyAnimation", vehicleNeedsAssemblyAnimation)
             .putString("audioControlMethod", audioControlMethod.name)
+            .putString("learnedVolumeSource", learnedVolumeSource)
             .putBoolean("safeStartEnabled", safeStartEnabled)
             .putInt("safeStartVolume", safeStartVolume)
             .putBoolean("isSafeStartActive", isSafeStartActive)
