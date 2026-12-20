@@ -30,6 +30,9 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
+    <!-- Видимость всех установленных приложений для встраивания окон на дашборд -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
     <!-- Bluetooth (Android <= 11 и Android 12+ для RFCOMM Android Auto Wireless) -->
     <uses-permission
         android:name="android.permission.BLUETOOTH"
@@ -55,6 +58,10 @@
     <uses-feature android:name="android.hardware.usb.accessory" android:required="false" />
 
     <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
@@ -97,6 +104,7 @@
         android:allowBackup="true"
         android:icon="@drawable/ic_app_launcher"
         android:label="Smart Drive Suite"
+        android:resizeableActivity="true"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
@@ -105,7 +113,8 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="true"
-            android:launchMode="singleTask">
+            android:launchMode="singleTask"
+            android:resizeableActivity="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
