@@ -7,13 +7,12 @@ import android.content.Context
 import android.os.Bundle
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,24 +23,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DashboardCustomize
-import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.OpenInFull
-import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -50,42 +49,32 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.DashboardBlockItem
 import com.smartvolume.pro.data.DashboardBlockType
-import com.smartvolume.pro.data.DashboardLayoutManager
 import com.smartvolume.pro.data.DashboardLayoutMode
-import com.smartvolume.pro.data.SettingsStore
+import kotlin.math.roundToInt
 
-/**
- * Обёртка над любым блоком дашборда.
- * В режиме редактирования:
- * - полностью блокирует нажатия внутри карточки, чтобы не срабатывали кнопки;
- * - отображает красный крестик удаления в правом верхнем углу;
- * - в колоночных режимах даёт стрелки перемещения вверх/вниз;
- * - в произвольном режиме позволяет тянуть карточку за любое место и менять размер за угол.
- */
 @Composable
 fun EditableDashboardBlockContainer(
     block: DashboardBlockItem,
     isEditMode: Boolean,
-    isFreeformMode: Boolean,
+    layoutMode: DashboardLayoutMode,
+    blockIndex: Int,
+    totalBlocks: Int,
     accentBlue: Color,
     accentRed: Color,
     onDelete: () -> Unit,
@@ -93,171 +82,219 @@ fun EditableDashboardBlockContainer(
     onFreeformMoved: (dxDp: Float, dyDp: Float) -> Unit,
     onFreeformResized: (dwDp: Float, dhDp: Float) -> Unit,
     onFreeformGestureEnd: () -> Unit,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit
+    content: @Composable BoxScope.() -> Unit
 ) {
     val density = LocalDensity.current
+    val currentOnMoved by rememberUpdatedState(onFreeformMoved)
+    val currentOnResized by rememberUpdatedState(onFreeformResized)
+    val currentOnGestureEnd by rememberUpdatedState(onFreeformGestureEnd)
 
-    Box(modifier = modifier) {
-        content()
+    val isFreeform = layoutMode == DashboardLayoutMode.FREEFORM
+    val isTwoCols = layoutMode == DashboardLayoutMode.TWO_COLUMNS
+    val isLeftColumn = blockIndex % 2 == 0
+
+    // Расчёт доступных направлений стрелок строго по правилам режима
+    val canMoveUp = if (isTwoCols) blockIndex >= 2 else blockIndex > 0
+    val canMoveDown = if (isTwoCols) blockIndex + 2 < totalBlocks else blockIndex < totalBlocks - 1
+    val canMoveLeft = isTwoCols && !isLeftColumn
+    val canMoveRight = isTwoCols && isLeftColumn && (blockIndex + 1 < totalBlocks)
+
+    Box(
+        modifier = if (isFreeform) {
+            Modifier
+                .width(block.freeWidth.dp)
+                .height(block.freeHeight.dp)
+        } else {
+            Modifier.fillMaxWidth()
+        }
+    ) {
+        // Содержимое карточки / виджета
+        Box(
+            modifier = if (isFreeform) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+            content = content
+        )
 
         if (isEditMode) {
-            // Прозрачный щит-блокировщик нажатий + перетаскивание в произвольном холсте
+            // Прозрачный щит в режиме правки: блокирует случайные нажатия внутри виджета/карточки
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color.Black.copy(alpha = 0.24f))
-                    .border(
-                        BorderStroke(2.dp, accentBlue.copy(alpha = 0.85f)),
-                        RoundedCornerShape(22.dp)
-                    )
-                    .then(
-                        if (isFreeformMode) {
-                            Modifier.pointerInput(block.id) {
-                                detectDragGestures(
-                                    onDragEnd = { onFreeformGestureEnd() },
-                                    onDragCancel = { onFreeformGestureEnd() }
-                                ) { change, dragAmount ->
-                                    change.consume()
-                                    val dxDp = with(density) { dragAmount.x.toDp().value }
-                                    val dyDp = with(density) { dragAmount.y.toDp().value }
-                                    onFreeformMoved(dxDp, dyDp)
-                                }
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(accentBlue.copy(alpha = 0.08f))
+                    .pointerInput(block.id) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { it.consume() }
                             }
-                        } else {
-                            Modifier.clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { /* Блокировка случайных кликов по кнопкам виджета */ }
                         }
-                    )
+                    }
             )
 
-            // Плашка с названием блока в левом верхнем углу
+            // Контур выделения блока
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = Color(0xFF0F172A).copy(alpha = 0.92f),
-                border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.65f)),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(8.dp)
-            ) {
-                Text(
-                    text = block.resolveTitle(),
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
+                modifier = Modifier.matchParentSize(),
+                shape = RoundedCornerShape(20.dp),
+                color = Color.Transparent,
+                border = BorderStroke(2.dp, accentBlue.copy(alpha = 0.85f))
+            ) {}
 
-            // Красный крестик удаления в правом верхнем углу
-            Surface(
-                shape = CircleShape,
-                color = accentRed,
-                shadowElevation = 6.dp,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(30.dp)
-                    .clickable { onDelete() }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Delete block",
-                        tint = Color.White,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-            }
-
-            if (!isFreeformMode) {
-                // Кнопки порядка вверх/вниз для 1 и 2 колонок
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color(0xFF0F172A).copy(alpha = 0.92f),
-                        border = BorderStroke(1.dp, accentBlue),
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clickable { onMoveOrder(-1) }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.ArrowUpward,
-                                contentDescription = "Move Up",
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = Color(0xFF0F172A).copy(alpha = 0.92f),
-                        border = BorderStroke(1.dp, accentBlue),
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clickable { onMoveOrder(1) }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.ArrowDownward,
-                                contentDescription = "Move Down",
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            } else {
-                // Угловая ручка изменения размера (Resize) для произвольного холста
+            if (isFreeform) {
+                // ХАОТИЧНЫЙ РЕЖИМ: стрелок НЕТ — только ручка перетаскивания сверху по центру
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp),
                     color = accentBlue,
                     shadowElevation = 6.dp,
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp)
-                        .size(32.dp)
+                        .align(Alignment.TopCenter)
                         .pointerInput(block.id) {
                             detectDragGestures(
-                                onDragEnd = { onFreeformGestureEnd() },
-                                onDragCancel = { onFreeformGestureEnd() }
+                                onDragEnd = { currentOnGestureEnd() },
+                                onDragCancel = { currentOnGestureEnd() }
                             ) { change, dragAmount ->
                                 change.consume()
-                                val dwDp = with(density) { dragAmount.x.toDp().value }
-                                val dhDp = with(density) { dragAmount.y.toDp().value }
-                                onFreeformResized(dwDp, dhDp)
+                                with(density) {
+                                    currentOnMoved(dragAmount.x.toDp().value, dragAmount.y.toDp().value)
+                                }
+                            }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DragHandle,
+                            contentDescription = "Drag widget",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                // Кнопка удаления в правом верхнем углу
+                Surface(
+                    shape = CircleShape,
+                    color = accentRed,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(28.dp)
+                        .clickable { onDelete() }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+
+                // Уголок изменения размера (правый нижний угол)
+                Surface(
+                    shape = RoundedCornerShape(topStart = 10.dp, bottomEnd = 18.dp),
+                    color = accentBlue,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(28.dp)
+                        .pointerInput(block.id) {
+                            detectDragGestures(
+                                onDragEnd = { currentOnGestureEnd() },
+                                onDragCancel = { currentOnGestureEnd() }
+                            ) { change, dragAmount ->
+                                change.consume()
+                                with(density) {
+                                    currentOnResized(dragAmount.x.toDp().value, dragAmount.y.toDp().value)
+                                }
                             }
                         }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Default.OpenInFull,
-                            contentDescription = "Resize Block",
+                            imageVector = Icons.Default.OpenWith,
+                            contentDescription = "Resize",
                             tint = Color.White,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
+                }
+            } else {
+                // РЕЖИМ 1 ИЛИ 2 КОЛОНКИ: панель со стрелками по условию
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (canMoveLeft) {
+                        EditBadgeButton(
+                            icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            bgColor = accentBlue,
+                            onClick = { onMoveOrder(-1) }
+                        )
+                    }
+                    if (canMoveRight) {
+                        EditBadgeButton(
+                            icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            bgColor = accentBlue,
+                            onClick = { onMoveOrder(1) }
+                        )
+                    }
+                    if (canMoveUp) {
+                        EditBadgeButton(
+                            icon = Icons.Default.KeyboardArrowUp,
+                            bgColor = accentBlue,
+                            onClick = { onMoveOrder(if (isTwoCols) -2 else -1) }
+                        )
+                    }
+                    if (canMoveDown) {
+                        EditBadgeButton(
+                            icon = Icons.Default.KeyboardArrowDown,
+                            bgColor = accentBlue,
+                            onClick = { onMoveOrder(if (isTwoCols) 2 else 1) }
+                        )
+                    }
+                    EditBadgeButton(
+                        icon = Icons.Default.Delete,
+                        bgColor = accentRed,
+                        onClick = onDelete
+                    )
                 }
             }
         }
     }
 }
 
-/**
- * Контейнер для стороннего системного Android-виджета (PRO).
- * Автоматически оборачивает его в фирменную стеклянную подложку Card3D и подгоняет размер.
- */
+@Composable
+private fun EditBadgeButton(
+    icon: ImageVector,
+    bgColor: Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = CircleShape,
+        color = bgColor,
+        shadowElevation = 4.dp,
+        modifier = Modifier
+            .size(30.dp)
+            .clickable { onClick() }
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
 @Composable
 fun ExternalAndroidWidgetCard(
     context: Context,
@@ -265,65 +302,86 @@ fun ExternalAndroidWidgetCard(
     appWidgetHost: AppWidgetHost?,
     isNight: Boolean,
     textPrimary: Color,
-    textSecondary: Color,
-    modifier: Modifier = Modifier
+    textSecondary: Color
 ) {
-    val widgetManager = remember { AppWidgetManager.getInstance(context) }
-    val providerInfo: AppWidgetProviderInfo? = remember(block.appWidgetId) {
-        if (block.appWidgetId > 0) widgetManager.getAppWidgetInfo(block.appWidgetId) else null
+    val widgetId = block.appWidgetId
+    val providerInfo: AppWidgetProviderInfo? = remember(widgetId) {
+        if (widgetId > 0) {
+            runCatching {
+                AppWidgetManager.getInstance(context).getAppWidgetInfo(widgetId)
+            }.getOrNull()
+        } else {
+            null
+        }
     }
 
-    val targetHeightDp = if (SettingsStore.dashboardLayoutMode == DashboardLayoutMode.FREEFORM) {
-        block.freeHeight.dp
-    } else {
-        (providerInfo?.minHeight?.let { (it / context.resources.displayMetrics.density).toInt() } ?: 170)
-            .coerceIn(140, 320).dp
-    }
+    val cardBg = if (isNight) Color(0xCC111C33) else Color(0xF2FFFFFF)
+    val cardBorder = if (isNight) Color(0xFF233554) else Color(0xFFC5D5EC)
 
-    Card3D(
-        isNight = isNight,
-        cornerRadius = 22.dp,
-        contentPadding = PaddingValues(10.dp),
-        modifier = modifier
+    Surface(
+        modifier = Modifier
             .fillMaxWidth()
-            .height(targetHeightDp)
+            .height(block.freeHeight.coerceIn(120, 620).dp),
+        shape = RoundedCornerShape(20.dp),
+        color = cardBg,
+        border = BorderStroke(1.dp, cardBorder)
     ) {
-        if (appWidgetHost != null && providerInfo != null && block.appWidgetId > 0) {
+        if (appWidgetHost != null && widgetId > 0 && providerInfo != null) {
             AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(4.dp),
                 factory = { ctx ->
-                    appWidgetHost.createView(ctx, block.appWidgetId, providerInfo).apply {
-                        setAppWidget(block.appWidgetId, providerInfo)
-                        val w = block.freeWidth.toInt().coerceAtLeast(200)
-                        val h = targetHeightDp.value.toInt().coerceAtLeast(120)
-                        runCatching {
-                            updateAppWidgetOptions(
-                                Bundle().apply {
-                                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, w)
-                                    putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, w)
-                                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, h)
-                                    putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, h)
-                                }
-                            )
+                    runCatching {
+                        val hostView = appWidgetHost.createView(ctx.applicationContext, widgetId, providerInfo)
+                        hostView.setAppWidget(widgetId, providerInfo)
+                        val minW = block.freeWidth.toInt().coerceAtLeast(160)
+                        val minH = block.freeHeight.toInt().coerceAtLeast(120)
+                        val opts = Bundle().apply {
+                            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, minW)
+                            putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, minW)
+                            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, minH)
+                            putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, minH)
+                        }
+                        hostView.updateAppWidgetOptions(opts)
+                        hostView
+                    }.getOrElse {
+                        android.widget.TextView(ctx).apply {
+                            text = AppStrings.tr("Ошибка загрузки виджета", "Widget load error")
                         }
                     }
                 },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(14.dp))
+                update = { view ->
+                    if (view is android.appwidget.AppWidgetHostView) {
+                        val minW = block.freeWidth.toInt().coerceAtLeast(160)
+                        val minH = block.freeHeight.toInt().coerceAtLeast(120)
+                        runCatching {
+                            view.updateAppWidgetSize(null, minW, minH, minW, minH)
+                        }
+                    }
+                }
             )
         } else {
             Column(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(
-                    text = block.resolveTitle(),
-                    color = textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
+                Icon(
+                    imageVector = Icons.Default.Widgets,
+                    contentDescription = null,
+                    tint = textSecondary,
+                    modifier = Modifier.size(28.dp)
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = block.customTitle.ifBlank { AppStrings.tr("Сторонний виджет", "External Widget") },
+                    color = textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
                 Text(
                     text = AppStrings.tr(
                         "Виджет недоступен или был удалён из системы",
@@ -337,9 +395,6 @@ fun ExternalAndroidWidgetCard(
     }
 }
 
-/**
- * Нижняя панель управления режимом редактирования (карандаш).
- */
 @Composable
 fun DashboardCustomizerToolbar(
     currentMode: DashboardLayoutMode,
@@ -355,144 +410,94 @@ fun DashboardCustomizerToolbar(
 ) {
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = if (isNight) Color(0xFF0D172A) else Color.White,
-        border = BorderStroke(1.2.dp, accentBlue.copy(alpha = 0.65f)),
-        shadowElevation = 10.dp,
+        color = if (isNight) Color(0xFF0F172A) else Color.White,
+        border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.55f)),
+        shadowElevation = 8.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = AppStrings.tr("КОНСТРУКТОР ЭКРАНА", "SCREEN BUILDER"),
-                    color = accentBlue,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.8.sp
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = onResetDefault,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.RestartAlt,
-                            contentDescription = null,
-                            tint = textPrimary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = AppStrings.tr("Сброс", "Reset"),
-                            color = textPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Button(
-                        onClick = onExitEditMode,
-                        colors = ButtonDefaults.buttonColors(containerColor = accentGreen),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = AppStrings.tr("Готово", "Done"),
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-
-            // Переключатель раскладки: 1 колонка / 2 колонки / Произвольно
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 listOf(
-                    Triple(DashboardLayoutMode.ONE_COLUMN, AppStrings.tr("1 колонка", "1 Column"), Icons.Default.ViewAgenda),
-                    Triple(DashboardLayoutMode.TWO_COLUMNS, AppStrings.tr("2 колонки", "2 Columns"), Icons.Default.GridView),
-                    Triple(DashboardLayoutMode.FREEFORM, AppStrings.tr("Произвольно (холст)", "Freeform Canvas"), Icons.Default.DashboardCustomize)
-                ).forEach { (mode, title, icon) ->
+                    DashboardLayoutMode.ONE_COLUMN to AppStrings.tr("1 колонка", "1 Column"),
+                    DashboardLayoutMode.TWO_COLUMNS to AppStrings.tr("2 колонки", "2 Columns"),
+                    DashboardLayoutMode.FREEFORM to AppStrings.tr("Хаотично", "Freeform")
+                ).forEach { (mode, label) ->
                     val selected = currentMode == mode
                     Surface(
-                        shape = RoundedCornerShape(11.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = if (selected) accentBlue else cardBorder.copy(alpha = 0.35f),
-                        border = BorderStroke(1.dp, if (selected) accentBlue else cardBorder),
                         modifier = Modifier.clickable { onSelectMode(mode) }
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = if (selected) Color.White else textPrimary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = title,
-                                color = if (selected) Color.White else textPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        Text(
+                            text = label,
+                            color = if (selected) Color.White else textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
                     }
                 }
             }
 
-            Button(
-                onClick = onOpenAddDialog,
-                colors = ButtonDefaults.buttonColors(containerColor = accentBlue),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = AppStrings.tr(
-                        "Добавить виджет или блок на экран",
-                        "Add Widget or Block to Screen"
-                    ),
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
-                )
+                Button(
+                    onClick = onOpenAddDialog,
+                    colors = ButtonDefaults.buttonColors(containerColor = accentBlue),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = AppStrings.tr("Добавить", "Add"),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onResetDefault,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, tint = textPrimary, modifier = Modifier.size(16.dp))
+                }
+
+                Button(
+                    onClick = onExitEditMode,
+                    colors = ButtonDefaults.buttonColors(containerColor = accentGreen),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = AppStrings.tr("Готово", "Done"),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }
 }
 
-/**
- * Модальное окно добавления стандартных блоков (Free + PRO)
- * и сторонних системных Android-виджетов (только PRO).
- */
 @Composable
 fun AddDashboardBlockDialog(
     isPro: Boolean,
@@ -507,195 +512,100 @@ fun AddDashboardBlockDialog(
     onRequirePro: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var localTick by remember { mutableIntStateOf(0) }
-    val standardTypes = remember {
-        DashboardBlockType.entries.filter { it != DashboardBlockType.ANDROID_WIDGET }
-    }
-
-    Dialog(
+    AlertDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            shape = RoundedCornerShape(22.dp),
-            color = if (isNight) Color(0xFF0A1222) else Color.White,
-            border = BorderStroke(1.2.dp, cardBorder)
-        ) {
+        containerColor = if (isNight) Color(0xFF0F172A) else Color.White,
+        title = {
+            Text(
+                text = AppStrings.tr("Добавить блок на экран", "Add Dashboard Block"),
+                color = textPrimary,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 16.sp
+            )
+        },
+        text = {
             Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = AppStrings.tr("Добавить блок на главный экран", "Add Block to Main Screen"),
-                        color = textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = cardBorder.copy(alpha = 0.45f),
-                        modifier = Modifier.clickable { onDismiss() }
-                    ) {
-                        Box(modifier = Modifier.padding(6.dp)) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close",
-                                tint = textPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Кнопка выбора стороннего системного виджета Android (только PRO)
+                // Системный сторонний виджет Android
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = accentAmber.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(12.dp),
+                    color = accentBlue.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.55f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            if (isPro) {
-                                onPickSystemAndroidWidget()
-                            } else {
-                                onRequirePro()
-                            }
+                            if (isPro) onPickSystemAndroidWidget() else onRequirePro()
                         }
                 ) {
                     Row(
                         modifier = Modifier.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = if (isPro) Icons.Default.Widgets else Icons.Default.Lock,
-                            contentDescription = null,
-                            tint = accentAmber,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Widgets, contentDescription = null, tint = accentBlue)
+                            Column {
                                 Text(
-                                    text = AppStrings.tr(
-                                        "Сторонний виджет Android (Яндекс, Погода, Часы...)",
-                                        "External Android Widget (Music, Weather, Clock...)"
-                                    ),
+                                    text = AppStrings.tr("Виджет Android (сторонний)", "Android System Widget"),
                                     color = textPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(5.dp),
-                                    color = accentAmber.copy(alpha = 0.25f)
-                                ) {
-                                    Text(
-                                        text = "PRO",
-                                        color = accentAmber,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                    )
-                                }
+                                Text(
+                                    text = AppStrings.tr("Яндекс Музыка, Погода, Часы и др.", "Music, Weather, Clock widgets"),
+                                    color = textSecondary,
+                                    fontSize = 11.sp
+                                )
                             }
-                            Text(
-                                text = AppStrings.tr(
-                                    "Автоматически помещается на фирменную 3D-подложку",
-                                    "Automatically wrapped inside a matching 3D glass card"
-                                ),
-                                color = textSecondary,
-                                fontSize = 11.sp
-                            )
+                        }
+                        if (!isPro) {
+                            Icon(Icons.Default.Lock, contentDescription = "PRO", tint = accentAmber, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
 
-                Text(
-                    text = AppStrings.tr("Стандартные виджеты приложения:", "Built-in App Widgets:"),
-                    color = textSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                val standardItems = listOf(
+                    DashboardBlockType.TELEMETRY to AppStrings.tr("Спидометр и Автозвук", "Speedometer & Auto-Volume"),
+                    DashboardBlockType.WEATHER to AppStrings.tr("Погода и температура за бортом", "Weather & Outside Temp"),
+                    DashboardBlockType.NAVIGATION_HUD to AppStrings.tr("Навигатор HUD и Якоря", "Navigation HUD & Anchors"),
+                    DashboardBlockType.PROJECTION to AppStrings.tr("Проекция на ГУ (Android Auto / AirPlay)", "Head Unit Projection"),
+                    DashboardBlockType.QUICK_TOGGLES to AppStrings.tr("Быстрые переключатели", "Quick Toggles"),
+                    DashboardBlockType.CAR_LOCATOR to AppStrings.tr("Где машина (Парковка GPS)", "Car Locator (GPS Parking)"),
+                    DashboardBlockType.SCREEN_CAST to AppStrings.tr("Трансляция экрана телефона", "Phone Screen Cast")
                 )
 
-                LazyColumn(
-                    modifier = Modifier.height(310.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(standardTypes) { type ->
-                        val locked = type.proOnly && !isPro
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = cardBorder.copy(alpha = 0.22f),
-                            border = BorderStroke(1.dp, cardBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    if (locked) {
-                                        onRequirePro()
-                                    } else {
-                                        onAddStandardBlock(type)
-                                        localTick++
-                                    }
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = AppStrings.tr(type.titleRu, type.titleEn),
-                                            color = textPrimary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        if (type.proOnly) {
-                                            Surface(
-                                                shape = RoundedCornerShape(5.dp),
-                                                color = accentAmber.copy(alpha = 0.25f)
-                                            ) {
-                                                Text(
-                                                    text = "PRO",
-                                                    color = accentAmber,
-                                                    fontSize = 9.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = AppStrings.tr(type.descRu, type.descEn),
-                                        color = textSecondary,
-                                        fontSize = 11.sp
-                                    )
-                                }
-                                Icon(
-                                    imageVector = if (locked) Icons.Default.Lock else Icons.Default.Add,
-                                    contentDescription = null,
-                                    tint = if (locked) accentAmber else accentBlue,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
+                standardItems.forEach { (type, title) ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = cardBorder.copy(alpha = 0.25f),
+                        border = BorderStroke(1.dp, cardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onAddStandardBlock(type) }
+                    ) {
+                        Text(
+                            text = title,
+                            color = textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(12.dp)
+                        )
                     }
                 }
             }
+        },
+        confirmButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text(AppStrings.tr("Закрыть", "Close"), color = textPrimary)
+            }
         }
-    }
+    )
 }
