@@ -77,7 +77,6 @@ import com.smartvolume.pro.pro.LicenseStorage
 import com.smartvolume.pro.service.ScreenCastStreamService
 import com.smartvolume.pro.service.SmartDriveService
 import kotlinx.coroutines.delay
-import kotlin.math.roundToInt
 
 @Composable
 fun MainScreen(
@@ -87,6 +86,7 @@ fun MainScreen(
 ) {
     val context = LocalContext.current
     var revisionTick by remember { mutableIntStateOf(0) }
+    var dragTick by remember { mutableIntStateOf(0) }
     var showSettingsDialog by remember { mutableStateOf(initialOpenSettings) }
     var showLicenseDialog by remember { mutableStateOf(false) }
 
@@ -120,8 +120,8 @@ fun MainScreen(
         val label = info?.loadLabel(context.packageManager)?.toString()
             ?: AppStrings.tr("Виджет Android", "Android Widget")
         val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
-        val minW = info?.minWidth?.let { (it / density).toInt().coerceIn(180, 420) } ?: 280
-        val minH = info?.minHeight?.let { (it / density).toInt().coerceIn(130, 360) } ?: 180
+        val minW = info?.minWidth?.let { (it / density).toInt().coerceIn(220, 560) } ?: 280
+        val minH = info?.minHeight?.let { (it / density).toInt().coerceIn(130, 420) } ?: 180
         DashboardLayoutManager.addExternalWidgetBlock(
             context = context,
             appWidgetId = widgetId,
@@ -314,7 +314,7 @@ fun MainScreen(
     val allGranted = hasOverlayPerm && hasLocPerm && hasMicPerm
 
     val layoutMode = SettingsStore.dashboardLayoutMode
-    val blocksSnapshot = remember(revisionTick, DashboardLayoutManager.layoutRevision) {
+    val blocksSnapshot = remember(revisionTick, dragTick, DashboardLayoutManager.layoutRevision) {
         DashboardLayoutManager.blocks.toList()
     }
 
@@ -339,18 +339,18 @@ fun MainScreen(
             onFreeformMoved = { dxDp, dyDp ->
                 DashboardLayoutManager.updateFreeformGeometry(
                     blockId = block.id,
-                    newX = (block.freeX + dxDp).coerceAtLeast(0f),
-                    newY = (block.freeY + dyDp).coerceAtLeast(0f)
+                    newX = block.freeX + dxDp,
+                    newY = block.freeY + dyDp
                 )
-                revisionTick++
+                dragTick++
             },
             onFreeformResized = { dwDp, dhDp ->
                 DashboardLayoutManager.updateFreeformGeometry(
                     blockId = block.id,
-                    newWidth = (block.freeWidth + dwDp).coerceIn(180f, 900f),
-                    newHeight = (block.freeHeight + dhDp).coerceIn(120f, 700f)
+                    newWidth = block.freeWidth + dwDp,
+                    newHeight = block.freeHeight + dhDp
                 )
-                revisionTick++
+                dragTick++
             },
             onFreeformGestureEnd = {
                 DashboardLayoutManager.commitFreeformGeometry(context)
@@ -544,7 +544,6 @@ fun MainScreen(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Верхняя панель
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -688,7 +687,6 @@ fun MainScreen(
                         )
                     }
 
-                    // Рабочая область: 1 колонка / 2 колонки / Хаотично
                     when (layoutMode) {
                         DashboardLayoutMode.ONE_COLUMN -> {
                             Column(
