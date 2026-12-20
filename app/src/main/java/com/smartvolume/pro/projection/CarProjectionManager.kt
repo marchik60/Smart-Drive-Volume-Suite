@@ -243,7 +243,6 @@ object CarProjectionManager {
         val localIp = usbNetIp ?: resolveLocalIp(context)
         val wifiReady = usbNetIp != null || isWifiOrHotspotReady(context, localIp)
 
-        // В FREE-версии доступность зависит только от наличия сторонних программ на ГУ
         val supportsCarPlay = SettingsStore.isProActive || foundBridge?.supportsCarPlay == true
         val supportsAndroidAuto = SettingsStore.isProActive || foundBridge != null || hasHur
         val supportsIphoneMirror = SettingsStore.isProActive || foundAirPlay != null || foundBridge?.supportsCarPlay == true
@@ -365,6 +364,51 @@ object CarProjectionManager {
     }
 
     /**
+     * Прямой запуск штатного Android Auto (ZLink / CarLink / TLink / HUR) — работает и в FREE, и в PRO.
+     */
+    fun launchNativeAndroidAuto(context: Context): Boolean {
+        val env = inspectEnvironment(context)
+        ensureWirelessTransportReady(context, env)
+        val bridgePkg = env.nativeBridgePackage ?: return false
+        val launched = launchBridgePackage(context, bridgePkg, preferCarPlay = false)
+        if (launched) {
+            val via = if (env.usbPhoneConnected) "USB" else "Wireless"
+            isCarProjectionConnected = true
+            SettingsStore.isCarProjectionConnected = true
+            carProjectionStatusText = AppStrings.tr(
+                "Android Auto запущен ($via • ${env.nativeBridgeLabel})",
+                "Android Auto started ($via • ${env.nativeBridgeLabel})"
+            )
+            SettingsStore.carProjectionStatusText = carProjectionStatusText
+        }
+        return launched
+    }
+
+    /**
+     * Прямой запуск штатного Apple CarPlay (ZLink / CarLink / TLink) — работает и в FREE, и в PRO.
+     */
+    fun launchNativeCarPlay(context: Context): Boolean {
+        val env = inspectEnvironment(context)
+        ensureWirelessTransportReady(context, env)
+        val bridgePkg = env.nativeBridgePackage
+        if (bridgePkg != null && env.supportsCarPlay) {
+            val launched = launchBridgePackage(context, bridgePkg, preferCarPlay = true)
+            if (launched) {
+                val via = if (env.usbPhoneConnected) "USB" else "Wireless"
+                isCarProjectionConnected = true
+                SettingsStore.isCarProjectionConnected = true
+                carProjectionStatusText = AppStrings.tr(
+                    "Apple CarPlay запущен ($via • ${env.nativeBridgeLabel})",
+                    "Apple CarPlay started ($via • ${env.nativeBridgeLabel})"
+                )
+                SettingsStore.carProjectionStatusText = carProjectionStatusText
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
      * PRO: запускает собственный встроенный ресивер (работает даже на Huawei без Google и без ZLink).
      * FREE: запускает только штатное ПО магнитолы (ZLink / CarLink / TLink / HUR), если оно установлено.
      */
@@ -379,20 +423,8 @@ object CarProjectionManager {
             return launchBuiltInProReceiver(context, env, TAB_ANDROID_AUTO, isAuto)
         }
 
-        val bridgePkg = env.nativeBridgePackage
-        if (bridgePkg != null) {
-            val launched = launchBridgePackage(context, bridgePkg, preferCarPlay = false)
-            if (launched) {
-                val via = if (env.usbPhoneConnected) "USB" else "Wireless"
-                isCarProjectionConnected = true
-                SettingsStore.isCarProjectionConnected = true
-                carProjectionStatusText = AppStrings.tr(
-                    "Android Auto запущен ($via • ${env.nativeBridgeLabel})",
-                    "Android Auto started ($via • ${env.nativeBridgeLabel})"
-                )
-                SettingsStore.carProjectionStatusText = carProjectionStatusText
-                return true
-            }
+        if (launchNativeAndroidAuto(context)) {
+            return true
         }
 
         isCarProjectionConnected = false
@@ -417,20 +449,8 @@ object CarProjectionManager {
             return launchBuiltInProReceiver(context, env, TAB_CARPLAY, isAuto)
         }
 
-        val bridgePkg = env.nativeBridgePackage
-        if (bridgePkg != null && env.supportsCarPlay) {
-            val launched = launchBridgePackage(context, bridgePkg, preferCarPlay = true)
-            if (launched) {
-                val via = if (env.usbPhoneConnected) "USB" else "Wireless"
-                isCarProjectionConnected = true
-                SettingsStore.isCarProjectionConnected = true
-                carProjectionStatusText = AppStrings.tr(
-                    "Apple CarPlay запущен ($via • ${env.nativeBridgeLabel})",
-                    "Apple CarPlay started ($via • ${env.nativeBridgeLabel})"
-                )
-                SettingsStore.carProjectionStatusText = carProjectionStatusText
-                return true
-            }
+        if (launchNativeCarPlay(context)) {
+            return true
         }
 
         isCarProjectionConnected = false
