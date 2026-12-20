@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -76,6 +77,7 @@ import com.smartvolume.pro.pro.LicenseStorage
 import com.smartvolume.pro.service.ScreenCastStreamService
 import com.smartvolume.pro.service.SmartDriveService
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 @Composable
 fun MainScreen(
@@ -88,7 +90,6 @@ fun MainScreen(
     var showSettingsDialog by remember { mutableStateOf(initialOpenSettings) }
     var showLicenseDialog by remember { mutableStateOf(false) }
 
-    // Режим конструктора главного экрана (карандаш)
     var isEditMode by remember { mutableStateOf(false) }
     var showAddBlockDialog by remember { mutableStateOf(false) }
     var pendingWidgetId by remember { mutableIntStateOf(-1) }
@@ -98,7 +99,6 @@ fun MainScreen(
     var isScreenStreaming by remember { mutableStateOf(ScreenCastStreamService.isStreaming) }
     var screenStreamStatus by remember { mutableStateOf(ScreenCastStreamService.streamStatusText) }
 
-    // Системный хост для встраиваемых Android-виджетов (PRO)
     val appWidgetHost = remember {
         runCatching {
             AppWidgetHost(context.applicationContext, DashboardLayoutManager.APP_WIDGET_HOST_ID)
@@ -113,80 +113,110 @@ fun MainScreen(
         }
     }
 
+    fun finalizeAddWidget(widgetId: Int) {
+        val info = runCatching {
+            AppWidgetManager.getInstance(context).getAppWidgetInfo(widgetId)
+        }.getOrNull()
+        val label = info?.loadLabel(context.packageManager)?.toString()
+            ?: AppStrings.tr("Виджет Android", "Android Widget")
+        val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+        val minW = info?.minWidth?.let { (it / density).toInt().coerceIn(180, 420) } ?: 280
+        val minH = info?.minHeight?.let { (it / density).toInt().coerceIn(130, 360) } ?: 180
+        DashboardLayoutManager.addExternalWidgetBlock(
+            context = context,
+            appWidgetId = widgetId,
+            label = label,
+            minWidthDp = minW,
+            minHeightDp = minH
+        )
+        pendingWidgetId = -1
+        revisionTick++
+    }
+
     val widgetConfigureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val widgetId = pendingWidgetId
-        pendingWidgetId = -1
         if (widgetId > 0) {
             if (result.resultCode == Activity.RESULT_OK) {
-                val info = runCatching {
-                    AppWidgetManager.getInstance(context).getAppWidgetInfo(widgetId)
-                }.getOrNull()
-                val label = info?.loadLabel(context.packageManager)?.toString()
-                    ?: AppStrings.tr("Виджет Android", "Android Widget")
-                val minW = info?.minWidth?.let { (it / context.resources.displayMetrics.density).toInt() } ?: 280
-                val minH = info?.minHeight?.let { (it / context.resources.displayMetrics.density).toInt() } ?: 180
-                DashboardLayoutManager.addExternalWidgetBlock(
-                    context = context,
-                    appWidgetId = widgetId,
-                    label = label,
-                    minWidthDp = minW,
-                    minHeightDp = minH
-                )
-                revisionTick++
+                finalizeAddWidget(widgetId)
             } else {
                 runCatching { appWidgetHost?.deleteAppWidgetId(widgetId) }
+                pendingWidgetId = -1
             }
+        }
+    }
+
+    fun proceedWithWidgetConfigureOrAdd(widgetId: Int) {
+        val info = runCatching {
+            AppWidgetManager.getInstance(context).getAppWidgetInfo(widgetId)
+        }.getOrNull()
+        if (info?.configure != null) {
+            pendingWidgetId = widgetId
+            val cfgIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
+                component = info.configure
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+            }
+            val launched = runCatching {
+                widgetConfigureLauncher.launch(cfgIntent)
+                true
+            }.getOrDefault(false)
+            if (!launched) {
+                finalizeAddWidget(widgetId)
+            }
+        } else {
+            finalizeAddWidget(widgetId)
+        }
+    }
+
+    val widgetBindLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val widgetId = result.data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingWidgetId)
+            ?: pendingWidgetId
+        if (result.resultCode == Activity.RESULT_OK && widgetId > 0) {
+            proceedWithWidgetConfigureOrAdd(widgetId)
+        } else {
+            if (widgetId > 0) {
+                runCatching { appWidgetHost?.deleteAppWidgetId(widgetId) }
+            }
+            pendingWidgetId = -1
         }
     }
 
     val widgetPickLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val widgetId = result.data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1)
+        val widgetId = result.data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingWidgetId)
             ?: pendingWidgetId
         if (result.resultCode == Activity.RESULT_OK && widgetId > 0) {
-            val info = runCatching {
-                AppWidgetManager.getInstance(context).getAppWidgetInfo(widgetId)
-            }.getOrNull()
-            if (info?.configure != null) {
-                pendingWidgetId = widgetId
-                val cfgIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
-                    component = info.configure
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                }
-                val launched = runCatching {
-                    widgetConfigureLauncher.launch(cfgIntent)
-                    true
-                }.getOrDefault(false)
-                if (!launched) {
-                    val label = info.loadLabel(context.packageManager)?.toString()
-                        ?: AppStrings.tr("Виджет Android", "Android Widget")
-                    DashboardLayoutManager.addExternalWidgetBlock(
-                        context = context,
-                        appWidgetId = widgetId,
-                        label = label,
-                        minWidthDp = 280,
-                        minHeightDp = 180
-                    )
-                    pendingWidgetId = -1
-                    revisionTick++
+            val mgr = AppWidgetManager.getInstance(context)
+            val info = runCatching { mgr.getAppWidgetInfo(widgetId) }.getOrNull()
+            val provider = info?.provider ?: result.data?.component
+            if (info != null) {
+                proceedWithWidgetConfigureOrAdd(widgetId)
+            } else if (provider != null) {
+                val bound = runCatching { mgr.bindAppWidgetIdIfAllowed(widgetId, provider) }.getOrDefault(false)
+                if (bound) {
+                    proceedWithWidgetConfigureOrAdd(widgetId)
+                } else {
+                    pendingWidgetId = widgetId
+                    val bindIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
+                        putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                        putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, provider)
+                    }
+                    val launched = runCatching {
+                        widgetBindLauncher.launch(bindIntent)
+                        true
+                    }.getOrDefault(false)
+                    if (!launched) {
+                        runCatching { appWidgetHost?.deleteAppWidgetId(widgetId) }
+                        pendingWidgetId = -1
+                    }
                 }
             } else {
-                val label = info?.loadLabel(context.packageManager)?.toString()
-                    ?: AppStrings.tr("Виджет Android", "Android Widget")
-                val minW = info?.minWidth?.let { (it / context.resources.displayMetrics.density).toInt() } ?: 280
-                val minH = info?.minHeight?.let { (it / context.resources.displayMetrics.density).toInt() } ?: 180
-                DashboardLayoutManager.addExternalWidgetBlock(
-                    context = context,
-                    appWidgetId = widgetId,
-                    label = label,
-                    minWidthDp = minW,
-                    minHeightDp = minH
-                )
+                runCatching { appWidgetHost?.deleteAppWidgetId(widgetId) }
                 pendingWidgetId = -1
-                revisionTick++
             }
         } else {
             if (widgetId > 0) {
@@ -289,11 +319,13 @@ fun MainScreen(
     }
 
     @Composable
-    fun RenderDashboardBlock(block: DashboardBlockItem) {
+    fun RenderDashboardBlock(block: DashboardBlockItem, blockIndex: Int, totalBlocks: Int) {
         EditableDashboardBlockContainer(
             block = block,
             isEditMode = isEditMode,
-            isFreeformMode = layoutMode == DashboardLayoutMode.FREEFORM,
+            layoutMode = layoutMode,
+            blockIndex = blockIndex,
+            totalBlocks = totalBlocks,
             accentBlue = accentBlue,
             accentRed = accentRed,
             onDelete = {
@@ -307,16 +339,16 @@ fun MainScreen(
             onFreeformMoved = { dxDp, dyDp ->
                 DashboardLayoutManager.updateFreeformGeometry(
                     blockId = block.id,
-                    newX = block.freeX + dxDp,
-                    newY = block.freeY + dyDp
+                    newX = (block.freeX + dxDp).coerceAtLeast(0f),
+                    newY = (block.freeY + dyDp).coerceAtLeast(0f)
                 )
                 revisionTick++
             },
             onFreeformResized = { dwDp, dhDp ->
                 DashboardLayoutManager.updateFreeformGeometry(
                     blockId = block.id,
-                    newWidth = block.freeWidth + dwDp,
-                    newHeight = block.freeHeight + dhDp
+                    newWidth = (block.freeWidth + dwDp).coerceIn(180f, 900f),
+                    newHeight = (block.freeHeight + dhDp).coerceIn(120f, 700f)
                 )
                 revisionTick++
             },
@@ -330,7 +362,22 @@ fun MainScreen(
                 DashboardBlockType.AUDIO_MEDIA -> {
                     TelemetryAndVolumeCard(
                         context = context,
-                        revisionTick = revisionTick,
+                        liveTick = revisionTick,
+                        isNight = isNight,
+                        cardBorder = cardBorder,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accentBlue = accentBlue,
+                        accentGreen = accentGreen,
+                        accentAmber = accentAmber,
+                        onOpenCustomCurve = { showSettingsDialog = true },
+                        onOpenSafetyLimiter = { showSettingsDialog = true },
+                        onStateChanged = { revisionTick++ }
+                    )
+                }
+                DashboardBlockType.WEATHER -> {
+                    Weather3DCard(
+                        liveTick = revisionTick,
                         isNight = isNight,
                         cardBg = cardBg,
                         cardBorder = cardBorder,
@@ -339,20 +386,7 @@ fun MainScreen(
                         accentBlue = accentBlue,
                         accentGreen = accentGreen,
                         accentAmber = accentAmber,
-                        accentRed = accentRed,
-                        onStateChanged = { revisionTick++ }
-                    )
-                }
-                DashboardBlockType.WEATHER -> {
-                    WeatherAndOutsideTempCard(
-                        isNight = isNight,
-                        cardBg = cardBg,
-                        cardBorder = cardBorder,
-                        textPrimary = textPrimary,
-                        textSecondary = textSecondary,
-                        accentBlue = accentBlue,
-                        accentAmber = accentAmber,
-                        accentRed = accentRed
+                        onRefreshClick = { revisionTick++ }
                     )
                 }
                 DashboardBlockType.NAVIGATION_HUD -> {
@@ -501,7 +535,8 @@ fun MainScreen(
                     .statusBarsPadding()
                     .padding(innerPadding)
             ) {
-                val isWide = maxWidth >= 680.dp
+                val viewportWidth = maxWidth
+                val viewportHeight = maxHeight
 
                 Column(
                     modifier = Modifier
@@ -509,7 +544,7 @@ fun MainScreen(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Компактная шапка + кнопка-карандаш конструктора экрана
+                    // Верхняя панель
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -567,7 +602,6 @@ fun MainScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Кнопка-карандаш редактирования главного экрана
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (isEditMode) accentBlue else cardBg,
@@ -654,7 +688,7 @@ fun MainScreen(
                         )
                     }
 
-                    // Основная рабочая область (1 колонка / 2 колонки / Свободный холст)
+                    // Рабочая область: 1 колонка / 2 колонки / Хаотично
                     when (layoutMode) {
                         DashboardLayoutMode.ONE_COLUMN -> {
                             Column(
@@ -664,54 +698,41 @@ fun MainScreen(
                                     .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                blocksSnapshot.forEach { block ->
-                                    RenderDashboardBlock(block)
+                                blocksSnapshot.forEachIndexed { index, block ->
+                                    RenderDashboardBlock(block, index, blocksSnapshot.size)
                                 }
                                 Spacer(Modifier.height(12.dp))
                             }
                         }
 
                         DashboardLayoutMode.TWO_COLUMNS -> {
-                            if (isWide) {
-                                val leftBlocks = blocksSnapshot.filterIndexed { index, _ -> index % 2 == 0 }
-                                val rightBlocks = blocksSnapshot.filterIndexed { index, _ -> index % 2 == 1 }
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                        .verticalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        leftBlocks.forEach { block ->
-                                            RenderDashboardBlock(block)
-                                        }
-                                        Spacer(Modifier.height(12.dp))
-                                    }
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        rightBlocks.forEach { block ->
-                                            RenderDashboardBlock(block)
-                                        }
-                                        Spacer(Modifier.height(12.dp))
-                                    }
-                                }
-                            } else {
+                            val indexedBlocks = blocksSnapshot.mapIndexed { idx, item -> idx to item }
+                            val leftBlocks = indexedBlocks.filter { (idx, _) -> idx % 2 == 0 }
+                            val rightBlocks = indexedBlocks.filter { (idx, _) -> idx % 2 == 1 }
+
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
                                 Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                        .verticalScroll(rememberScrollState()),
+                                    modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    blocksSnapshot.forEach { block ->
-                                        RenderDashboardBlock(block)
+                                    leftBlocks.forEach { (originalIdx, block) ->
+                                        RenderDashboardBlock(block, originalIdx, blocksSnapshot.size)
+                                    }
+                                    Spacer(Modifier.height(12.dp))
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    rightBlocks.forEach { (originalIdx, block) ->
+                                        RenderDashboardBlock(block, originalIdx, blocksSnapshot.size)
                                     }
                                     Spacer(Modifier.height(12.dp))
                                 }
@@ -719,10 +740,14 @@ fun MainScreen(
                         }
 
                         DashboardLayoutMode.FREEFORM -> {
-                            val maxRightDp = (blocksSnapshot.maxOfOrNull { it.freeX + it.freeWidth + 32f } ?: 920f)
-                                .coerceAtLeast(920f)
-                            val maxBottomDp = (blocksSnapshot.maxOfOrNull { it.freeY + it.freeHeight + 48f } ?: 720f)
-                                .coerceAtLeast(720f)
+                            val canvasW = maxOf(
+                                viewportWidth.value,
+                                (blocksSnapshot.maxOfOrNull { it.freeX + it.freeWidth + 24f } ?: 0f)
+                            )
+                            val canvasH = maxOf(
+                                viewportHeight.value,
+                                (blocksSnapshot.maxOfOrNull { it.freeY + it.freeHeight + 36f } ?: 0f)
+                            )
 
                             Box(
                                 modifier = Modifier
@@ -733,16 +758,19 @@ fun MainScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .width(maxRightDp.dp)
-                                        .height(maxBottomDp.dp)
+                                        .width(canvasW.dp)
+                                        .height(canvasH.dp)
                                 ) {
-                                    blocksSnapshot.forEach { block ->
+                                    blocksSnapshot.forEachIndexed { index, block ->
                                         Box(
-                                            modifier = Modifier
-                                                .offset(x = block.freeX.dp, y = block.freeY.dp)
-                                                .width(block.freeWidth.dp)
+                                            modifier = Modifier.offset {
+                                                IntOffset(
+                                                    x = block.freeX.dp.roundToPx(),
+                                                    y = block.freeY.dp.roundToPx()
+                                                )
+                                            }
                                         ) {
-                                            RenderDashboardBlock(block)
+                                            RenderDashboardBlock(block, index, blocksSnapshot.size)
                                         }
                                     }
                                 }
