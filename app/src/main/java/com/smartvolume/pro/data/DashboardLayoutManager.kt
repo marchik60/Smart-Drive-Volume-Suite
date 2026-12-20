@@ -1,11 +1,14 @@
 package com.smartvolume.pro.data
 
+import android.app.ActivityOptions
 import android.appwidget.AppWidgetHost
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -23,16 +26,16 @@ enum class DashboardBlockType(
     val proOnly: Boolean = false
 ) {
     TELEMETRY(
-        titleRu = "Телеметрия и спидометр",
-        titleEn = "Telemetry & Speedometer",
-        descRu = "3D-автомобиль, цифровой спидометр, GPS и лимиты",
-        descEn = "3D vehicle, digital speedometer, GPS & limits"
+        titleRu = "Телеметрия, спидометр и звук",
+        titleEn = "Telemetry, Speedometer & Audio",
+        descRu = "3D-автомобиль, спидометр, громкость +/−, треки и плееры",
+        descEn = "3D vehicle, speedometer, volume +/−, tracks & players"
     ),
     AUDIO_MEDIA(
-        titleRu = "Звук и медиаплеер",
-        titleEn = "Audio & Media Player",
-        descRu = "Громкость +/−, без звука, треки и карусель плееров",
-        descEn = "Volume +/−, mute, track controls & player carousel"
+        titleRu = "Звук и медиаплеер (доп. блок)",
+        titleEn = "Audio & Media Player (Extra)",
+        descRu = "Дополнительная карточка громкости и карусели плееров",
+        descEn = "Extra volume +/−, mute & player carousel card"
     ),
     WEATHER(
         titleRu = "Погода и температура",
@@ -44,7 +47,7 @@ enum class DashboardBlockType(
         titleRu = "Навигатор (HUD / Окно в окне)",
         titleEn = "Navigation (HUD / PiP)",
         descRu = "Мини-окно навигатора или стрелки манёвров из уведомлений",
-        descEn = "Mini navigator PiP window or turn-by-turn HUD"
+        descEn = "Mini navigator window or turn-by-turn HUD"
     ),
     PROJECTION(
         titleRu = "Проекция (AA / CarPlay)",
@@ -123,7 +126,11 @@ object DashboardLayoutManager {
         if (blocks.isNotEmpty()) return
         val raw = SettingsStore.dashboardBlocksSerialized
         if (raw.isNotBlank()) {
-            val parsed = deserializeBlocks(raw)
+            val parsed = deserializeBlocks(raw).toMutableList()
+            // Убираем устаревший дубликат blk_audio рядом с blk_telemetry из старой версии
+            if (parsed.any { it.id == "blk_telemetry" } && parsed.any { it.id == "blk_audio" }) {
+                parsed.removeAll { it.id == "blk_audio" }
+            }
             if (parsed.isNotEmpty()) {
                 blocks.clear()
                 blocks.addAll(parsed)
@@ -146,34 +153,26 @@ object DashboardLayoutManager {
                     freeHeight = 320f
                 ),
                 DashboardBlockItem(
-                    id = "blk_audio",
-                    type = DashboardBlockType.AUDIO_MEDIA,
+                    id = "blk_weather",
+                    type = DashboardBlockType.WEATHER,
                     freeX = 448f,
                     freeY = 12f,
                     freeWidth = 420f,
-                    freeHeight = 260f
-                ),
-                DashboardBlockItem(
-                    id = "blk_weather",
-                    type = DashboardBlockType.WEATHER,
-                    freeX = 12f,
-                    freeY = 348f,
-                    freeWidth = 420f,
-                    freeHeight = 160f
+                    freeHeight = 175f
                 ),
                 DashboardBlockItem(
                     id = "blk_nav",
                     type = DashboardBlockType.NAVIGATION_HUD,
                     freeX = 448f,
-                    freeY = 288f,
+                    freeY = 202f,
                     freeWidth = 420f,
-                    freeHeight = 220f
+                    freeHeight = 230f
                 ),
                 DashboardBlockItem(
                     id = "blk_projection",
                     type = DashboardBlockType.PROJECTION,
                     freeX = 12f,
-                    freeY = 524f,
+                    freeY = 348f,
                     freeWidth = 420f,
                     freeHeight = 270f
                 ),
@@ -181,7 +180,7 @@ object DashboardLayoutManager {
                     id = "blk_toggles",
                     type = DashboardBlockType.QUICK_TOGGLES,
                     freeX = 448f,
-                    freeY = 524f,
+                    freeY = 448f,
                     freeWidth = 420f,
                     freeHeight = 230f
                 ),
@@ -189,7 +188,7 @@ object DashboardLayoutManager {
                     id = "blk_locator",
                     type = DashboardBlockType.CAR_LOCATOR,
                     freeX = 12f,
-                    freeY = 810f,
+                    freeY = 634f,
                     freeWidth = 420f,
                     freeHeight = 180f
                 )
@@ -297,7 +296,14 @@ object DashboardLayoutManager {
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     }
 
-    fun launchNavigatorWindow(context: Context, preferSplitOrPip: Boolean = true): Boolean {
+    /**
+     * Запускает навигатор в режиме:
+     * - "SPLIT" — разделение экрана рядом с дашбордом;
+     * - "OVERLAY_POPUP" — плавающее свободное мини-окно (Freeform / Multi-window) поверх правой части экрана.
+     * Если прошивка ГУ запрещает freeform для внешних Activity, плавно откатывается на стандартный запуск,
+     * а подсказки маршрута продолжают отображаться в HUD-карточке.
+     */
+    fun launchNavigatorWindow(context: Context, openMode: String = SettingsStore.navigatorWindowOpenMode): Boolean {
         val candidates = listOf(
             SettingsStore.preferredNavigatorPackage,
             "ru.yandex.yandexnavi",
@@ -307,13 +313,41 @@ object DashboardLayoutManager {
         ).distinct()
 
         val pm = context.packageManager
+        val dm = context.resources.displayMetrics
+        val popupBounds = Rect(
+            (dm.widthPixels * 0.48f).toInt(),
+            (dm.heightPixels * 0.14f).toInt(),
+            (dm.widthPixels * 0.97f).toInt(),
+            (dm.heightPixels * 0.86f).toInt()
+        )
+
         for (pkg in candidates) {
             if (pkg.isBlank()) continue
             val launchIntent = pm.getLaunchIntentForPackage(pkg) ?: continue
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (preferSplitOrPip && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 launchIntent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
             }
+
+            if (openMode == "OVERLAY_POPUP" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                val popupStarted = runCatching {
+                    val opts = ActivityOptions.makeBasic()
+                    opts.setLaunchBounds(popupBounds)
+                    // 5 = WINDOWING_MODE_FREEFORM в Android ActivityTaskManager
+                    runCatching {
+                        val m = ActivityOptions::class.java.getMethod(
+                            "setLaunchWindowingMode",
+                            Int::class.javaPrimitiveType
+                        )
+                        m.invoke(opts, 5)
+                    }
+                    val bundle: Bundle = opts.toBundle()
+                    context.startActivity(launchIntent, bundle)
+                    true
+                }.getOrDefault(false)
+                if (popupStarted) return true
+            }
+
             val started = runCatching {
                 context.startActivity(launchIntent)
                 true
