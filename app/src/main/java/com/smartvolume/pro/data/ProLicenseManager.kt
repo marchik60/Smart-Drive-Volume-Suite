@@ -34,6 +34,10 @@ object ProLicenseManager {
         return "SDS-${hex.substring(0, 4)}-${hex.substring(4, 8)}"
     }
 
+    fun refreshLicenseState(context: Context) {
+        loadLicenseState(context)
+    }
+
     fun loadLicenseState(context: Context) {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedKey = sp.getString("license_key", "").orEmpty()
@@ -90,11 +94,6 @@ object ProLicenseManager {
         return true
     }
 
-    /**
-     * Формат ключа:
-     * SDS1-XXXX-XXXX — тариф 200 ₽ (1 устройство: Телефон или Магнитола)
-     * SDS2-XXXX-XXXX — тариф 300 ₽ (2 устройства: Телефон + Магнитола)
-     */
     fun generateExpectedKey(deviceId: String, plan: LicensePlan): String {
         val prefix = if (plan == LicensePlan.PRO_DUO) "SDS2" else "SDS1"
         val mac = Mac.getInstance("HmacSHA256")
