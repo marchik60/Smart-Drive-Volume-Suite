@@ -1,6 +1,7 @@
 package com.smartvolume.pro.ui
 
 import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
@@ -49,8 +50,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,7 +69,6 @@ import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.DashboardBlockItem
 import com.smartvolume.pro.data.DashboardBlockType
 import com.smartvolume.pro.data.DashboardLayoutMode
-import kotlin.math.roundToInt
 
 @Composable
 fun EditableDashboardBlockContainer(
@@ -93,7 +95,10 @@ fun EditableDashboardBlockContainer(
     val isTwoCols = layoutMode == DashboardLayoutMode.TWO_COLUMNS
     val isLeftColumn = blockIndex % 2 == 0
 
-    // Расчёт доступных направлений стрелок строго по правилам режима
+    // Логика стрелок строго по режиму:
+    // - 1 колонка: только Вверх / Вниз
+    // - 2 колонки: Вправо (если слева), Влево (если справа) + Вверх / Вниз в своей колонке
+    // - Хаотично: стрелок нет вообще
     val canMoveUp = if (isTwoCols) blockIndex >= 2 else blockIndex > 0
     val canMoveDown = if (isTwoCols) blockIndex + 2 < totalBlocks else blockIndex < totalBlocks - 1
     val canMoveLeft = isTwoCols && !isLeftColumn
@@ -108,14 +113,14 @@ fun EditableDashboardBlockContainer(
             Modifier.fillMaxWidth()
         }
     ) {
-        // Содержимое карточки / виджета
+        // Само содержимое блока (когда isEditMode == false, касания идут напрямую в кнопки и сторонний виджет)
         Box(
             modifier = if (isFreeform) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
             content = content
         )
 
         if (isEditMode) {
-            // Прозрачный щит в режиме правки: блокирует случайные нажатия внутри виджета/карточки
+            // Перехват нажатий поверх карточки/виджета только во время редактирования
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -131,7 +136,6 @@ fun EditableDashboardBlockContainer(
                     }
             )
 
-            // Контур выделения блока
             Surface(
                 modifier = Modifier.matchParentSize(),
                 shape = RoundedCornerShape(20.dp),
@@ -140,7 +144,7 @@ fun EditableDashboardBlockContainer(
             ) {}
 
             if (isFreeform) {
-                // ХАОТИЧНЫЙ РЕЖИМ: стрелок НЕТ — только ручка перетаскивания сверху по центру
+                // ХАОТИЧНЫЙ РЕЖИМ: стрелок НЕТ — только плашка перетаскивания сверху по центру
                 Surface(
                     shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp),
                     color = accentBlue,
@@ -159,10 +163,9 @@ fun EditableDashboardBlockContainer(
                             }
                         }
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    Box(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.DragHandle,
@@ -173,7 +176,7 @@ fun EditableDashboardBlockContainer(
                     }
                 }
 
-                // Кнопка удаления в правом верхнем углу
+                // Удаление блока
                 Surface(
                     shape = CircleShape,
                     color = accentRed,
@@ -194,7 +197,7 @@ fun EditableDashboardBlockContainer(
                     }
                 }
 
-                // Уголок изменения размера (правый нижний угол)
+                // Изменение размера (правый нижний угол)
                 Surface(
                     shape = RoundedCornerShape(topStart = 10.dp, bottomEnd = 18.dp),
                     color = accentBlue,
@@ -223,7 +226,7 @@ fun EditableDashboardBlockContainer(
                     }
                 }
             } else {
-                // РЕЖИМ 1 ИЛИ 2 КОЛОНКИ: панель со стрелками по условию
+                // РЕЖИМ 1 ИЛИ 2 КОЛОНКИ: стрелки перемещения + удаление
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -315,13 +318,17 @@ fun ExternalAndroidWidgetCard(
         }
     }
 
+    val targetW = block.freeWidth.toInt().coerceIn(180, 900)
+    val targetH = block.freeHeight.toInt().coerceIn(120, 720)
+    var lastAppliedSizeKey by remember(widgetId) { mutableIntStateOf(0) }
+
     val cardBg = if (isNight) Color(0xCC111C33) else Color(0xF2FFFFFF)
     val cardBorder = if (isNight) Color(0xFF233554) else Color(0xFFC5D5EC)
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height(block.freeHeight.coerceIn(120, 620).dp),
+            .height(targetH.dp),
         shape = RoundedCornerShape(20.dp),
         color = cardBg,
         border = BorderStroke(1.dp, cardBorder)
@@ -335,15 +342,14 @@ fun ExternalAndroidWidgetCard(
                     runCatching {
                         val hostView = appWidgetHost.createView(ctx.applicationContext, widgetId, providerInfo)
                         hostView.setAppWidget(widgetId, providerInfo)
-                        val minW = block.freeWidth.toInt().coerceAtLeast(160)
-                        val minH = block.freeHeight.toInt().coerceAtLeast(120)
                         val opts = Bundle().apply {
-                            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, minW)
-                            putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, minW)
-                            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, minH)
-                            putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, minH)
+                            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, targetW)
+                            putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, targetW)
+                            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, targetH)
+                            putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, targetH)
                         }
                         hostView.updateAppWidgetOptions(opts)
+                        lastAppliedSizeKey = targetW * 10000 + targetH
                         hostView
                     }.getOrElse {
                         android.widget.TextView(ctx).apply {
@@ -352,11 +358,11 @@ fun ExternalAndroidWidgetCard(
                     }
                 },
                 update = { view ->
-                    if (view is android.appwidget.AppWidgetHostView) {
-                        val minW = block.freeWidth.toInt().coerceAtLeast(160)
-                        val minH = block.freeHeight.toInt().coerceAtLeast(120)
+                    val sizeKey = targetW * 10000 + targetH
+                    if (view is AppWidgetHostView && lastAppliedSizeKey != sizeKey) {
+                        lastAppliedSizeKey = sizeKey
                         runCatching {
-                            view.updateAppWidgetSize(null, minW, minH, minW, minH)
+                            view.updateAppWidgetSize(null, targetW, targetH, targetW, targetH)
                         }
                     }
                 }
@@ -530,7 +536,6 @@ fun AddDashboardBlockDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Системный сторонний виджет Android
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = accentBlue.copy(alpha = 0.16f),
