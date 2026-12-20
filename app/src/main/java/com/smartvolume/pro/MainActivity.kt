@@ -27,7 +27,7 @@ import com.smartvolume.pro.data.ScreenOrientationMode
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.VehicleGarageCatalog
 import com.smartvolume.pro.service.MediaNotificationListener
-import com.smartvolume.pro.service.SmartDriveForegroundService
+import com.smartvolume.pro.service.SmartDriveService
 import com.smartvolume.pro.ui.MainScreen
 import com.smartvolume.pro.ui.SplashOverlayScreen
 import com.smartvolume.pro.ui.VehicleFirstRunSetupDialog
@@ -61,8 +61,7 @@ class MainActivity : ComponentActivity() {
         splashSessionKey = 1
 
         SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(this)
-        SettingsStore.currentDisplayVolume = VolumeController.getCurrentVolume(this)
-        SettingsStore.isMuted = VolumeController.isSystemMuted(this)
+        SettingsStore.currentDisplayVolume = VolumeController.getDisplayVolume(this)
         SettingsStore.resolveIsNight(this)
 
         applyOrientationMode(SettingsStore.screenOrientationMode)
@@ -126,14 +125,13 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         ProLicenseManager.refreshLicenseState(this)
         SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(this)
-        SettingsStore.currentDisplayVolume = VolumeController.getCurrentVolume(this)
-        SettingsStore.isMuted = VolumeController.isSystemMuted(this)
+        SettingsStore.currentDisplayVolume = VolumeController.getDisplayVolume(this)
         SettingsStore.resolveIsNight(this)
         permissionRevision++
     }
 
     private fun startSmartDriveService() {
-        val intent = Intent(this, SmartDriveForegroundService::class.java)
+        val intent = Intent(this, SmartDriveService::class.java)
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(intent)
@@ -149,7 +147,7 @@ class MainActivity : ComponentActivity() {
         AppLog.i("APP", "Пользователь завершил работу Smart Drive Suite")
         SettingsStore.save(this)
         runCatching {
-            stopService(Intent(this, SmartDriveForegroundService::class.java))
+            stopService(Intent(this, SmartDriveService::class.java))
         }
         finishAndRemoveTask()
     }
