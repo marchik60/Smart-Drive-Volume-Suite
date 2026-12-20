@@ -80,6 +80,12 @@ enum class DashboardBlockType(
         descRu = "Любой системный виджет (Яндекс Музыка, Погода, Часы) в 3D-рамке",
         descEn = "Any installed Android widget inside a 3D glass card",
         proOnly = true
+    ),
+    APP_WINDOW(
+        titleRu = "Окно приложения",
+        titleEn = "Embedded App Window",
+        descRu = "Любое приложение (Telegram, Навигатор, YouTube) в настраиваемой рамке",
+        descEn = "Any installed app (Telegram, Maps, Media) inside a framed window"
     )
 }
 
@@ -91,13 +97,19 @@ data class DashboardBlockItem(
     val freeX: Float = 16f,
     val freeY: Float = 16f,
     val freeWidth: Float = 360f,
-    val freeHeight: Float = 240f
+    val freeHeight: Float = 240f,
+    val packageName: String = ""
 ) {
     fun resolveTitle(): String {
         if (customTitle.isNotBlank()) return customTitle
         return AppStrings.tr(type.titleRu, type.titleEn)
     }
 }
+
+data class InstalledAppEntry(
+    val packageName: String,
+    val label: String
+)
 
 data class NavHudSnapshot(
     val active: Boolean = false,
@@ -127,7 +139,6 @@ object DashboardLayoutManager {
         val raw = SettingsStore.dashboardBlocksSerialized
         if (raw.isNotBlank()) {
             val parsed = deserializeBlocks(raw).toMutableList()
-            // Убираем устаревший дубликат blk_audio рядом с blk_telemetry из старой версии
             if (parsed.any { it.id == "blk_telemetry" } && parsed.any { it.id == "blk_audio" }) {
                 parsed.removeAll { it.id == "blk_audio" }
             }
@@ -247,6 +258,114 @@ object DashboardLayoutManager {
         SettingsStore.save(context)
     }
 
+    /**
+     * Добавляет окно любого установленного приложения на дашборд.
+     * Если пользователь сейчас в режиме 1 или 2 колонок — автоматически переводит макет в «Хаотично» (FREEFORM),
+     * чтобы можно было сразу задать размер рамки и расположить её в нужном месте экрана.
+     */
+    fun addAppWindowBlock(
+        context: Context,
+        packageName: String,
+        appLabel: String
+    ) {
+        val index = blocks.size
+        val col = index % 2
+        val row = index / 2
+        blocks.add(
+            DashboardBlockItem(
+                id = "app_${UUID.randomUUID().toString().take(6)}",
+                type = DashboardBlockType.APP_WINDOW,
+                customTitle = appLabel,
+                freeX = 24f + col * 430f,
+                freeY = 24f + row * 260f,
+                freeWidth = 420f,
+                freeHeight = 340f,
+                packageName = packageName
+            )
+        )
+        if (SettingsStore.dashboardLayoutMode != DashboardLayoutMode.FREEFORM) {
+            SettingsStore.dashboardLayoutMode = DashboardLayoutMode.FREEFORM
+            SettingsStore.dashboardGridColumns = 0
+        }
+        layoutRevision++
+        SettingsStore.save(context)
+    }
+
+    fun getLaunchableApps(context: Context): List<InstalledAppEntry> {
+        val pm = context.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val resolveInfos = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(mainIntent, 0)
+            }
+        }.getOrDefault(emptyList())
+
+        val ownPkg = context.packageName
+        return resolveInfos
+            .mapNotNull { ri ->
+                val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+                if (pkg == ownPkg) return@mapNotNull null
+                val label = runCatching { ri.loadLabel(pm)?.toString() }.getOrNull()?.trim()
+                    ?.takeIf { it.isNotEmpty() } ?: pkg
+                InstalledAppEntry(packageName = pkg, label = label)
+            }
+            .distinctBy { it.packageName }
+            .sortedBy { it.label.lowercase() }
+    }
+
+    /**
+     * Запускает выбранное приложение строго в экранных координатах [boundsPx] (внутри рамки на дашборде)
+     * через Multi-Window / Freeform ActivityOptions.setLaunchBounds.
+     */
+    fun launchAppInFrameBounds(
+        context: Context,
+        packageName: String,
+        boundsPx: Rect
+    ): Boolean {
+        if (packageName.isBlank()) return false
+        val pm = context.packageManager
+        val launchIntent = pm.getLaunchIntentForPackage(packageName) ?: return false
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
+        }
+
+        val safeBounds = Rect(
+            boundsPx.left.coerceAtLeast(0),
+            boundsPx.top.coerceAtLeast(0),
+            boundsPx.right.coerceAtLeast(boundsPx.left + 120),
+            boundsPx.bottom.coerceAtLeast(boundsPx.top + 120)
+        )
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val freeformLaunched = runCatching {
+                val opts = ActivityOptions.makeBasic()
+                opts.setLaunchBounds(safeBounds)
+                runCatching {
+                    val m = ActivityOptions::class.java.getMethod(
+                        "setLaunchWindowingMode",
+                        Int::class.javaPrimitiveType
+                    )
+                    // 5 = WINDOWING_MODE_FREEFORM
+                    m.invoke(opts, 5)
+                }
+                context.startActivity(launchIntent, opts.toBundle())
+                true
+            }.getOrDefault(false)
+            if (freeformLaunched) return true
+        }
+
+        return runCatching {
+            context.startActivity(launchIntent)
+            true
+        }.getOrDefault(false)
+    }
+
     fun removeBlock(context: Context, blockId: String, widgetHost: AppWidgetHost? = null) {
         val target = blocks.firstOrNull { it.id == blockId } ?: return
         if (target.type == DashboardBlockType.ANDROID_WIDGET && target.appWidgetId > 0) {
@@ -281,8 +400,8 @@ object DashboardLayoutManager {
         blocks[idx] = old.copy(
             freeX = (newX ?: old.freeX).coerceIn(0f, 2400f),
             freeY = (newY ?: old.freeY).coerceIn(0f, 3600f),
-            freeWidth = (newWidth ?: old.freeWidth).coerceIn(190f, 920f),
-            freeHeight = (newHeight ?: old.freeHeight).coerceIn(110f, 760f)
+            freeWidth = (newWidth ?: old.freeWidth).coerceIn(190f, 1100f),
+            freeHeight = (newHeight ?: old.freeHeight).coerceIn(120f, 860f)
         )
     }
 
@@ -296,13 +415,6 @@ object DashboardLayoutManager {
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     }
 
-    /**
-     * Запускает навигатор в режиме:
-     * - "SPLIT" — разделение экрана рядом с дашбордом;
-     * - "OVERLAY_POPUP" — плавающее свободное мини-окно (Freeform / Multi-window) поверх правой части экрана.
-     * Если прошивка ГУ запрещает freeform для внешних Activity, плавно откатывается на стандартный запуск,
-     * а подсказки маршрута продолжают отображаться в HUD-карточке.
-     */
     fun launchNavigatorWindow(context: Context, openMode: String = SettingsStore.navigatorWindowOpenMode): Boolean {
         val candidates = listOf(
             SettingsStore.preferredNavigatorPackage,
@@ -333,7 +445,6 @@ object DashboardLayoutManager {
                 val popupStarted = runCatching {
                     val opts = ActivityOptions.makeBasic()
                     opts.setLaunchBounds(popupBounds)
-                    // 5 = WINDOWING_MODE_FREEFORM в Android ActivityTaskManager
                     runCatching {
                         val m = ActivityOptions::class.java.getMethod(
                             "setLaunchWindowingMode",
@@ -417,7 +528,8 @@ object DashboardLayoutManager {
     fun serializeBlocks(): String {
         return blocks.joinToString(";") { b ->
             val safeTitle = b.customTitle.replace("|", " ").replace(";", " ")
-            "${b.id}|${b.type.name}|${b.appWidgetId}|$safeTitle|${b.freeX}|${b.freeY}|${b.freeWidth}|${b.freeHeight}"
+            val safePkg = b.packageName.replace("|", "").replace(";", "")
+            "${b.id}|${b.type.name}|${b.appWidgetId}|$safeTitle|${b.freeX}|${b.freeY}|${b.freeWidth}|${b.freeHeight}|$safePkg"
         }
     }
 
@@ -434,7 +546,8 @@ object DashboardLayoutManager {
                 freeX = p[4].toFloatOrNull() ?: 16f,
                 freeY = p[5].toFloatOrNull() ?: 16f,
                 freeWidth = p[6].toFloatOrNull() ?: 410f,
-                freeHeight = p[7].toFloatOrNull() ?: 220f
+                freeHeight = p[7].toFloatOrNull() ?: 220f,
+                packageName = p.getOrNull(8) ?: ""
             )
         }
     }
