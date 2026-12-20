@@ -5,8 +5,12 @@ import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Rect
 import android.os.Bundle
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -32,25 +36,32 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -58,17 +69,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.DashboardBlockItem
 import com.smartvolume.pro.data.DashboardBlockType
+import com.smartvolume.pro.data.DashboardLayoutManager
 import com.smartvolume.pro.data.DashboardLayoutMode
+import kotlin.math.roundToInt
 
 @Composable
 fun EditableDashboardBlockContainer(
@@ -95,10 +112,6 @@ fun EditableDashboardBlockContainer(
     val isTwoCols = layoutMode == DashboardLayoutMode.TWO_COLUMNS
     val isLeftColumn = blockIndex % 2 == 0
 
-    // Логика стрелок строго по режиму:
-    // - 1 колонка: только Вверх / Вниз
-    // - 2 колонки: Вправо (если слева), Влево (если справа) + Вверх / Вниз в своей колонке
-    // - Хаотично: стрелок нет вообще
     val canMoveUp = if (isTwoCols) blockIndex >= 2 else blockIndex > 0
     val canMoveDown = if (isTwoCols) blockIndex + 2 < totalBlocks else blockIndex < totalBlocks - 1
     val canMoveLeft = isTwoCols && !isLeftColumn
@@ -113,14 +126,12 @@ fun EditableDashboardBlockContainer(
             Modifier.fillMaxWidth()
         }
     ) {
-        // Само содержимое блока (когда isEditMode == false, касания идут напрямую в кнопки и сторонний виджет)
         Box(
             modifier = if (isFreeform) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
             content = content
         )
 
         if (isEditMode) {
-            // Перехват нажатий поверх карточки/виджета только во время редактирования
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -144,7 +155,6 @@ fun EditableDashboardBlockContainer(
             ) {}
 
             if (isFreeform) {
-                // ХАОТИЧНЫЙ РЕЖИМ: стрелок НЕТ — только плашка перетаскивания сверху по центру
                 Surface(
                     shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp),
                     color = accentBlue,
@@ -176,7 +186,6 @@ fun EditableDashboardBlockContainer(
                     }
                 }
 
-                // Удаление блока
                 Surface(
                     shape = CircleShape,
                     color = accentRed,
@@ -197,7 +206,6 @@ fun EditableDashboardBlockContainer(
                     }
                 }
 
-                // Изменение размера (правый нижний угол)
                 Surface(
                     shape = RoundedCornerShape(topStart = 10.dp, bottomEnd = 18.dp),
                     color = accentBlue,
@@ -226,7 +234,6 @@ fun EditableDashboardBlockContainer(
                     }
                 }
             } else {
-                // РЕЖИМ 1 ИЛИ 2 КОЛОНКИ: стрелки перемещения + удаление
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -297,6 +304,231 @@ private fun EditBadgeButton(
         }
     }
 }
+
+/**
+ * Рамка-контейнер для любого встроенного приложения (Telegram, Навигатор, YouTube и др.).
+ * Сохраняет заданную пользователем высоту при выравнивании по колонкам (1 или 2 колонки)
+ * и автоматически передаёт экранные границы рамки в launchBounds приложения.
+ */
+@Composable
+fun EmbeddedAppWindowCard(
+    context: Context,
+    block: DashboardBlockItem,
+    isEditMode: Boolean,
+    splashVisible: Boolean,
+    isNight: Boolean,
+    textPrimary: Color,
+    textSecondary: Color,
+    accentBlue: Color,
+    accentGreen: Color
+) {
+    val targetH = block.freeHeight.toInt().coerceIn(140, 860)
+    val cardBg = if (isNight) Color(0xCC111C33) else Color(0xF2FFFFFF)
+    val cardBorder = if (isNight) Color(0xFF2B4268) else Color(0xFFB6CAE8)
+
+    val appIconBitmap = remember(block.packageName) {
+        loadAppIconBitmap(context, block.packageName)
+    }
+
+    var viewportBoundsPx by remember(block.id) { mutableStateOf<Rect?>(null) }
+    var lastLaunchedKey by remember(block.id) { mutableStateOf("") }
+
+    // Автоматически вписываем приложение в актуальные границы рамки при завершении редактирования
+    // или смене выравнивания (1 колонка / 2 колонки / Хаотично)
+    LaunchedEffect(
+        block.id,
+        block.packageName,
+        isEditMode,
+        splashVisible,
+        viewportBoundsPx
+    ) {
+        val rect = viewportBoundsPx ?: return@LaunchedEffect
+        if (isEditMode || splashVisible || block.packageName.isBlank()) return@LaunchedEffect
+        if (rect.width() < 80 || rect.height() < 80) return@LaunchedEffect
+        val key = "${rect.left}_${rect.top}_${rect.right}_${rect.bottom}"
+        if (key != lastLaunchedKey) {
+            lastLaunchedKey = key
+            DashboardLayoutManager.launchAppInFrameBounds(context, block.packageName, rect)
+        }
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(targetH.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = cardBg,
+        border = BorderStroke(1.5.dp, accentBlue.copy(alpha = 0.65f))
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Заголовок рамки приложения
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (isNight) Color(0xFF0C1527) else Color(0xFFE6EEF9)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (appIconBitmap != null) {
+                    Image(
+                        bitmap = appIconBitmap,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Apps,
+                        contentDescription = null,
+                        tint = accentBlue,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = block.resolveTitle(),
+                        color = textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${block.freeWidth.roundToInt()}×${block.freeHeight.roundToInt()} dp",
+                        color = textSecondary,
+                        fontSize = 9.sp
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = accentGreen.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, accentGreen.copy(alpha = 0.55f)),
+                    modifier = Modifier.clickable {
+                        val rect = viewportBoundsPx ?: return@clickable
+                        DashboardLayoutManager.launchAppInFrameBounds(context, block.packageName, rect)
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.OpenInNew,
+                            contentDescription = null,
+                            tint = accentGreen,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = AppStrings.tr("В рамку", "Fit Frame"),
+                            color = textPrimary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = cardBorder.copy(alpha = 0.45f),
+                    modifier = Modifier.clickable {
+                        val launch = context.packageManager.getLaunchIntentForPackage(block.packageName)
+                        if (launch != null) {
+                            launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { context.startActivity(launch) }
+                        }
+                    }
+                ) {
+                    Box(modifier = Modifier.padding(4.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Fullscreen,
+                            contentDescription = null,
+                            tint = textPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+
+            // Внутренняя область окна приложения, под размер и позицию которой подстраивается Activity
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (isNight) Color(0xFF070D19) else Color(0xFFF4F8FE))
+                    .onGloballyPositioned { coords ->
+                        val b = coords.boundsInWindow()
+                        val newRect = Rect(
+                            b.left.roundToInt(),
+                            b.top.roundToInt(),
+                            b.right.roundToInt(),
+                            b.bottom.roundToInt()
+                        )
+                        if (viewportBoundsPx != newRect) {
+                            viewportBoundsPx = newRect
+                        }
+                    }
+                    .clickable {
+                        val rect = viewportBoundsPx
+                        if (rect != null) {
+                            DashboardLayoutManager.launchAppInFrameBounds(context, block.packageName, rect)
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(12.dp)
+                ) {
+                    if (appIconBitmap != null) {
+                        Image(
+                            bitmap = appIconBitmap,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                    }
+                    Text(
+                        text = block.resolveTitle(),
+                        color = textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = AppStrings.tr(
+                            "Нажмите, чтобы активировать окно приложения внутри этой рамки",
+                            "Tap to bring app window inside this frame"
+                        ),
+                        color = textSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun loadAppIconBitmap(context: Context, packageName: String) =
+    runCatching {
+        if (packageName.isBlank()) return@runCatching null
+        val drawable = context.packageManager.getApplicationIcon(packageName)
+        val w = drawable.intrinsicWidth.coerceIn(32, 96)
+        val h = drawable.intrinsicHeight.coerceIn(32, 96)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        bmp.asImageBitmap()
+    }.getOrNull()
 
 @Composable
 fun ExternalAndroidWidgetCard(
@@ -506,110 +738,269 @@ fun DashboardCustomizerToolbar(
 
 @Composable
 fun AddDashboardBlockDialog(
+    context: Context,
     isPro: Boolean,
     isNight: Boolean,
     cardBorder: Color,
     textPrimary: Color,
     textSecondary: Color,
     accentBlue: Color,
+    accentGreen: Color,
     accentAmber: Color,
     onAddStandardBlock: (DashboardBlockType) -> Unit,
+    onAddAppWindow: (packageName: String, appLabel: String) -> Unit,
     onPickSystemAndroidWidget: () -> Unit,
     onRequirePro: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var selectingApp by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val installedApps = remember(selectingApp) {
+        if (selectingApp) DashboardLayoutManager.getLaunchableApps(context) else emptyList()
+    }
+    val filteredApps = remember(installedApps, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) installedApps
+        else installedApps.filter {
+            it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = if (isNight) Color(0xFF0F172A) else Color.White,
         title = {
             Text(
-                text = AppStrings.tr("Добавить блок на экран", "Add Dashboard Block"),
+                text = if (selectingApp) {
+                    AppStrings.tr("Выберите приложение для окна", "Select App for Window")
+                } else {
+                    AppStrings.tr("Добавить блок на экран", "Add Dashboard Block")
+                },
                 color = textPrimary,
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 16.sp
             )
         },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = accentBlue.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.55f)),
+            if (selectingApp) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            if (isPro) onPickSystemAndroidWidget() else onRequirePro()
-                        }
+                        .height(380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Text(
+                        text = AppStrings.tr(
+                            "После выбора экран автоматически переключится в режим «Хаотично», чтобы вы задали размер и положение окна.",
+                            "Layout will switch to Freeform automatically so you can size and position the window."
+                        ),
+                        color = textSecondary,
+                        fontSize = 11.sp
+                    )
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        leadingIcon = {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = textSecondary)
+                        },
+                        placeholder = {
+                            Text(
+                                text = AppStrings.tr("Поиск (Telegram, Навигатор...)", "Search (Telegram, Maps...)"),
+                                color = textSecondary,
+                                fontSize = 12.sp
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        filteredApps.forEach { app ->
+                            val iconBmp = remember(app.packageName) {
+                                loadAppIconBitmap(context, app.packageName)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = cardBorder.copy(alpha = 0.24f),
+                                border = BorderStroke(1.dp, cardBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onAddAppWindow(app.packageName, app.label) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (iconBmp != null) {
+                                        Image(
+                                            bitmap = iconBmp,
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Apps,
+                                            contentDescription = null,
+                                            tint = accentBlue,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = app.label,
+                                            color = textPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = app.packageName,
+                                            color = textSecondary,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Кнопка добавления окна любого приложения (Telegram, Навигатор и др.)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = accentGreen.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, accentGreen.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectingApp = true }
                     ) {
                         Row(
+                            modifier = Modifier.padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.Widgets, contentDescription = null, tint = accentBlue)
-                            Column {
+                            Icon(Icons.Default.Apps, contentDescription = null, tint = accentGreen)
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = AppStrings.tr("Виджет Android (сторонний)", "Android System Widget"),
+                                    text = AppStrings.tr(
+                                        "Окно приложения (Telegram, Навигатор...)",
+                                        "App Window (Telegram, Maps, Media...)"
+                                    ),
                                     color = textPrimary,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp
                                 )
                                 Text(
-                                    text = AppStrings.tr("Яндекс Музыка, Погода, Часы и др.", "Music, Weather, Clock widgets"),
+                                    text = AppStrings.tr(
+                                        "Откроет хаотичный режим для настройки размера рамки",
+                                        "Switches to Freeform to size & place the app frame"
+                                    ),
                                     color = textSecondary,
                                     fontSize = 11.sp
                                 )
                             }
                         }
-                        if (!isPro) {
-                            Icon(Icons.Default.Lock, contentDescription = "PRO", tint = accentAmber, modifier = Modifier.size(16.dp))
-                        }
                     }
-                }
 
-                val standardItems = listOf(
-                    DashboardBlockType.TELEMETRY to AppStrings.tr("Спидометр и Автозвук", "Speedometer & Auto-Volume"),
-                    DashboardBlockType.WEATHER to AppStrings.tr("Погода и температура за бортом", "Weather & Outside Temp"),
-                    DashboardBlockType.NAVIGATION_HUD to AppStrings.tr("Навигатор HUD и Якоря", "Navigation HUD & Anchors"),
-                    DashboardBlockType.PROJECTION to AppStrings.tr("Проекция на ГУ (Android Auto / AirPlay)", "Head Unit Projection"),
-                    DashboardBlockType.QUICK_TOGGLES to AppStrings.tr("Быстрые переключатели", "Quick Toggles"),
-                    DashboardBlockType.CAR_LOCATOR to AppStrings.tr("Где машина (Парковка GPS)", "Car Locator (GPS Parking)"),
-                    DashboardBlockType.SCREEN_CAST to AppStrings.tr("Трансляция экрана телефона", "Phone Screen Cast")
-                )
-
-                standardItems.forEach { (type, title) ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = cardBorder.copy(alpha = 0.25f),
-                        border = BorderStroke(1.dp, cardBorder),
+                        color = accentBlue.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.55f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onAddStandardBlock(type) }
+                            .clickable {
+                                if (isPro) onPickSystemAndroidWidget() else onRequirePro()
+                            }
                     ) {
-                        Text(
-                            text = title,
-                            color = textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Widgets, contentDescription = null, tint = accentBlue)
+                                Column {
+                                    Text(
+                                        text = AppStrings.tr("Виджет Android (сторонний)", "Android System Widget"),
+                                        color = textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = AppStrings.tr("Яндекс Музыка, Погода, Часы и др.", "Music, Weather, Clock widgets"),
+                                        color = textSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            if (!isPro) {
+                                Icon(Icons.Default.Lock, contentDescription = "PRO", tint = accentAmber, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+
+                    val standardItems = listOf(
+                        DashboardBlockType.TELEMETRY to AppStrings.tr("Спидометр и Автозвук", "Speedometer & Auto-Volume"),
+                        DashboardBlockType.WEATHER to AppStrings.tr("Погода и температура за бортом", "Weather & Outside Temp"),
+                        DashboardBlockType.NAVIGATION_HUD to AppStrings.tr("Навигатор HUD и Якоря", "Navigation HUD & Anchors"),
+                        DashboardBlockType.PROJECTION to AppStrings.tr("Проекция на ГУ (Android Auto / AirPlay)", "Head Unit Projection"),
+                        DashboardBlockType.QUICK_TOGGLES to AppStrings.tr("Быстрые переключатели", "Quick Toggles"),
+                        DashboardBlockType.CAR_LOCATOR to AppStrings.tr("Где машина (Парковка GPS)", "Car Locator (GPS Parking)"),
+                        DashboardBlockType.SCREEN_CAST to AppStrings.tr("Трансляция экрана телефона", "Phone Screen Cast")
+                    )
+
+                    standardItems.forEach { (type, title) ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = cardBorder.copy(alpha = 0.25f),
+                            border = BorderStroke(1.dp, cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onAddStandardBlock(type) }
+                        ) {
+                            Text(
+                                text = title,
+                                color = textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
                     }
                 }
             }
         },
         confirmButton = {
-            OutlinedButton(onClick = onDismiss) {
-                Text(AppStrings.tr("Закрыть", "Close"), color = textPrimary)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (selectingApp) {
+                    OutlinedButton(onClick = { selectingApp = false }) {
+                        Text(AppStrings.tr("Назад", "Back"), color = textPrimary)
+                    }
+                }
+                OutlinedButton(onClick = onDismiss) {
+                    Text(AppStrings.tr("Закрыть", "Close"), color = textPrimary)
+                }
             }
         }
     )
