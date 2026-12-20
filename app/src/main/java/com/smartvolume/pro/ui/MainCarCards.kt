@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Button
@@ -90,6 +91,9 @@ fun NavigationHudCard(
         var selectedNavPkg by remember(revisionTick) {
             mutableStateOf(SettingsStore.preferredNavigatorPackage)
         }
+        var windowOpenMode by remember(revisionTick) {
+            mutableStateOf(SettingsStore.navigatorWindowOpenMode)
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -115,17 +119,10 @@ fun NavigationHudCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = if (pipSupported) {
-                            AppStrings.tr(
-                                "ГУ поддерживает окно в окне / мультиокно",
-                                "Device supports PiP / split-screen window"
-                            )
-                        } else {
-                            AppStrings.tr(
-                                "Режим HUD-подсказок из уведомлений (без PiP)",
-                                "HUD turn-by-turn mode via notifications (no PiP)"
-                            )
-                        },
+                        text = AppStrings.tr(
+                            "Выбор навигатора, формат окна и подсказки манёвров",
+                            "Navigator app, window mode & turn-by-turn HUD"
+                        ),
                         color = textSecondary,
                         fontSize = 11.sp
                     )
@@ -137,7 +134,7 @@ fun NavigationHudCard(
                 color = (if (pipSupported) accentBlue else accentGreen).copy(alpha = 0.16f)
             ) {
                 Text(
-                    text = if (pipSupported) "PiP / MULTI" else "HUD MODE",
+                    text = if (windowOpenMode == "OVERLAY_POPUP") "POPUP / HUD" else "SPLIT / HUD",
                     color = if (pipSupported) accentBlue else accentGreen,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -184,9 +181,89 @@ fun NavigationHudCard(
             }
         }
 
+        Spacer(Modifier.height(8.dp))
+
+        // Выбор способа открытия: Разделить экран или Окно поверх (Overlay Popup)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val isSplit = windowOpenMode == "SPLIT"
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isSplit) accentBlue.copy(alpha = 0.18f) else cardBorder.copy(alpha = 0.25f),
+                border = BorderStroke(1.dp, if (isSplit) accentBlue else cardBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable {
+                        windowOpenMode = "SPLIT"
+                        SettingsStore.navigatorWindowOpenMode = "SPLIT"
+                        SettingsStore.save(context)
+                        onStateChanged()
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Splitscreen,
+                        contentDescription = null,
+                        tint = if (isSplit) accentBlue else textSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = AppStrings.tr("Разделить экран", "Split Screen"),
+                        color = if (isSplit) accentBlue else textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            val isPopup = windowOpenMode == "OVERLAY_POPUP"
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isPopup) accentBlue.copy(alpha = 0.18f) else cardBorder.copy(alpha = 0.25f),
+                border = BorderStroke(1.dp, if (isPopup) accentBlue else cardBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable {
+                        windowOpenMode = "OVERLAY_POPUP"
+                        SettingsStore.navigatorWindowOpenMode = "OVERLAY_POPUP"
+                        SettingsStore.save(context)
+                        onStateChanged()
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PictureInPictureAlt,
+                        contentDescription = null,
+                        tint = if (isPopup) accentBlue else textSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = AppStrings.tr("Окно в виджете", "Overlay Window"),
+                        color = if (isPopup) accentBlue else textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
         Spacer(Modifier.height(10.dp))
 
-        // Живой HUD-блок подсказок (работает всегда при активном маршруте и спасает ГУ без PiP)
+        // Живой HUD-блок подсказок (работает всегда при активном маршруте)
         if (hud.active) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -278,7 +355,7 @@ fun NavigationHudCard(
             onClick = {
                 val ok = DashboardLayoutManager.launchNavigatorWindow(
                     context = context,
-                    preferSplitOrPip = pipSupported
+                    openMode = windowOpenMode
                 )
                 if (!ok) {
                     Toast.makeText(
@@ -294,17 +371,17 @@ fun NavigationHudCard(
             modifier = Modifier.fillMaxWidth()
         ) {
             Icon(
-                imageVector = if (pipSupported) Icons.Default.PictureInPictureAlt else Icons.Default.OpenInNew,
+                imageVector = if (windowOpenMode == "OVERLAY_POPUP") Icons.Default.PictureInPictureAlt else Icons.Default.Splitscreen,
                 contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.size(18.dp)
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = if (pipSupported) {
-                    AppStrings.tr("Открыть навигатор в мини-окне", "Open Navigator Mini-Window")
+                text = if (windowOpenMode == "OVERLAY_POPUP") {
+                    AppStrings.tr("Открыть навигатор в окне поверх", "Open Navigator in Overlay Window")
                 } else {
-                    AppStrings.tr("Запустить навигатор (стрелки останутся здесь)", "Launch Navigator (HUD stays here)")
+                    AppStrings.tr("Открыть навигатор (разделить экран)", "Open Navigator (Split Screen)")
                 },
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
