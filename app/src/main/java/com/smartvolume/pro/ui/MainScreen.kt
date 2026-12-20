@@ -1,15 +1,10 @@
 package com.smartvolume.pro.ui
 
-import android.Manifest
 import android.app.Activity
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
-import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.media.projection.MediaProjectionManager
 import android.os.Build
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,10 +32,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -71,23 +68,33 @@ import com.smartvolume.pro.data.DashboardBlockItem
 import com.smartvolume.pro.data.DashboardBlockType
 import com.smartvolume.pro.data.DashboardLayoutManager
 import com.smartvolume.pro.data.DashboardLayoutMode
+import com.smartvolume.pro.data.ScreenOrientationMode
 import com.smartvolume.pro.data.SettingsStore
-import com.smartvolume.pro.pro.LicenseActivationDialog
-import com.smartvolume.pro.pro.LicenseStorage
-import com.smartvolume.pro.service.ScreenCastStreamService
 import com.smartvolume.pro.service.SmartDriveService
 import kotlinx.coroutines.delay
 
 @Composable
 fun MainScreen(
-    initialOpenSettings: Boolean = false,
+    hasOverlayPermission: Boolean,
+    hasMediaNotificationAccess: Boolean,
+    hasWriteSettingsPermission: Boolean,
+    hasBtConnectPermission: Boolean,
+    hasMicPermission: Boolean,
+    hasAccessibilityService: Boolean,
+    isScreenStreaming: Boolean,
+    screenStreamStatus: String,
+    createCaptureIntent: () -> Intent,
+    onStartScreenCapture: (Intent) -> Unit,
+    onStopScreenCapture: () -> Unit,
     onRequestPermissions: () -> Unit,
-    onToggleService: (Boolean) -> Unit
+    onOrientationUpdated: (ScreenOrientationMode) -> Unit,
+    splashVisible: Boolean = false,
+    onExitApp: () -> Unit
 ) {
     val context = LocalContext.current
     var revisionTick by remember { mutableIntStateOf(0) }
     var dragTick by remember { mutableIntStateOf(0) }
-    var showSettingsDialog by remember { mutableStateOf(initialOpenSettings) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
 
     var isEditMode by remember { mutableStateOf(false) }
@@ -96,8 +103,6 @@ fun MainScreen(
 
     var isServiceActive by remember { mutableStateOf(SettingsStore.isEnabled) }
     var targetHuIp by remember { mutableStateOf(SettingsStore.lastHuIp) }
-    var isScreenStreaming by remember { mutableStateOf(ScreenCastStreamService.isStreaming) }
-    var screenStreamStatus by remember { mutableStateOf(ScreenCastStreamService.streamStatusText) }
 
     val appWidgetHost = remember {
         runCatching {
@@ -256,41 +261,9 @@ fun MainScreen(
         }
     }
 
-    val screenCaptureLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            val cleanIp = targetHuIp.trim().ifBlank { "192.168.43.1" }
-            SettingsStore.lastHuIp = cleanIp
-            SettingsStore.save(context)
-            val svcIntent = Intent(context, ScreenCastStreamService::class.java).apply {
-                action = ScreenCastStreamService.ACTION_START_STREAM
-                putExtra(ScreenCastStreamService.EXTRA_RESULT_CODE, result.resultCode)
-                putExtra(ScreenCastStreamService.EXTRA_RESULT_DATA, result.data)
-                putExtra(ScreenCastStreamService.EXTRA_TARGET_IP, cleanIp)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(svcIntent)
-            } else {
-                context.startService(svcIntent)
-            }
-            isScreenStreaming = true
-            revisionTick++
-        }
-    }
-
-    LaunchedEffect(initialOpenSettings) {
-        if (initialOpenSettings) {
-            showSettingsDialog = true
-        }
-    }
-
     LaunchedEffect(Unit) {
-        LicenseStorage.loadAndVerify(context)
         while (true) {
             SettingsStore.resolveIsNight(context)
-            isScreenStreaming = ScreenCastStreamService.isStreaming
-            screenStreamStatus = ScreenCastStreamService.streamStatusText
             revisionTick++
             delay(650L)
         }
@@ -308,10 +281,7 @@ fun MainScreen(
     val accentAmber = Color(0xFFF59E0B)
     val accentRed = Color(0xFFEF4444)
 
-    val hasOverlayPerm = Settings.canDrawOverlays(context)
-    val hasLocPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    val hasMicPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-    val allGranted = hasOverlayPerm && hasLocPerm && hasMicPerm
+    val allGranted = hasOverlayPermission && hasMicPermission
 
     val layoutMode = SettingsStore.dashboardLayoutMode
     val blocksSnapshot = remember(revisionTick, dragTick, DashboardLayoutManager.layoutRevision) {
@@ -420,8 +390,8 @@ fun MainScreen(
                 DashboardBlockType.QUICK_TOGGLES -> {
                     QuickTogglesCard(
                         context = context,
-                        hasOverlayPermission = hasOverlayPerm,
-                        hasMicPermission = hasMicPerm,
+                        hasOverlayPermission = hasOverlayPermission,
+                        hasMicPermission = hasMicPermission,
                         cardBg = cardBg,
                         cardBorder = cardBorder,
                         textPrimary = textPrimary,
@@ -449,7 +419,11 @@ fun MainScreen(
                     PhoneScreenCastCard(
                         context = context,
                         targetHuIp = targetHuIp,
-                        onTargetHuIpChange = { targetHuIp = it },
+                        onTargetHuIpChange = {
+                            targetHuIp = it
+                            SettingsStore.lastHuIp = it.trim()
+                            SettingsStore.save(context)
+                        },
                         isScreenStreaming = isScreenStreaming,
                         screenStreamStatus = screenStreamStatus,
                         cardBg = cardBg,
@@ -460,19 +434,9 @@ fun MainScreen(
                         accentGreen = accentGreen,
                         accentAmber = accentAmber,
                         accentRed = accentRed,
-                        createCaptureIntent = {
-                            val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                            mpm.createScreenCaptureIntent()
-                        },
-                        onLaunchCapture = { intent -> screenCaptureLauncher.launch(intent) },
-                        onStopStreaming = {
-                            val stopIntent = Intent(context, ScreenCastStreamService::class.java).apply {
-                                action = ScreenCastStreamService.ACTION_STOP_STREAM
-                            }
-                            context.startService(stopIntent)
-                            isScreenStreaming = false
-                            revisionTick++
-                        },
+                        createCaptureIntent = createCaptureIntent,
+                        onLaunchCapture = onStartScreenCapture,
+                        onStopStreaming = onStopScreenCapture,
                         onRequirePro = { showLicenseDialog = true }
                     )
                 }
@@ -632,7 +596,16 @@ fun MainScreen(
                                     isServiceActive = next
                                     SettingsStore.isEnabled = next
                                     SettingsStore.save(context)
-                                    onToggleService(next)
+                                    val svcIntent = Intent(context, SmartDriveService::class.java)
+                                    if (next) {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            ContextCompat.startForegroundService(context, svcIntent)
+                                        } else {
+                                            context.startService(svcIntent)
+                                        }
+                                    } else {
+                                        context.stopService(svcIntent)
+                                    }
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (isServiceActive) accentGreen else accentBlue
@@ -673,18 +646,60 @@ fun MainScreen(
                                     )
                                 }
                             }
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = cardBg,
+                                border = BorderStroke(1.dp, cardBorder),
+                                modifier = Modifier.clickable { onExitApp() }
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ExitToApp,
+                                        contentDescription = "Exit",
+                                        tint = accentRed,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
                     if (!allGranted) {
-                        PermissionsWarningBanner(
-                            hasOverlay = hasOverlayPerm,
-                            hasLocation = hasLocPerm,
-                            hasMic = hasMicPerm,
-                            accentAmber = accentAmber,
-                            textPrimary = textPrimary,
-                            onRequestPermissions = onRequestPermissions
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = accentAmber.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onRequestPermissions() }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = accentAmber,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = AppStrings.tr(
+                                        "Не выданы все разрешения (Оверлей / Микрофон / GPS). Нажмите для настройки.",
+                                        "Some permissions missing (Overlay / Mic / GPS). Tap to grant."
+                                    ),
+                                    color = textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
 
                     when (layoutMode) {
@@ -806,8 +821,14 @@ fun MainScreen(
         }
 
         if (showSettingsDialog) {
-            SettingsDialog(
+            SettingsModalDialog(
                 context = context,
+                hasOverlayPermission = hasOverlayPermission,
+                hasMediaNotificationAccess = hasMediaNotificationAccess,
+                hasWriteSettingsPermission = hasWriteSettingsPermission,
+                hasBtConnectPermission = hasBtConnectPermission,
+                hasMicPermission = hasMicPermission,
+                hasAccessibilityService = hasAccessibilityService,
                 isNight = isNight,
                 cardBg = cardBg,
                 cardBorder = cardBorder,
@@ -817,31 +838,18 @@ fun MainScreen(
                 accentGreen = accentGreen,
                 accentAmber = accentAmber,
                 accentRed = accentRed,
-                onOpenLicenseDialog = { showLicenseDialog = true },
+                onRequestAllPermissions = onRequestPermissions,
+                onOrientationUpdated = onOrientationUpdated,
+                onOpenProUpgrade = { showLicenseDialog = true },
                 onDismiss = {
                     showSettingsDialog = false
-                    revisionTick++
-                },
-                onApplyChanges = { reloadVoice ->
-                    val intent = Intent(context, SmartDriveService::class.java).apply {
-                        action = if (reloadVoice) {
-                            SmartDriveService.ACTION_RELOAD_VOICE
-                        } else {
-                            SmartDriveService.ACTION_REFRESH_UI
-                        }
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        context.startForegroundService(intent)
-                    } else {
-                        context.startService(intent)
-                    }
                     revisionTick++
                 }
             )
         }
 
         if (showLicenseDialog) {
-            LicenseActivationDialog(
+            ProUpgradeDialog(
                 context = context,
                 isNight = isNight,
                 cardBorder = cardBorder,
@@ -850,8 +858,8 @@ fun MainScreen(
                 accentBlue = accentBlue,
                 accentGreen = accentGreen,
                 accentAmber = accentAmber,
-                onDismiss = { showLicenseDialog = false },
-                onActivated = {
+                onDismiss = {
+                    showLicenseDialog = false
                     revisionTick++
                 }
             )
