@@ -17,7 +17,6 @@ import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import com.smartvolume.pro.data.AppLog
-import com.smartvolume.pro.data.SettingsStore
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.DataInputStream
@@ -87,6 +86,7 @@ class PhoneScreenSender(
                     runCatching { targets.add(InetAddress.getByName("255.255.255.255")) }
                     runCatching { targets.add(InetAddress.getByName("192.168.43.1")) }
                     runCatching { targets.add(InetAddress.getByName("192.168.43.255")) }
+                    runCatching { targets.add(InetAddress.getByName("192.168.137.1")) }
 
                     runCatching {
                         val interfaces = NetworkInterface.getNetworkInterfaces()
@@ -153,10 +153,6 @@ class PhoneScreenSender(
         targetHost: String,
         targetPort: Int = UniversalMirrorEngine.DIRECT_H264_TCP_PORT
     ) {
-        if (!SettingsStore.isProActive) {
-            notifyState(false, "Трансляция экрана доступна только в PRO-версии")
-            return
-        }
         if (resultCode != Activity.RESULT_OK) {
             notifyState(false, "Разрешение на захват экрана отклонено")
             return
@@ -205,6 +201,14 @@ class PhoneScreenSender(
         }
     }
 
+    private fun sendResolutionPacket(dos: DataOutputStream, width: Int, height: Int) {
+        val json = """{"type":"resolution","w":$width,"h":$height}""".toByteArray(StandardCharsets.UTF_8)
+        dos.writeByte(3)
+        dos.writeInt(json.size)
+        dos.write(json)
+        dos.flush()
+    }
+
     private fun beginProjectionLoop(
         resultCode: Int,
         resultData: Intent,
@@ -227,12 +231,14 @@ class PhoneScreenSender(
             projection.registerCallback(projectionCallback, mainHandler)
 
             var (curW, curH, dpi) = resolveTargetResolution()
+            sendResolutionPacket(dos, curW, curH)
+
             var codec = configureAndStartCodec(curW, curH)
             var inputSurface = codec.createInputSurface()
             codec.start()
             mediaCodec = codec
 
-            var vDisplay = projection.createVirtualDisplay(
+            val vDisplay = projection.createVirtualDisplay(
                 "SmartDriveSender",
                 curW,
                 curH,
@@ -273,6 +279,7 @@ class PhoneScreenSender(
 
                         vDisplay?.resize(curW, curH, dpi)
                         vDisplay?.surface = inputSurface
+                        sendResolutionPacket(dos, curW, curH)
                         requestSyncFrame(codec)
 
                         notifyState(true, "Трансляция экрана идёт (${curW}x${curH})")
@@ -292,6 +299,7 @@ class PhoneScreenSender(
                         val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                         if (isConfig) {
                             cachedConfigData = chunk
+                            sendResolutionPacket(dos, curW, curH)
                             dos.writeByte(1)
                             dos.writeInt(chunk.size)
                             dos.write(chunk)
