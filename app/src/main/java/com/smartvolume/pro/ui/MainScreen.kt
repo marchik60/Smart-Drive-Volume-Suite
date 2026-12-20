@@ -761,7 +761,7 @@ fun MainScreen(
                 hasBtConnectPermission = hasBtConnectPermission,
                 hasMicPermission = hasMicPermission,
                 hasAccessibilityService = hasAccessibilityService,
-                onRequestAllPermissions = onRequestPermissions,
+                onRequestAllPermissions = onRequestAllPermissions,
                 onOrientationUpdated = onOrientationUpdated,
                 onThemeUpdated = {
                     onThemeUpdated()
