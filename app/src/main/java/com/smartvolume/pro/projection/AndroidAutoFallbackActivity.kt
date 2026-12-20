@@ -751,20 +751,21 @@ private fun LiveProjectionViewport(
     onStopStream: () -> Unit,
     onBack: () -> Unit
 ) {
+    // 0 = Авто (Целиком), 1 = По ширине, 2 = По высоте, 3 = Полный экран
     var scaleMode by remember { mutableIntStateOf(0) }
     var dockExpanded by remember { mutableStateOf(true) }
-
-    val scaleLabel = when (scaleMode) {
-        0 -> AppStrings.tr("Целиком", "Fit")
-        1 -> AppStrings.tr("Весь экран", "Crop Fill")
-        2 -> AppStrings.tr("По ширине", "Fit Width")
-        else -> AppStrings.tr("По высоте", "Fit Height")
-    }
 
     val safeW = if (videoWidth > 0) videoWidth.toFloat() else 16f
     val safeH = if (videoHeight > 0) videoHeight.toFloat() else 9f
     val videoAspect = safeW / safeH
     val density = LocalDensity.current
+
+    val scaleButtons = listOf(
+        0 to AppStrings.tr("Авто", "Fit"),
+        1 to AppStrings.tr("Ширина", "Width"),
+        2 to AppStrings.tr("Высота", "Height"),
+        3 to AppStrings.tr("Полный", "Full")
+    )
 
     Row(
         modifier = Modifier
@@ -778,19 +779,19 @@ private fun LiveProjectionViewport(
                     color = Color(0xE0090E1A),
                     border = BorderStroke(1.dp, Color(0xFF1E293B)),
                     modifier = Modifier
-                        .width(74.dp)
+                        .width(78.dp)
                         .fillMaxHeight()
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(vertical = 10.dp),
+                            .padding(vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             DockControlButton(
                                 icon = Icons.AutoMirrored.Filled.ArrowBack,
@@ -816,39 +817,49 @@ private fun LiveProjectionViewport(
 
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0x2238BDF8))
-                                    .clickable { scaleMode = (scaleMode + 1) % 4 }
-                                    .padding(horizontal = 6.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = scaleLabel,
-                                    color = Color(0xFF38BDF8),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
+                            scaleButtons.forEach { (modeIdx, label) ->
+                                val active = scaleMode == modeIdx
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .width(64.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (active) Color(0xFF38BDF8) else Color(0x2238BDF8))
+                                        .clickable { scaleMode = modeIdx }
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (active) Color(0xFF060B16) else Color(0xFF38BDF8),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
                             }
+                        }
 
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             IconButton(
                                 onClick = onStopStream,
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(9.dp))
                                     .background(Color(0x33EF4444))
                             ) {
-                                Icon(Icons.Default.Stop, contentDescription = "Stop", tint = Color(0xFFEF4444))
+                                Icon(Icons.Default.Stop, contentDescription = "Stop", tint = Color(0xFFEF4444), modifier = Modifier.size(18.dp))
                             }
 
                             IconButton(
                                 onClick = { dockExpanded = false },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(30.dp)
                             ) {
-                                Icon(Icons.Default.Close, contentDescription = "Hide Dock", tint = Color(0xFF94A3B8))
+                                Icon(Icons.Default.Close, contentDescription = "Hide Dock", tint = Color(0xFF94A3B8), modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -881,13 +892,10 @@ private fun LiveProjectionViewport(
             val containerAspect = if (containerH.value > 0f) containerW.value / containerH.value else 16f / 9f
 
             val (targetW, targetH) = when (scaleMode) {
-                1 -> {
-                    if (videoAspect > containerAspect) (containerH * videoAspect) to containerH
-                    else containerW to (containerW / videoAspect)
-                }
-                2 -> containerW to (containerW / videoAspect)
-                3 -> (containerH * videoAspect) to containerH
-                else -> {
+                1 -> containerW to (containerW / videoAspect) // По ширине
+                2 -> (containerH * videoAspect) to containerH // По высоте
+                3 -> containerW to containerH // Полный экран
+                else -> { // 0: Авто (Целиком)
                     if (videoAspect > containerAspect) containerW to (containerW / videoAspect)
                     else (containerH * videoAspect) to containerH
                 }
@@ -925,7 +933,7 @@ private fun LiveProjectionViewport(
                 Image(
                     bitmap = webFrame.asImageBitmap(),
                     contentDescription = "Phone Mirror",
-                    contentScale = ContentScale.Crop,
+                    contentScale = ContentScale.FillBounds,
                     modifier = contentModifier
                 )
             } else {
@@ -956,7 +964,7 @@ private fun LiveProjectionViewport(
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = sourceLabel.ifBlank { "iPhone AirPlay" },
@@ -964,12 +972,15 @@ private fun LiveProjectionViewport(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        OutlinedButton(
-                            onClick = { scaleMode = (scaleMode + 1) % 4 },
-                            border = BorderStroke(1.dp, Color(0xFF818CF8)),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(scaleLabel, color = Color(0xFF818CF8), fontSize = 11.sp)
+                        scaleButtons.forEach { (modeIdx, label) ->
+                            val active = scaleMode == modeIdx
+                            OutlinedButton(
+                                onClick = { scaleMode = modeIdx },
+                                border = BorderStroke(1.dp, if (active) Color(0xFF38BDF8) else Color(0xFF818CF8)),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(label, color = if (active) Color(0xFF38BDF8) else Color(0xFF818CF8), fontSize = 11.sp)
+                            }
                         }
                         OutlinedButton(
                             onClick = onStopStream,
@@ -994,12 +1005,12 @@ private fun DockControlButton(
     IconButton(
         onClick = onClick,
         modifier = Modifier
-            .size(44.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .size(40.dp)
+            .clip(RoundedCornerShape(11.dp))
             .background(Color(0x2AFFFFFF))
-            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(12.dp))
+            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(11.dp))
     ) {
-        Icon(icon, contentDescription = contentDesc, tint = Color.White, modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = contentDesc, tint = Color.White, modifier = Modifier.size(19.dp))
     }
 }
 
@@ -1023,7 +1034,7 @@ private fun BuiltInCarProjectionScreen(
     var isScanning by remember { mutableStateOf(false) }
     var isSendingScreen by remember { mutableStateOf(false) }
     var senderStatus by remember {
-        mutableStateOf(AppStrings.tr("Готов к передаче экрана на магнитолу", "Ready to mirror screen to Head Unit"))
+        mutableStateOf(AppStrings.tr("Готов к подключению и передаче экрана", "Ready to connect and mirror screen"))
     }
     var accessibilityEnabled by remember { mutableStateOf(RemoteControlAccessibilityService.isConnected()) }
 
@@ -1065,6 +1076,7 @@ private fun BuiltInCarProjectionScreen(
     LaunchedEffect(deviceRole) {
         if (deviceRole == 1) {
             isScanning = true
+            onTriggerBtHandshake()
             screenSender.discoverHeadUnits { list ->
                 discoveredUnits = list
                 isScanning = false
@@ -1195,11 +1207,11 @@ private fun BuiltInCarProjectionScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Default.CastConnected, contentDescription = null, tint = if (isSendingScreen) accentGreen else accentBlue)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = AppStrings.tr("Трансляция экрана телефона на ГУ", "Mirror Phone Screen to Head Unit"),
+                                text = AppStrings.tr("Подключение смартфона к магнитоле", "Connect Phone to Head Unit"),
                                 color = textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
@@ -1207,6 +1219,7 @@ private fun BuiltInCarProjectionScreen(
                         }
                         OutlinedButton(onClick = {
                             isScanning = true
+                            onTriggerBtHandshake()
                             screenSender.discoverHeadUnits { list ->
                                 discoveredUnits = list
                                 isScanning = false
@@ -1215,7 +1228,59 @@ private fun BuiltInCarProjectionScreen(
                         }) {
                             Icon(Icons.Default.Search, contentDescription = null, tint = accentBlue, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(if (isScanning) "..." else AppStrings.tr("Найти ГУ", "Find HU"), color = accentBlue, fontSize = 12.sp)
+                            Text(if (isScanning) "..." else AppStrings.tr("Поиск ГУ", "Scan HU"), color = accentBlue, fontSize = 12.sp)
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChannelStatusBadge(
+                            icon = Icons.Default.Wifi,
+                            label = "Wi-Fi",
+                            value = if (env.isWifiOrHotspotReady) env.localIpAddress else AppStrings.tr("Выкл", "Off"),
+                            isActive = env.isWifiOrHotspotReady,
+                            accent = accentBlue,
+                            bgAlt = bgCardAlt,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ChannelStatusBadge(
+                            icon = Icons.Default.BluetoothConnected,
+                            label = "Bluetooth",
+                            value = env.connectedBtName.ifBlank { AppStrings.tr("Нет", "None") },
+                            isActive = env.btPhoneConnected,
+                            accent = accentIndigo,
+                            bgAlt = bgCardAlt,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ChannelStatusBadge(
+                            icon = Icons.Default.TouchApp,
+                            label = AppStrings.tr("Тач с ГУ", "HU Touch"),
+                            value = if (accessibilityEnabled) "OK" else AppStrings.tr("Выкл", "Off"),
+                            isActive = accessibilityEnabled,
+                            accent = accentGreen,
+                            bgAlt = bgCardAlt,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("192.168.43.1", "192.168.137.1").forEach { presetIp ->
+                            val selected = targetHuIp == presetIp
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) accentBlue.copy(alpha = 0.2f) else bgCardAlt)
+                                    .border(1.dp, if (selected) accentBlue else borderCol, RoundedCornerShape(10.dp))
+                                    .clickable { targetHuIp = presetIp }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(presetIp, color = if (selected) accentBlue else textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
 
@@ -1294,6 +1359,36 @@ private fun BuiltInCarProjectionScreen(
                         }
                     }
 
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Wifi, contentDescription = null, tint = textPrimary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(AppStrings.tr("Wi-Fi телефона", "Phone Wi-Fi"), color = textPrimary, fontSize = 12.sp)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.BluetoothConnected, contentDescription = null, tint = textPrimary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(AppStrings.tr("Bluetooth", "Bluetooth"), color = textPrimary, fontSize = 12.sp)
+                        }
+                    }
+
                     Text(senderStatus, color = if (isSendingScreen) accentGreen else textSecondary, fontSize = 12.sp)
 
                     if (!isSendingScreen) {
@@ -1305,7 +1400,7 @@ private fun BuiltInCarProjectionScreen(
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
                             Spacer(Modifier.width(8.dp))
-                            Text(AppStrings.tr("Начать трансляцию экрана", "Start Screen Mirroring"), color = Color.White, fontWeight = FontWeight.ExtraBold)
+                            Text(AppStrings.tr("Подключить и транслировать", "Connect & Mirror"), color = Color.White, fontWeight = FontWeight.ExtraBold)
                         }
                     } else {
                         Button(
@@ -1316,7 +1411,7 @@ private fun BuiltInCarProjectionScreen(
                         ) {
                             Icon(Icons.Default.Stop, contentDescription = null, tint = Color.White)
                             Spacer(Modifier.width(8.dp))
-                            Text(AppStrings.tr("Остановить трансляцию", "Stop Screen Mirroring"), color = Color.White, fontWeight = FontWeight.ExtraBold)
+                            Text(AppStrings.tr("Отключиться", "Disconnect"), color = Color.White, fontWeight = FontWeight.ExtraBold)
                         }
                     }
                 }
@@ -1468,6 +1563,49 @@ private fun BuiltInCarProjectionScreen(
                                 Icon(Icons.Default.Wifi, contentDescription = null, tint = textPrimary, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(AppStrings.tr("Настройки Wi-Fi", "Wi-Fi"), color = textPrimary, fontSize = 12.sp)
+                            }
+                        }
+
+                        // Стандартные Android Auto и Apple CarPlay (доступны и в PRO, и в FREE)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = {
+                                    if (!CarProjectionManager.launchNativeAndroidAuto(context)) {
+                                        CarProjectionManager.connectAndroidAuto(context)
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = accentGreen),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (env.nativeBridgeLabel != null) "Android Auto (${env.nativeBridgeLabel})" else "Android Auto",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
+                            }
+
+                            Button(
+                                onClick = {
+                                    if (!CarProjectionManager.launchNativeCarPlay(context)) {
+                                        CarProjectionManager.connectCarPlay(context)
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = accentIndigo),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.PhoneIphone, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (env.nativeBridgeLabel != null) "CarPlay (${env.nativeBridgeLabel})" else "Apple CarPlay",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
