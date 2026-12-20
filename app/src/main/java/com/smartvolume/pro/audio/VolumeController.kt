@@ -19,7 +19,13 @@ import kotlin.math.roundToInt
 
 object VolumeController {
 
+    private val probeExecutor = Executors.newSingleThreadExecutor()
     private val rootExecutor = Executors.newSingleThreadExecutor()
+
+    private const val PREF_SYNC_FILE = "smart_volume_hw_sync_v2"
+    private const val KEY_VERIFIED_WRITE_DRIVER = "verified_write_driver"
+    private const val KEY_VERIFIED_READ_CHANNEL = "verified_read_channel"
+    private const val KEY_VERIFIED_MAX_STEPS = "verified_max_steps"
 
     @Volatile
     private var lastAppliedVolume: Int = -1
@@ -31,10 +37,13 @@ object VolumeController {
     private var lastTickMs: Long = 0L
 
     @Volatile
-    private var lastWriteAtMs: Long = 0L
+    private var writeEchoGuardUntilMs: Long = 0L
 
     @Volatile
     private var lastObservedExternalVol: Int = -1
+
+    @Volatile
+    private var isProbingInProgress: Boolean = false
 
     @Volatile
     private var cachedSyuService: Any? = null
@@ -54,6 +63,19 @@ object VolumeController {
     @Volatile
     private var rootProbeCompleted: Boolean = false
 
+    private enum class WriteDriver(val id: String, val title: String) {
+        SYU_MS_IPC("SYU_MS_IPC", "FYT/Teyes IPC (com.syu.ms)"),
+        ANDROID_STREAM_MUSIC("ANDROID_STREAM_MUSIC", "Android STREAM_MUSIC"),
+        FYT_PARAMETERS("FYT_PARAMETERS", "AudioManager FYT/SYU Params"),
+        TOPWAY_TW("TOPWAY_TW", "Topway / TS10 / TS18 (TW)"),
+        QF_ALLWINNER("QF_ALLWINNER", "QF / Allwinner MCU"),
+        MTK_MICRONTEK("MTK_MICRONTEK", "MTK / Microntek MCU"),
+        FYT_BROADCAST("FYT_BROADCAST", "FYT / DUDU Broadcast"),
+        ANDROID_ADJUST_STEP("ANDROID_ADJUST_STEP", "Android Step Adjust"),
+        ROOT_SYSFS_PROP("ROOT_SYSFS_PROP", "Root Sysfs / SystemProperties"),
+        ROOT_SERVICE_AUDIO("ROOT_SERVICE_AUDIO", "Root Service Call Audio")
+    }
+
     private val fytPropKeys = listOf(
         "persist.sys.fyt.volume",
         "persist.sys.syu.volume",
@@ -66,7 +88,10 @@ object VolumeController {
         "fyt_volume",
         "syu_volume",
         "mcu_volume",
-        "car_volume"
+        "car_volume",
+        "tw_volume",
+        "qf_volume",
+        "av_volume"
     )
 
     private val fytSysfsPaths = listOf(
@@ -77,25 +102,54 @@ object VolumeController {
         "/sys/mcu/volume"
     )
 
+    /**
+     * Определяет честную шкалу громкости текущей прошивки (например 15, 25, 30 или 36),
+     * чтобы цифра в приложении 1-в-1 совпадала с системной шторкой без пересчётов 15 <-> 36.
+     */
     fun getMaxSteps(context: Context): Int {
+        val prefs = context.getSharedPreferences(PREF_SYNC_FILE, Context.MODE_PRIVATE)
+        val savedMax = prefs.getInt(KEY_VERIFIED_MAX_STEPS, -1)
+        if (savedMax in 10..60) {
+            return savedMax
+        }
+
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val sysMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val method = SettingsStore.resolvedAudioMethod
-        val isFytLike = HardwareInfo.isHeadUnit() && (
-            method == AudioControlMethod.FYT_TEYES_MCU ||
-                method == AudioControlMethod.FYT_MCU_BROADCAST ||
-                method == AudioControlMethod.FYT_ROOT_DIRECT ||
-                method == AudioControlMethod.FYT_SERIAL_SYSFS_ROOT ||
-                method == AudioControlMethod.UNIVERSAL_MULTI_PROBE
-            )
-        return if (isFytLike) {
+
+        // Если на устройстве есть живой IPC-модуль FYT/Teyes (com.syu.ms), берём шкалу ГУ (обычно 36)
+        val hasSyu = readSyuMsVolumeRaw(context) != null
+        if (hasSyu) {
+            return SettingsStore.maxVolumeSteps.coerceIn(15, 40)
+        }
+
+        // Проверяем, отдаёт ли прошивка реальную отдельную шкалу MCU через properties/parameters
+        val hasMcuProp = fytPropKeys.any { getSystemProperty(it).trim().toIntOrNull() != null }
+        val hasMcuParam = fytAudioParamKeys.any { key ->
+            val kv = runCatching { am.getParameters(key) }.getOrNull().orEmpty()
+            kv.substringAfter('=', "").trim().toIntOrNull() != null
+        }
+
+        return if (HardwareInfo.isHeadUnit() && (hasMcuProp || hasMcuParam)) {
             SettingsStore.maxVolumeSteps.coerceIn(15, 40)
         } else {
+            // На обычных прошивках, смартфонах и кастомных ROM без отдельного MCU-регистра
+            // используем родную системную шкалу STREAM_MUSIC (15, 25 или 30)
             sysMax
         }
     }
 
     fun getMaxVolumeSteps(context: Context): Int = getMaxSteps(context)
+
+    fun resetLearnedAudioSync(context: Context) {
+        context.getSharedPreferences(PREF_SYNC_FILE, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+        SettingsStore.learnedVolumeSource = ""
+        lastAppliedVolume = -1
+        lastObservedExternalVol = -1
+        AppLog.i("AUDIO", "Калибровка канала громкости сброшена — при следующем +/- выполнится автопоиск")
+    }
 
     fun getAudioMethodShortLabel(method: AudioControlMethod): String = when (method) {
         AudioControlMethod.AUTO -> AppStrings.tr("Авто", "Auto")
@@ -114,7 +168,7 @@ object VolumeController {
 
     fun getAudioMethodFullLabel(method: AudioControlMethod): String = when (method) {
         AudioControlMethod.AUTO -> AppStrings.tr("Автоопределение ГУ", "Auto-detect Head Unit")
-        AudioControlMethod.UNIVERSAL_MULTI_PROBE -> AppStrings.tr("Универсальный мульти-канал (MCU + Android)", "Universal Multi-Channel (MCU + Android)")
+        AudioControlMethod.UNIVERSAL_MULTI_PROBE -> AppStrings.tr("Универсальный автопоиск (MCU + Android)", "Universal Auto-Probe (MCU + Android)")
         AudioControlMethod.FYT_TEYES_MCU -> "FYT / Teyes / DUDU (IPC + MCU)"
         AudioControlMethod.FYT_MCU_BROADCAST -> "FYT / Teyes Broadcast"
         AudioControlMethod.FYT_ROOT_DIRECT -> "FYT / Teyes Root Direct"
@@ -127,23 +181,27 @@ object VolumeController {
         AudioControlMethod.ROOT_SERVICE_AUDIO -> "Android Root Service Audio"
     }
 
+    /**
+     * Всегда возвращает актуальную синхронизированную громкость из живого системного канала.
+     */
     fun getDisplayVolume(context: Context): Int {
         val maxSteps = getMaxSteps(context)
-        if (lastAppliedVolume in 0..maxSteps) {
-            return lastAppliedVolume
-        }
         val sysVol = readCurrentSystemVolume(context)
         if (sysVol in 0..maxSteps) {
             lastAppliedVolume = sysVol
+            SettingsStore.currentDisplayVolume = sysVol
             return sysVol
         }
-        return (SettingsStore.baseVolume + SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
+        if (lastAppliedVolume in 0..maxSteps) {
+            return lastAppliedVolume
+        }
+        return SettingsStore.baseVolume.coerceIn(0, maxSteps)
     }
 
     fun setDuckVolumeTemporary(context: Context, targetVolume: Int) {
         val maxSteps = getMaxSteps(context)
         val clamped = targetVolume.coerceIn(0, maxSteps)
-        applyTargetVolume(context, clamped, showUi = false, reason = "VOICE_DUCK")
+        applyWithVerifiedOrPreferredDriver(context, clamped, showUi = false)
         lastObservedExternalVol = clamped
     }
 
@@ -168,19 +226,23 @@ object VolumeController {
         SettingsStore.isMuted = false
         smoothedBoost = 0f
 
-        applyTargetVolume(context, targetSafe, showUi = false, reason = "SAFE_START")
+        applyWithVerifiedOrPreferredDriver(context, targetSafe, showUi = false)
         lastObservedExternalVol = targetSafe
         SettingsStore.save(context)
         AppLog.i("AUDIO", "Безопасный старт применён: $targetSafe/$maxSteps (было $sysVol)")
     }
 
+    /**
+     * Обработка нажатия + или - пользователем.
+     * Если рабочий метод прошивки ещё не определён — при первом нажатии последовательно перебирает
+     * все возможные методы, после каждого сверяет, изменилась ли системная цифра,
+     * и запоминает подошедший драйвер + канал чтения для дальнейшей работы.
+     */
     fun stepVolume(context: Context, delta: Int, showUi: Boolean = false) {
-        val maxSteps = getMaxSteps(context)
-        val currentActual = if (lastAppliedVolume in 0..maxSteps) {
-            lastAppliedVolume
-        } else {
-            readCurrentSystemVolume(context).coerceIn(0, maxSteps)
-        }
+        if (delta == 0) return
+        val appCtx = context.applicationContext
+        val maxSteps = getMaxSteps(appCtx)
+        val currentActual = readCurrentSystemVolume(appCtx).coerceIn(0, maxSteps)
 
         if (SettingsStore.isMuted && delta > 0) {
             SettingsStore.isMuted = false
@@ -191,21 +253,180 @@ object VolumeController {
         SettingsStore.baseVolume = newBase
         SettingsStore.isSafeStartActive = false
 
-        val beforeProbe = probeLiveSources(context, maxSteps)
-        applyTargetVolume(context, targetTotal, showUi = showUi, reason = "USER_STEP")
+        val prefs = appCtx.getSharedPreferences(PREF_SYNC_FILE, Context.MODE_PRIVATE)
+        val savedDriverId = prefs.getString(KEY_VERIFIED_WRITE_DRIVER, null)
+        val savedDriver = WriteDriver.entries.firstOrNull { it.id == savedDriverId }
 
-        val afterProbe = probeLiveSources(context, maxSteps)
-        afterProbe.forEach { (sourceId, afterVal) ->
-            val beforeVal = beforeProbe[sourceId]
-            if (afterVal == targetTotal && beforeVal != targetTotal) {
-                if (SettingsStore.learnedVolumeSource != sourceId) {
-                    SettingsStore.learnedVolumeSource = sourceId
-                    AppLog.i("AUDIO", "Зафиксирован живой канал громкости ГУ: $sourceId")
-                }
+        // Если метод задан вручную в настройках (не AUTO и не UNIVERSAL_MULTI_PROBE) — используем его
+        val manualMethod = SettingsStore.resolvedAudioMethod
+        if (manualMethod != AudioControlMethod.AUTO && manualMethod != AudioControlMethod.UNIVERSAL_MULTI_PROBE) {
+            applyWithVerifiedOrPreferredDriver(appCtx, targetTotal, showUi = showUi)
+            lastObservedExternalVol = readCurrentSystemVolume(appCtx).coerceIn(0, maxSteps)
+            SettingsStore.save(appCtx)
+            return
+        }
+
+        // Если уже нашли и запомнили рабочий метод ранее — сразу применяем только его
+        if (savedDriver != null) {
+            writeEchoGuardUntilMs = System.currentTimeMillis() + 900L
+            executeSingleWriteDriver(appCtx, savedDriver, targetTotal, maxSteps, showUi)
+            val confirmed = readCurrentSystemVolume(appCtx).coerceIn(0, maxSteps)
+            lastAppliedVolume = confirmed
+            lastObservedExternalVol = confirmed
+            SettingsStore.currentDisplayVolume = confirmed
+            SettingsStore.baseVolume = (confirmed - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
+            SettingsStore.save(appCtx)
+            return
+        }
+
+        // Первый запуск + / -: перебираем все методы по очереди в фоновом потоке,
+        // сверяем изменение системной цифры и запоминаем подошедший.
+        if (isProbingInProgress) return
+        isProbingInProgress = true
+        writeEchoGuardUntilMs = System.currentTimeMillis() + 2500L
+
+        // Мгновенно обновляем UI-цифру до подтверждения от железа
+        lastAppliedVolume = targetTotal
+        SettingsStore.currentDisplayVolume = targetTotal
+
+        probeExecutor.execute {
+            try {
+                runSequentialDiscoveryAndApply(
+                    context = appCtx,
+                    initialVolume = currentActual,
+                    targetVolume = targetTotal,
+                    delta = delta,
+                    maxSteps = maxSteps,
+                    showUi = showUi
+                )
+            } finally {
+                isProbingInProgress = false
             }
         }
-        lastObservedExternalVol = targetTotal
+    }
+
+    private fun runSequentialDiscoveryAndApply(
+        context: Context,
+        initialVolume: Int,
+        targetVolume: Int,
+        delta: Int,
+        maxSteps: Int,
+        showUi: Boolean
+    ) {
+        val beforeChannels = probeAllHardwareChannels(context)
+        val candidates = buildDriverCandidates()
+
+        AppLog.i(
+            "AUDIO-PROBE",
+            "Старт автоподбора канала громкости: текущая=$initialVolume -> цель=$targetVolume (шаг $delta), каналов=${beforeChannels.keys}"
+        )
+
+        for (driver in candidates) {
+            writeEchoGuardUntilMs = System.currentTimeMillis() + 1200L
+            executeSingleWriteDriver(context, driver, targetVolume, maxSteps, showUi)
+
+            // Даём MCU / AudioService 55 мс на применение нового значения в системном регистре
+            runCatching { Thread.sleep(55L) }
+
+            val afterChannels = probeAllHardwareChannels(context)
+
+            // Ищем канал, в котором цифра реально сдвинулась в сторону нажатия (+ или -)
+            val matchedChannel = findChangedChannel(
+                before = beforeChannels,
+                after = afterChannels,
+                initialVal = initialVolume,
+                targetVal = targetVolume,
+                delta = delta
+            )
+
+            if (matchedChannel != null) {
+                val (channelId, newVal, detectedMax) = matchedChannel
+                context.getSharedPreferences(PREF_SYNC_FILE, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_VERIFIED_WRITE_DRIVER, driver.id)
+                    .putString(KEY_VERIFIED_READ_CHANNEL, channelId)
+                    .putInt(KEY_VERIFIED_MAX_STEPS, detectedMax)
+                    .apply()
+
+                SettingsStore.learnedVolumeSource = "$channelId via ${driver.id}"
+                lastAppliedVolume = newVal
+                lastObservedExternalVol = newVal
+                SettingsStore.currentDisplayVolume = newVal
+                SettingsStore.baseVolume = (newVal - SettingsStore.currentVolumeBoost).coerceIn(0, detectedMax)
+                SettingsStore.save(context)
+
+                AppLog.i(
+                    "AUDIO-PROBE",
+                    "Подошёл метод [${driver.title}], источник цифры=[$channelId], системное значение=$newVal/$detectedMax. Запомнено!"
+                )
+                return
+            }
+        }
+
+        // Если ни один из каналов не дал подтверждённого сдвига (например, упёрлись в 0 или max)
+        val fallbackVol = readCurrentSystemVolume(context).coerceIn(0, maxSteps)
+        lastAppliedVolume = fallbackVol
+        lastObservedExternalVol = fallbackVol
+        SettingsStore.currentDisplayVolume = fallbackVol
         SettingsStore.save(context)
+        AppLog.w("AUDIO-PROBE", "Автоподбор завершён без смены канала (значение=$fallbackVol)")
+    }
+
+    private fun buildDriverCandidates(): List<WriteDriver> {
+        val list = mutableListOf<WriteDriver>()
+        if (HardwareInfo.isHeadUnit()) {
+            list.add(WriteDriver.SYU_MS_IPC)
+            list.add(WriteDriver.ANDROID_STREAM_MUSIC)
+            list.add(WriteDriver.FYT_PARAMETERS)
+            list.add(WriteDriver.TOPWAY_TW)
+            list.add(WriteDriver.QF_ALLWINNER)
+            list.add(WriteDriver.MTK_MICRONTEK)
+            list.add(WriteDriver.FYT_BROADCAST)
+            list.add(WriteDriver.ANDROID_ADJUST_STEP)
+        } else {
+            list.add(WriteDriver.ANDROID_STREAM_MUSIC)
+            list.add(WriteDriver.ANDROID_ADJUST_STEP)
+            list.add(WriteDriver.SYU_MS_IPC)
+            list.add(WriteDriver.FYT_PARAMETERS)
+        }
+        if (isRootAvailable()) {
+            list.add(WriteDriver.ROOT_SYSFS_PROP)
+            list.add(WriteDriver.ROOT_SERVICE_AUDIO)
+        }
+        return list
+    }
+
+    private data class ChannelMatch(
+        val channelId: String,
+        val currentValue: Int,
+        val maxSteps: Int
+    )
+
+    private fun findChangedChannel(
+        before: Map<String, Pair<Int, Int>>,
+        after: Map<String, Pair<Int, Int>>,
+        initialVal: Int,
+        targetVal: Int,
+        delta: Int
+    ): ChannelMatch? {
+        // Приоритет отдаём точному попаданию в targetVal, затем любому сдвигу в правильную сторону
+        val orderedKeys = listOf("SYU_MS", "STREAM_MUSIC") + after.keys.filter { it != "SYU_MS" && it != "STREAM_MUSIC" }
+
+        for (key in orderedKeys.distinct()) {
+            val b = before[key] ?: continue
+            val a = after[key] ?: continue
+            val beforeVal = b.first
+            val afterVal = a.first
+            val maxVal = a.second
+
+            if (afterVal == beforeVal) continue
+
+            val movedRightWay = if (delta > 0) afterVal > beforeVal else afterVal < beforeVal
+            if (movedRightWay && (afterVal == targetVal || abs(afterVal - initialVal) >= 1)) {
+                return ChannelMatch(key, afterVal, maxVal)
+            }
+        }
+        return null
     }
 
     fun setBaseVolumeDirect(context: Context, newBase: Int, showUi: Boolean = false) {
@@ -217,8 +438,11 @@ object VolumeController {
             SettingsStore.isMuted = false
         }
         val targetTotal = (clampedBase + SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
-        applyTargetVolume(context, targetTotal, showUi = showUi, reason = "SLIDER_SET")
-        lastObservedExternalVol = targetTotal
+        applyWithVerifiedOrPreferredDriver(context, targetTotal, showUi = showUi)
+        val actual = readCurrentSystemVolume(context).coerceIn(0, maxSteps)
+        lastAppliedVolume = actual
+        lastObservedExternalVol = actual
+        SettingsStore.currentDisplayVolume = actual
         SettingsStore.save(context)
     }
 
@@ -236,8 +460,9 @@ object VolumeController {
                     am.setStreamMute(AudioManager.STREAM_MUSIC, true)
                 }
             }
-            applyTargetVolume(context, 0, showUi = true, reason = "MUTE_ON")
+            applyWithVerifiedOrPreferredDriver(context, 0, showUi = true)
             lastObservedExternalVol = 0
+            SettingsStore.currentDisplayVolume = 0
         } else {
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -248,8 +473,10 @@ object VolumeController {
                 }
             }
             val restoreVol = (SettingsStore.baseVolume + SettingsStore.currentVolumeBoost).coerceIn(1, maxSteps)
-            applyTargetVolume(context, restoreVol, showUi = true, reason = "MUTE_OFF")
-            lastObservedExternalVol = restoreVol
+            applyWithVerifiedOrPreferredDriver(context, restoreVol, showUi = true)
+            val actual = readCurrentSystemVolume(context).coerceIn(0, maxSteps)
+            lastObservedExternalVol = actual
+            SettingsStore.currentDisplayVolume = actual
         }
         SettingsStore.save(context)
     }
@@ -265,18 +492,21 @@ object VolumeController {
         }
     }
 
+    /**
+     * Пассивная синхронизация при изменении громкости кнопками на руле, крутилкой ГУ или системной шторкой.
+     * НИКОГДА не отправляет встречную команду записи в систему, чтобы не было откатов к 8 или 36.
+     */
     fun onExternalVolumeChanged(context: Context, intent: Intent? = null) {
-        if (System.currentTimeMillis() - lastWriteAtMs < 3500L) return
+        if (isProbingInProgress) return
+        if (System.currentTimeMillis() < writeEchoGuardUntilMs) return
 
         val maxSteps = getMaxSteps(context)
         val rawFromIntent = extractVolumeFromIntent(intent, maxSteps)
         val externalVol = rawFromIntent ?: readCurrentSystemVolume(context)
         if (externalVol !in 0..maxSteps) return
 
-        if (rawFromIntent == null && externalVol == lastObservedExternalVol) return
+        if (externalVol == lastObservedExternalVol && externalVol == lastAppliedVolume) return
         lastObservedExternalVol = externalVol
-
-        if (externalVol == lastAppliedVolume) return
 
         if (externalVol == 0 && !SettingsStore.isMuted && SettingsStore.baseVolume > 2) {
             SettingsStore.isMuted = true
@@ -292,6 +522,7 @@ object VolumeController {
         lastAppliedVolume = externalVol
         SettingsStore.currentDisplayVolume = externalVol
         SettingsStore.isSafeStartActive = false
+
         val newBase = (externalVol - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
         if (abs(newBase - SettingsStore.baseVolume) >= 1) {
             SettingsStore.baseVolume = newBase
@@ -300,27 +531,27 @@ object VolumeController {
     }
 
     fun pollExternalVolume(context: Context) {
-        if (System.currentTimeMillis() - lastWriteAtMs < 3500L) return
+        if (isProbingInProgress) return
+        if (System.currentTimeMillis() < writeEchoGuardUntilMs) return
+
         val maxSteps = getMaxSteps(context)
         val externalVol = readCurrentSystemVolume(context)
         if (externalVol !in 0..maxSteps) return
 
         if (lastObservedExternalVol == -1) {
             lastObservedExternalVol = externalVol
-            return
-        }
-        if (externalVol == lastObservedExternalVol) {
+            lastAppliedVolume = externalVol
+            SettingsStore.currentDisplayVolume = externalVol
             return
         }
 
-        lastObservedExternalVol = externalVol
-        if (externalVol != lastAppliedVolume) {
+        if (externalVol != lastObservedExternalVol || externalVol != lastAppliedVolume) {
             onExternalVolumeChanged(context, null)
         }
     }
 
     fun applyAutoVolumeTick(context: Context, targetBoost: Int) {
-        if (!SettingsStore.isEnabled) return
+        if (!SettingsStore.isEnabled || isProbingInProgress) return
         if (SettingsStore.isMuted) {
             SettingsStore.currentDisplayVolume = 0
             return
@@ -341,8 +572,11 @@ object VolumeController {
         val desiredTotal = (SettingsStore.baseVolume + roundedBoost).coerceIn(0, maxSteps)
 
         if (desiredTotal != lastAppliedVolume) {
-            applyTargetVolume(context, desiredTotal, showUi = false, reason = "GPS_AUTO")
-            lastObservedExternalVol = desiredTotal
+            applyWithVerifiedOrPreferredDriver(context, desiredTotal, showUi = false)
+            val confirmed = readCurrentSystemVolume(context).coerceIn(0, maxSteps)
+            lastAppliedVolume = confirmed
+            lastObservedExternalVol = confirmed
+            SettingsStore.currentDisplayVolume = confirmed
         } else {
             SettingsStore.currentDisplayVolume = desiredTotal
         }
@@ -368,149 +602,209 @@ object VolumeController {
         return null
     }
 
-    private fun probeLiveSources(context: Context, maxSteps: Int): Map<String, Int> {
-        val result = linkedMapOf<String, Int>()
+    /**
+     * Снимает срез всех живых каналов громкости на устройстве с их родным диапазоном (value to maxSteps).
+     */
+    private fun probeAllHardwareChannels(context: Context): Map<String, Pair<Int, Int>> {
+        val result = linkedMapOf<String, Pair<Int, Int>>()
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
+        // 1. Системный поток Android STREAM_MUSIC (без искусственного перемасштабирования)
         val sysMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val sysCur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val mapped = if (sysMax == maxSteps) {
-            sysCur
-        } else {
-            ((sysCur.toFloat() / sysMax.toFloat()) * maxSteps.toFloat()).roundToInt()
-        }.coerceIn(0, maxSteps)
-        result["STREAM_MUSIC"] = mapped
+        val sysCur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, sysMax)
+        result["STREAM_MUSIC"] = sysCur to sysMax
 
-        readSyuMsVolume(context, maxSteps)?.let { result["SYU_MS"] = it }
+        // 2. Прямой IPC-модуль FYT / Teyes / DUDU (com.syu.ms)
+        val syuRaw = readSyuMsVolumeRaw(context)
+        if (syuRaw != null && syuRaw in 0..60) {
+            val mcuMax = SettingsStore.maxVolumeSteps.coerceIn(15, 40)
+            result["SYU_MS"] = syuRaw.coerceIn(0, mcuMax) to mcuMax
+        }
 
+        // 3. SystemProperties FYT/MCU
         for (key in fytPropKeys) {
-            val raw = getSystemProperty(key).trim()
-            val parsed = raw.toIntOrNull()
-            if (parsed != null && parsed in 0..maxSteps) {
-                result["PROP:$key"] = parsed
+            val parsed = getSystemProperty(key).trim().toIntOrNull()
+            if (parsed != null && parsed in 0..60) {
+                val mcuMax = SettingsStore.maxVolumeSteps.coerceIn(15, 40)
+                result["PROP:$key"] = parsed.coerceIn(0, mcuMax) to mcuMax
             }
         }
 
+        // 4. AudioManager.getParameters
         for (paramKey in fytAudioParamKeys) {
             val kv = runCatching { am.getParameters(paramKey) }.getOrNull().orEmpty()
             val num = kv.substringAfter('=', "").trim().toIntOrNull()
-            if (num != null && num in 0..maxSteps) {
-                result["PARAM:$paramKey"] = num
+            if (num != null && num in 0..60) {
+                val mcuMax = SettingsStore.maxVolumeSteps.coerceIn(15, 40)
+                result["PARAM:$paramKey"] = num.coerceIn(0, mcuMax) to mcuMax
             }
         }
 
+        // 5. Settings.System
         for (settingKey in listOf("volume_music_speaker", "volume_music")) {
             val v = runCatching { Settings.System.getInt(context.contentResolver, settingKey) }.getOrNull()
-            if (v != null && v in 0..maxSteps && sysMax == maxSteps) {
-                result["SYS:$settingKey"] = v
+            if (v != null && v in 0..sysMax) {
+                result["SYS:$settingKey"] = v to sysMax
             }
         }
+
         return result
     }
 
-    fun readCurrentSystemVolume(context: Context, forceFresh: Boolean = false): Int {
+    /**
+     * Читает актуальную цифру громкости из запомненного или наиболее точного системного канала.
+     */
+    fun readCurrentSystemVolume(context: Context): Int {
+        val prefs = context.getSharedPreferences(PREF_SYNC_FILE, Context.MODE_PRIVATE)
+        val verifiedChannel = prefs.getString(KEY_VERIFIED_READ_CHANNEL, null)
         val maxSteps = getMaxSteps(context)
-        val learned = SettingsStore.learnedVolumeSource
 
-        if (!forceFresh && learned.isNotBlank()) {
-            val probes = probeLiveSources(context, maxSteps)
-            probes[learned]?.let { return it }
+        if (!verifiedChannel.isNullOrBlank()) {
+            val channels = probeAllHardwareChannels(context)
+            channels[verifiedChannel]?.let { (valNow, _) ->
+                return valNow.coerceIn(0, maxSteps)
+            }
         }
 
-        readSyuMsVolume(context, maxSteps)?.let { return it }
+        // Если канал ещё не зафиксирован — берём SYU_MS (если это FYT/Teyes), иначе родной STREAM_MUSIC
+        readSyuMsVolumeRaw(context)?.let { syuVal ->
+            if (syuVal in 0..maxSteps) return syuVal
+        }
 
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val sysMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val sysCur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        if (sysMax == maxSteps) {
-            return sysCur.coerceIn(0, maxSteps)
+        val sysCur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, sysMax)
+        return if (sysMax == maxSteps) {
+            sysCur
+        } else {
+            ((sysCur.toFloat() / sysMax.toFloat()) * maxSteps.toFloat()).roundToInt().coerceIn(0, maxSteps)
         }
-
-        for (key in fytPropKeys) {
-            val raw = getSystemProperty(key).trim()
-            val parsed = raw.toIntOrNull()
-            if (parsed != null && parsed in 0..maxSteps) {
-                return parsed
-            }
-        }
-
-        return ((sysCur.toFloat() / sysMax.toFloat()) * maxSteps.toFloat())
-            .roundToInt()
-            .coerceIn(0, maxSteps)
     }
 
-    private fun applyTargetVolume(
+    private fun applyWithVerifiedOrPreferredDriver(
         context: Context,
         targetVolume: Int,
-        showUi: Boolean,
-        reason: String
+        showUi: Boolean
     ) {
         val maxSteps = getMaxSteps(context)
         val clamped = targetVolume.coerceIn(0, maxSteps)
-        lastWriteAtMs = System.currentTimeMillis()
+        writeEchoGuardUntilMs = System.currentTimeMillis() + 900L
         lastAppliedVolume = clamped
         SettingsStore.currentDisplayVolume = clamped
 
-        val method = SettingsStore.resolvedAudioMethod
-        when (method) {
-            AudioControlMethod.UNIVERSAL_MULTI_PROBE -> {
-                applyStandardAndroidStream(context, clamped, maxSteps, showUi)
-                applyFytTeyesMcu(context, clamped, showUi)
-                applyFytMcuBroadcast(context, clamped)
-                applyTopwayTw(context, clamped)
-                applyQfAllwinner(context, clamped)
-                applyMtkMicrontek(context, clamped)
-                if (isRootAvailable()) {
-                    applyFytRootDirectAsync(clamped)
-                    applyRootServiceAudioAsync(clamped, maxSteps)
+        val manualMethod = SettingsStore.resolvedAudioMethod
+        if (manualMethod != AudioControlMethod.AUTO && manualMethod != AudioControlMethod.UNIVERSAL_MULTI_PROBE) {
+            when (manualMethod) {
+                AudioControlMethod.FYT_TEYES_MCU -> executeSingleWriteDriver(context, WriteDriver.SYU_MS_IPC, clamped, maxSteps, showUi)
+                AudioControlMethod.FYT_MCU_BROADCAST -> executeSingleWriteDriver(context, WriteDriver.FYT_BROADCAST, clamped, maxSteps, showUi)
+                AudioControlMethod.FYT_ROOT_DIRECT,
+                AudioControlMethod.FYT_SERIAL_SYSFS_ROOT -> executeSingleWriteDriver(context, WriteDriver.ROOT_SYSFS_PROP, clamped, maxSteps, showUi)
+                AudioControlMethod.TOPWAY_TW -> executeSingleWriteDriver(context, WriteDriver.TOPWAY_TW, clamped, maxSteps, showUi)
+                AudioControlMethod.QF_ALLWINNER -> executeSingleWriteDriver(context, WriteDriver.QF_ALLWINNER, clamped, maxSteps, showUi)
+                AudioControlMethod.MTK_MICRONTEK -> executeSingleWriteDriver(context, WriteDriver.MTK_MICRONTEK, clamped, maxSteps, showUi)
+                AudioControlMethod.ANDROID_STREAM_MUSIC -> executeSingleWriteDriver(context, WriteDriver.ANDROID_STREAM_MUSIC, clamped, maxSteps, showUi)
+                AudioControlMethod.ANDROID_ADJUST_STEP -> executeSingleWriteDriver(context, WriteDriver.ANDROID_ADJUST_STEP, clamped, maxSteps, showUi)
+                AudioControlMethod.ROOT_SERVICE_AUDIO -> executeSingleWriteDriver(context, WriteDriver.ROOT_SERVICE_AUDIO, clamped, maxSteps, showUi)
+                else -> executeSingleWriteDriver(context, WriteDriver.ANDROID_STREAM_MUSIC, clamped, maxSteps, showUi)
+            }
+            return
+        }
+
+        val prefs = context.getSharedPreferences(PREF_SYNC_FILE, Context.MODE_PRIVATE)
+        val savedDriverId = prefs.getString(KEY_VERIFIED_WRITE_DRIVER, null)
+        val savedDriver = WriteDriver.entries.firstOrNull { it.id == savedDriverId }
+
+        if (savedDriver != null) {
+            executeSingleWriteDriver(context, savedDriver, clamped, maxSteps, showUi)
+        } else {
+            // До первого нажатия + / - используем стандартный безопасный канал без скачков
+            val defaultDriver = if (readSyuMsVolumeRaw(context) != null) {
+                WriteDriver.SYU_MS_IPC
+            } else {
+                WriteDriver.ANDROID_STREAM_MUSIC
+            }
+            executeSingleWriteDriver(context, defaultDriver, clamped, maxSteps, showUi)
+        }
+    }
+
+    private fun executeSingleWriteDriver(
+        context: Context,
+        driver: WriteDriver,
+        targetVolume: Int,
+        maxSteps: Int,
+        showUi: Boolean
+    ) {
+        when (driver) {
+            WriteDriver.SYU_MS_IPC -> {
+                sendSyuMsVolume(context, targetVolume)
+                if (showUi) {
+                    runCatching {
+                        context.sendBroadcast(Intent("com.fyt.systemui.action.SHOW_VOLUME_BAR"))
+                    }
                 }
             }
-            AudioControlMethod.FYT_TEYES_MCU -> {
-                applyStandardAndroidStream(context, clamped, maxSteps, showUi)
-                applyFytTeyesMcu(context, clamped, showUi)
-                applyFytMcuBroadcast(context, clamped)
-                if (isRootAvailable()) {
-                    applyFytRootDirectAsync(clamped)
+            WriteDriver.ANDROID_STREAM_MUSIC -> {
+                applyStandardAndroidStream(context, targetVolume, maxSteps, showUi)
+            }
+            WriteDriver.ANDROID_ADJUST_STEP -> {
+                applyAndroidAdjustStep(context, targetVolume, maxSteps, showUi)
+            }
+            WriteDriver.FYT_PARAMETERS -> {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                runCatching {
+                    am.setParameters("fyt_volume=$targetVolume")
+                    am.setParameters("syu_volume=$targetVolume")
+                    am.setParameters("mcu_volume=$targetVolume")
                 }
             }
-            AudioControlMethod.FYT_MCU_BROADCAST -> {
-                applyStandardAndroidStream(context, clamped, maxSteps, showUi)
-                applyFytMcuBroadcast(context, clamped)
+            WriteDriver.TOPWAY_TW -> {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                runCatching {
+                    am.setParameters("tw_volume=$targetVolume")
+                    context.sendBroadcast(Intent("com.tw.action.SET_VOLUME").apply {
+                        putExtra("volume", targetVolume)
+                    })
+                }
             }
-            AudioControlMethod.FYT_ROOT_DIRECT -> {
-                applyStandardAndroidStream(context, clamped, maxSteps, showUi)
-                applyFytTeyesMcu(context, clamped, showUi)
-                applyFytRootDirectAsync(clamped)
+            WriteDriver.QF_ALLWINNER -> {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                runCatching {
+                    am.setParameters("qf_volume=$targetVolume")
+                    context.sendBroadcast(Intent("com.qf.mcu.SET_VOLUME").apply {
+                        putExtra("volume", targetVolume)
+                    })
+                }
             }
-            AudioControlMethod.FYT_SERIAL_SYSFS_ROOT -> {
-                applyStandardAndroidStream(context, clamped, maxSteps, showUi)
-                applyFytTeyesMcu(context, clamped, showUi)
-                applyFytSerialSysfsRootAsync(clamped)
+            WriteDriver.MTK_MICRONTEK -> {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                runCatching {
+                    am.setParameters("av_volume=$targetVolume")
+                    context.sendBroadcast(Intent("com.microntek.VOLUME_SET").apply {
+                        putExtra("volume", targetVolume)
+                    })
+                }
             }
-            AudioControlMethod.TOPWAY_TW -> {
-                applyStandardAndroidStream(context, clamped, maxSteps, showUi)
-                applyTopwayTw(context, clamped)
+            WriteDriver.FYT_BROADCAST -> {
+                val actions = listOf(
+                    "com.syu.ms.action.SET_VOLUME",
+                    "com.fyt.systemui.action.SET_VOLUME",
+                    "com.dudu.action.SET_VOLUME"
+                )
+                for (act in actions) {
+                    runCatching {
+                        context.sendBroadcast(Intent(act).apply {
+                            putExtra("volume", targetVolume)
+                            putExtra("vol", targetVolume)
+                            putExtra("value", targetVolume)
+                        })
+                    }
+                }
             }
-            AudioControlMethod.QF_ALLWINNER -> {
-                applyStandardAndroidStream(context, clamped, maxSteps, showUi)
-                applyQfAllwinner(context, clamped)
+            WriteDriver.ROOT_SYSFS_PROP -> {
+                applyFytSerialSysfsRootAsync(targetVolume)
             }
-            AudioControlMethod.MTK_MICRONTEK -> {
-                applyStandardAndroidStream(context, clamped, maxSteps, showUi)
-                applyMtkMicrontek(context, clamped)
-            }
-            AudioControlMethod.ANDROID_STREAM_MUSIC -> {
-                applyStandardAndroidStream(context, clamped, maxSteps, showUi)
-            }
-            AudioControlMethod.ANDROID_ADJUST_STEP -> {
-                applyAndroidAdjustStep(context, clamped, maxSteps, showUi)
-            }
-            AudioControlMethod.ROOT_SERVICE_AUDIO -> {
-                applyStandardAndroidStream(context, clamped, maxSteps, showUi)
-                applyRootServiceAudioAsync(clamped, maxSteps)
-            }
-            AudioControlMethod.AUTO -> {
-                applyStandardAndroidStream(context, clamped, maxSteps, showUi)
+            WriteDriver.ROOT_SERVICE_AUDIO -> {
+                applyRootServiceAudioAsync(targetVolume, maxSteps)
             }
         }
     }
@@ -542,78 +836,19 @@ object VolumeController {
     ) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val sysMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val desiredSys = ((targetVolume.toFloat() / maxSteps.toFloat()) * sysMax.toFloat()).roundToInt().coerceIn(0, sysMax)
+        val desiredSys = if (maxSteps == sysMax) {
+            targetVolume.coerceIn(0, sysMax)
+        } else {
+            ((targetVolume.toFloat() / maxSteps.toFloat()) * sysMax.toFloat()).roundToInt().coerceIn(0, sysMax)
+        }
         val currentSys = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         val diff = desiredSys - currentSys
         if (diff == 0) return
         val dir = if (diff > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-        val steps = abs(diff).coerceAtMost(15)
+        val steps = abs(diff).coerceAtMost(10)
         repeat(steps) { idx ->
             val flags = if (showUi && idx == steps - 1) AudioManager.FLAG_SHOW_UI else 0
             runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, flags) }
-        }
-    }
-
-    private fun applyFytTeyesMcu(context: Context, volume: Int, showUi: Boolean) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        runCatching {
-            am.setParameters("fyt_volume=$volume")
-            am.setParameters("syu_volume=$volume")
-            am.setParameters("mcu_volume=$volume")
-        }
-        sendSyuMsVolume(context, volume)
-        if (showUi) {
-            runCatching {
-                context.sendBroadcast(Intent("com.fyt.systemui.action.SHOW_VOLUME_BAR"))
-            }
-        }
-    }
-
-    private fun applyFytMcuBroadcast(context: Context, volume: Int) {
-        val actions = listOf(
-            "com.syu.ms.action.SET_VOLUME",
-            "com.fyt.systemui.action.SET_VOLUME",
-            "com.dudu.action.SET_VOLUME",
-            "com.qf.action.SET_VOLUME"
-        )
-        for (act in actions) {
-            runCatching {
-                context.sendBroadcast(Intent(act).apply {
-                    putExtra("volume", volume)
-                    putExtra("vol", volume)
-                    putExtra("value", volume)
-                })
-            }
-        }
-    }
-
-    private fun applyTopwayTw(context: Context, volume: Int) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        runCatching {
-            am.setParameters("tw_volume=$volume")
-            context.sendBroadcast(Intent("com.tw.action.SET_VOLUME").apply {
-                putExtra("volume", volume)
-            })
-        }
-    }
-
-    private fun applyQfAllwinner(context: Context, volume: Int) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        runCatching {
-            am.setParameters("qf_volume=$volume")
-            context.sendBroadcast(Intent("com.qf.mcu.SET_VOLUME").apply {
-                putExtra("volume", volume)
-            })
-        }
-    }
-
-    private fun applyMtkMicrontek(context: Context, volume: Int) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        runCatching {
-            am.setParameters("av_volume=$volume")
-            context.sendBroadcast(Intent("com.microntek.VOLUME_SET").apply {
-                putExtra("volume", volume)
-            })
         }
     }
 
@@ -630,7 +865,10 @@ object VolumeController {
             val stubClass = runCatching {
                 Class.forName("com.syu.ipc.IRemoteToolkit\$Stub")
             }.getOrNull() ?: runCatching {
-                val syuCtx = context.createPackageContext("com.syu.ms", Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY)
+                val syuCtx = context.createPackageContext(
+                    "com.syu.ms",
+                    Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY
+                )
                 syuCtx.classLoader.loadClass("com.syu.ipc.IRemoteToolkit\$Stub")
             }.getOrNull() ?: return@runCatching
 
@@ -650,7 +888,7 @@ object VolumeController {
         }
     }
 
-    private fun readSyuMsVolume(context: Context, maxSteps: Int): Int? {
+    private fun readSyuMsVolumeRaw(context: Context): Int? {
         resolveSyuMsToolkit(context)
         val module = cachedSyuService ?: return null
         val getMethod = cachedSyuGetMethod ?: return null
@@ -659,7 +897,7 @@ object VolumeController {
             val intsField = obj.javaClass.fields.firstOrNull { it.type == IntArray::class.java }
             val arr = intsField?.get(obj) as? IntArray
             val v = arr?.firstOrNull() ?: -1
-            if (v in 0..maxSteps) v else null
+            if (v in 0..60) v else null
         }.getOrNull()
     }
 
@@ -705,16 +943,6 @@ object VolumeController {
         }
     }
 
-    private fun applyFytRootDirectAsync(volume: Int) {
-        val cmds = mutableListOf<String>()
-        for (prop in fytPropKeys) {
-            cmds.add("setprop $prop $volume")
-        }
-        cmds.add("tinymix 'Master Playback Volume' $volume 2>/dev/null || true")
-        cmds.add("tinymix 'Digital Volume' $volume 2>/dev/null || true")
-        executeRootCommandsAsync(cmds)
-    }
-
     private fun applyFytSerialSysfsRootAsync(volume: Int) {
         val cmds = mutableListOf<String>()
         for (path in fytSysfsPaths) {
@@ -723,6 +951,8 @@ object VolumeController {
         for (prop in fytPropKeys) {
             cmds.add("setprop $prop $volume")
         }
+        cmds.add("tinymix 'Master Playback Volume' $volume 2>/dev/null || true")
+        cmds.add("tinymix 'Digital Volume' $volume 2>/dev/null || true")
         executeRootCommandsAsync(cmds)
     }
 
