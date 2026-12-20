@@ -2,6 +2,7 @@ package com.smartvolume.pro.data
 
 import android.content.Context
 import android.location.Location
+import android.os.Build
 import com.smartvolume.pro.audio.VolumeController
 import java.util.Calendar
 import java.util.Locale
@@ -9,10 +10,8 @@ import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.cos
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.math.tan
 
 enum class PresetMode { QUIET, CITY, HIGHWAY, CUSTOM }
 enum class SpeedSourceMode { HYBRID, GPS_ONLY, CAN_ONLY }
@@ -20,11 +19,21 @@ enum class OverlayOrientation { HORIZONTAL, VERTICAL }
 enum class SnapAnchor { LEFT, RIGHT, TOP, BOTTOM }
 enum class ThemeScheduleMode { AUTO, BY_SUN, BY_TIME, MANUAL }
 enum class ScreenOrientationMode { AUTO, LANDSCAPE, PORTRAIT }
+enum class DashboardLayoutMode { ONE_COLUMN, TWO_COLUMNS, FREEFORM }
 
 enum class AudioControlMethod {
-    STANDARD_MEDIA,
-    TYES_MCU_DIRECT,
-    ROOT_CMD_MEDIA
+    AUTO,
+    UNIVERSAL_MULTI_PROBE,
+    FYT_TEYES_MCU,
+    FYT_MCU_BROADCAST,
+    FYT_ROOT_DIRECT,
+    FYT_SERIAL_SYSFS_ROOT,
+    TOPWAY_TW,
+    QF_ALLWINNER,
+    MTK_MICRONTEK,
+    ANDROID_STREAM_MUSIC,
+    ANDROID_ADJUST_STEP,
+    ROOT_SERVICE_AUDIO
 }
 
 enum class VehicleBodyType {
@@ -57,6 +66,49 @@ data class SpeedCurvePoint(
     val boostSteps: Int
 )
 
+data class GeoNoteItem(
+    val id: String = System.currentTimeMillis().toString(),
+    val title: String = "",
+    val text: String = "",
+    val lat: Double = 0.0,
+    val lon: Double = 0.0,
+    val radiusMeters: Float = 150f,
+    val triggerOnce: Boolean = false,
+    var triggered: Boolean = false
+)
+
+data class NavAnchorPoint(
+    val id: String,
+    val label: String,
+    val address: String,
+    val lat: Double = 0.0,
+    val lon: Double = 0.0
+)
+
+object HardwareInfo {
+    fun isHeadUnit(): Boolean {
+        val brand = Build.BRAND.lowercase(Locale.ROOT)
+        val manu = Build.MANUFACTURER.lowercase(Locale.ROOT)
+        val model = Build.MODEL.lowercase(Locale.ROOT)
+        val board = Build.BOARD.lowercase(Locale.ROOT)
+        val hardware = Build.HARDWARE.lowercase(Locale.ROOT)
+        val combined = "$brand $manu$model $board$hardware"
+        val huKeywords = listOf(
+            "fyt", "teyes", "dudu", "syu", "topway", "ts10", "ts18", "ts7",
+            "uis7862", "uis8581", "sc9853", "ac8227", "ac8257", "mtk8227",
+            "microntek", "allwinner", "t3l", "t5", "qf", "xyauto", "mekede", "navifly"
+        )
+        return huKeywords.any { combined.contains(it) }
+    }
+
+    fun isTeyesHeadUnit(): Boolean {
+        val combined = "${Build.BRAND}${Build.MANUFACTURER} ${Build.MODEL}${Build.BOARD}".lowercase(Locale.ROOT)
+        return combined.contains("teyes") || combined.contains("fyt") || combined.contains("dudu") || combined.contains("syu")
+    }
+
+    fun getDeviceSummary(): String = "${Build.MANUFACTURER} ${Build.MODEL} (${Build.BOARD})"
+}
+
 object SettingsStore {
     private const val PREFS_NAME = "smart_volume_pro_prefs"
 
@@ -64,8 +116,17 @@ object SettingsStore {
     var isEnabled: Boolean = true
     var activePreset: PresetMode = PresetMode.CITY
     var speedSourceMode: SpeedSourceMode = SpeedSourceMode.HYBRID
-    var audioControlMethod: AudioControlMethod = AudioControlMethod.STANDARD_MEDIA
+    var audioControlMethod: AudioControlMethod = AudioControlMethod.AUTO
 
+    val resolvedAudioMethod: AudioControlMethod
+        get() = when (audioControlMethod) {
+            AudioControlMethod.AUTO ->
+                if (HardwareInfo.isHeadUnit()) AudioControlMethod.UNIVERSAL_MULTI_PROBE
+                else AudioControlMethod.ANDROID_STREAM_MUSIC
+            else -> audioControlMethod
+        }
+
+    var learnedVolumeSource: String = ""
     var baseVolume: Int = 8
     var maxVolumeSteps: Int = 15
 
@@ -75,6 +136,7 @@ object SettingsStore {
     var speedBoost2: Int = 5
     var speedThreshold3: Int = 110
     var speedBoost3: Int = 8
+    var speedCalibrationPercent: Int = 0
 
     var customSpeedCurve: List<SpeedCurvePoint> = listOf(
         SpeedCurvePoint(40, 2),
@@ -86,6 +148,7 @@ object SettingsStore {
 
     var safeStartEnabled: Boolean = true
     var safeStartVolume: Int = 8
+    var isSafeStartActive: Boolean = false
     var dynamicBassEnabled: Boolean = true
     var radarDuckingEnabled: Boolean = true
 
@@ -116,6 +179,8 @@ object SettingsStore {
     var targetCarBtAddress: String = ""
     var splitAudioRoutingEnabled: Boolean = false
     var headUnitWatchdogEnabled: Boolean = true
+    var hotspotStatusText: String = "Ожидание"
+    var lastHuIp: String = ""
 
     var speedLimiterEnabled: Boolean = false
     var speedLimitKmh: Int = 80
@@ -128,15 +193,22 @@ object SettingsStore {
 
     var blackBoxEnabled: Boolean = true
     var inspectorRecorderEnabled: Boolean = true
+    var isInspectorRecordingNow: Boolean = false
+    var lastInspectorVideoName: String = ""
     var antiSleepEnabled: Boolean = true
     var weatherIceAlertEnabled: Boolean = true
 
     var homeAddress: String = ""
     var workAddress: String = ""
+    var preferredNavigatorPackage: String = "ru.yandex.yandexnavi"
+    var navigatorWindowOpenMode: String = "SPLIT"
+    var geoNotesList: MutableList<GeoNoteItem> = mutableListOf()
 
     var voiceAssistantEnabled: Boolean = true
     var voiceTtsFeedback: Boolean = true
     var voiceWakeWord: String = "марчик"
+    var voiceEngineStatus: String = "Ожидание запуска"
+    var lastVoiceHeardText: String = ""
 
     var isOverlayVisible: Boolean = true
     var overlayOrientation: OverlayOrientation = OverlayOrientation.HORIZONTAL
@@ -148,6 +220,8 @@ object SettingsStore {
     var overlayLocked: Boolean = false
     var showTrackTicker: Boolean = true
     var overlaySwipesEnabled: Boolean = true
+    var overlayIconSizeDp: Int = 38
+    var overlayButtonSpacingDp: Int = 8
 
     var themeScheduleMode: ThemeScheduleMode = ThemeScheduleMode.AUTO
     var manualDarkTheme: Boolean = true
@@ -164,13 +238,15 @@ object SettingsStore {
     var vehicleSetupCompleted: Boolean = false
     var vehicleNeedsAssemblyAnimation: Boolean = true
 
-    var dashboardGridColumns: Int = 0 // 0 = Авто (1 в портрете, 2 в ландшафте), 1 или 2 = вручную
+    var dashboardLayoutMode: DashboardLayoutMode = DashboardLayoutMode.ONE_COLUMN
+    var dashboardGridColumns: Int = 0
     var dashboardLayoutOrder: List<DashboardCardId> = DashboardCardId.entries.toList()
     var hiddenDashboardCards: Set<DashboardCardId> = emptySet()
 
     var isProUnlocked: Boolean = false
     var testerForceProMode: Boolean = false
     var savedLicenseKey: String = ""
+    var licensedPlan: LicensePlan = LicensePlan.FREE
     var proPromoUntilMs: Long = 0L
 
     val isProActive: Boolean
@@ -185,9 +261,27 @@ object SettingsStore {
     var isMuted: Boolean = false
     var isHotspotActive: Boolean = false
     var isCarConnected: Boolean = false
+
     var activeTrackTitle: String = ""
     var activeTrackArtist: String = ""
     var isMusicPlaying: Boolean = false
+
+    var currentTrackTitle: String
+        get() = if (activeTrackArtist.isNotBlank() && activeTrackTitle.isNotBlank()) {
+            "$activeTrackArtist —$activeTrackTitle"
+        } else {
+            activeTrackTitle
+        }
+        set(value) {
+            activeTrackTitle = value
+        }
+
+    var isTrackPlaying: Boolean
+        get() = isMusicPlaying
+        set(value) {
+            isMusicPlaying = value
+        }
+
     var lastStatusMessage: String = "Готов к работе"
     var isNightThemeActive: Boolean = true
 
@@ -195,14 +289,30 @@ object SettingsStore {
     var activeNavDistance: String = ""
     var hasActiveNavigation: Boolean = false
 
-    var lastLatitude: Double = 0.0
-    var lastLongitude: Double = 0.0
+    var lastLatitude: Double? = null
+    var lastLongitude: Double? = null
     var lastLightLux: Float = -1f
     var lastOutdoorTempC: Float = Float.NaN
+    var canOutsideTempC: Float = Float.NaN
+    var weatherConditionText: String = ""
 
     var parkedLatitude: Double = 0.0
     var parkedLongitude: Double = 0.0
     var parkedTimestampMs: Long = 0L
+    var parkedTime: String = ""
+    var lastParkingStatusText: String = ""
+
+    var parkedLat: Double?
+        get() = parkedLatitude.takeIf { it != 0.0 }
+        set(value) {
+            parkedLatitude = value ?: 0.0
+        }
+
+    var parkedLon: Double?
+        get() = parkedLongitude.takeIf { it != 0.0 }
+        set(value) {
+            parkedLongitude = value ?: 0.0
+        }
 
     fun resolveAssistantDisplayName(): String {
         val raw = voiceWakeWord.trim()
@@ -210,6 +320,17 @@ object SettingsStore {
         return raw.replaceFirstChar { ch ->
             if (ch.isLowerCase()) ch.titlecase(Locale.getDefault()) else ch.toString()
         }
+    }
+
+    fun resolveVoiceLocaleTag(): String = if (appLanguage == "en") "en-US" else "ru-RU"
+
+    fun updateAmbientLightLux(lux: Float): Boolean {
+        val prev = lastLightLux
+        lastLightLux = lux
+        if (prev < 0f) return true
+        val wasNight = prev < 35f
+        val nowNight = lux < 35f
+        return wasNight != nowNight
     }
 
     fun getOrderedVisibleCards(isHeadUnit: Boolean): List<DashboardCardId> {
@@ -320,6 +441,8 @@ object SettingsStore {
         }
     }
 
+    fun calculateTargetBoost(speedKmh: Float): Int = calculateTargetBoost(speedKmh.roundToInt())
+
     fun calculateTargetBoost(speedKmh: Int): Int {
         if (!isEnabled || speedKmh < 10) return 0
         val pts = if (customSpeedCurve.isNotEmpty()) {
@@ -357,13 +480,15 @@ object SettingsStore {
         val hour = cal.get(Calendar.HOUR_OF_DAY)
         val minute = cal.get(Calendar.MINUTE)
         val nowMinutes = hour * 60 + minute
+        val lat = lastLatitude ?: 0.0
+        val lon = lastLongitude ?: 0.0
 
         val result = when (themeScheduleMode) {
             ThemeScheduleMode.MANUAL -> manualDarkTheme
             ThemeScheduleMode.BY_TIME -> isTimeNight(hour)
             ThemeScheduleMode.BY_SUN -> {
-                if (lastLatitude != 0.0 || lastLongitude != 0.0) {
-                    isSunNight(cal, lastLatitude, lastLongitude, nowMinutes)
+                if (lat != 0.0 || lon != 0.0) {
+                    isSunNight(cal, lat, lon, nowMinutes)
                 } else {
                     isTimeNight(hour)
                 }
@@ -371,8 +496,7 @@ object SettingsStore {
             ThemeScheduleMode.AUTO -> {
                 when {
                     lastLightLux >= 0f -> lastLightLux < 35f
-                    lastLatitude != 0.0 || lastLongitude != 0.0 ->
-                        isSunNight(cal, lastLatitude, lastLongitude, nowMinutes)
+                    lat != 0.0 || lon != 0.0 -> isSunNight(cal, lat, lon, nowMinutes)
                     else -> {
                         val uiMode = context.resources.configuration.uiMode and
                             android.content.res.Configuration.UI_MODE_NIGHT_MASK
@@ -428,15 +552,15 @@ object SettingsStore {
             SpeedSourceMode.valueOf(p.getString("speedSourceMode", SpeedSourceMode.HYBRID.name) ?: SpeedSourceMode.HYBRID.name)
         }.getOrDefault(SpeedSourceMode.HYBRID)
 
-        val defaultMethod = if (HardwareInfo.isTeyesHeadUnit()) {
-            AudioControlMethod.TYES_MCU_DIRECT
-        } else {
-            AudioControlMethod.STANDARD_MEDIA
+        val savedMethodRaw = p.getString("audioControlMethod", AudioControlMethod.AUTO.name) ?: AudioControlMethod.AUTO.name
+        audioControlMethod = when (savedMethodRaw) {
+            "STANDARD_MEDIA" -> AudioControlMethod.ANDROID_STREAM_MUSIC
+            "TYES_MCU_DIRECT" -> AudioControlMethod.FYT_TEYES_MCU
+            "ROOT_CMD_MEDIA" -> AudioControlMethod.ROOT_SERVICE_AUDIO
+            else -> runCatching { AudioControlMethod.valueOf(savedMethodRaw) }.getOrDefault(AudioControlMethod.AUTO)
         }
-        audioControlMethod = runCatching {
-            AudioControlMethod.valueOf(p.getString("audioControlMethod", defaultMethod.name) ?: defaultMethod.name)
-        }.getOrDefault(defaultMethod)
 
+        learnedVolumeSource = p.getString("learnedVolumeSource", "") ?: ""
         maxVolumeSteps = VolumeController.getMaxVolumeSteps(context)
         baseVolume = p.getInt("baseVolume", 8).coerceIn(0, maxVolumeSteps)
         currentDisplayVolume = baseVolume
@@ -447,6 +571,7 @@ object SettingsStore {
         speedBoost2 = p.getInt("speedBoost2", 5)
         speedThreshold3 = p.getInt("speedThreshold3", 110)
         speedBoost3 = p.getInt("speedBoost3", 8)
+        speedCalibrationPercent = p.getInt("speedCalibrationPercent", 0).coerceIn(-20, 20)
 
         val loadedCurve = parseSpeedCurve(p.getString("customSpeedCurve", null))
         if (loadedCurve != null) {
@@ -476,6 +601,7 @@ object SettingsStore {
         targetCarBtAddress = p.getString("targetCarBtAddress", "") ?: ""
         splitAudioRoutingEnabled = p.getBoolean("splitAudioRoutingEnabled", false)
         headUnitWatchdogEnabled = p.getBoolean("headUnitWatchdogEnabled", true)
+        lastHuIp = p.getString("lastHuIp", "") ?: ""
 
         speedLimiterEnabled = p.getBoolean("speedLimiterEnabled", false)
         speedLimitKmh = p.getInt("speedLimitKmh", 80)
@@ -493,6 +619,8 @@ object SettingsStore {
 
         homeAddress = p.getString("homeAddress", "") ?: ""
         workAddress = p.getString("workAddress", "") ?: ""
+        preferredNavigatorPackage = p.getString("preferredNavigatorPackage", "ru.yandex.yandexnavi") ?: "ru.yandex.yandexnavi"
+        navigatorWindowOpenMode = p.getString("navigatorWindowOpenMode", "SPLIT") ?: "SPLIT"
 
         voiceAssistantEnabled = p.getBoolean("voiceAssistantEnabled", true)
         voiceTtsFeedback = p.getBoolean("voiceTtsFeedback", true)
@@ -511,6 +639,8 @@ object SettingsStore {
         overlayLocked = p.getBoolean("overlayLocked", false)
         showTrackTicker = p.getBoolean("showTrackTicker", true)
         overlaySwipesEnabled = p.getBoolean("overlaySwipesEnabled", true)
+        overlayIconSizeDp = p.getInt("overlayIconSizeDp", 38).coerceIn(28, 64)
+        overlayButtonSpacingDp = p.getInt("overlayButtonSpacingDp", 8).coerceIn(2, 24)
 
         themeScheduleMode = runCatching {
             ThemeScheduleMode.valueOf(p.getString("themeScheduleMode", ThemeScheduleMode.AUTO.name) ?: ThemeScheduleMode.AUTO.name)
@@ -533,6 +663,9 @@ object SettingsStore {
         vehicleSetupCompleted = p.getBoolean("vehicleSetupCompleted", false)
         vehicleNeedsAssemblyAnimation = p.getBoolean("vehicleNeedsAssemblyAnimation", !vehicleSetupCompleted)
 
+        dashboardLayoutMode = runCatching {
+            DashboardLayoutMode.valueOf(p.getString("dashboardLayoutMode", DashboardLayoutMode.ONE_COLUMN.name) ?: DashboardLayoutMode.ONE_COLUMN.name)
+        }.getOrDefault(DashboardLayoutMode.ONE_COLUMN)
         dashboardGridColumns = p.getInt("dashboardGridColumns", 0).coerceIn(0, 2)
         val orderRaw = p.getString("dashboardLayoutOrder", null)
         if (!orderRaw.isNullOrBlank()) {
@@ -554,6 +687,7 @@ object SettingsStore {
         parkedLatitude = p.getFloat("parkedLatitude", 0f).toDouble()
         parkedLongitude = p.getFloat("parkedLongitude", 0f).toDouble()
         parkedTimestampMs = p.getLong("parkedTimestampMs", 0L)
+        parkedTime = p.getString("parkedTime", "") ?: ""
 
         VehicleGarageCatalog.normalizeStoredSelection(context)
         resolveIsNight(context)
@@ -567,6 +701,7 @@ object SettingsStore {
             .putString("activePreset", activePreset.name)
             .putString("speedSourceMode", speedSourceMode.name)
             .putString("audioControlMethod", audioControlMethod.name)
+            .putString("learnedVolumeSource", learnedVolumeSource)
             .putInt("baseVolume", baseVolume)
             .putInt("speedThreshold1", speedThreshold1)
             .putInt("speedBoost1", speedBoost1)
@@ -574,6 +709,7 @@ object SettingsStore {
             .putInt("speedBoost2", speedBoost2)
             .putInt("speedThreshold3", speedThreshold3)
             .putInt("speedBoost3", speedBoost3)
+            .putInt("speedCalibrationPercent", speedCalibrationPercent)
             .putString("customSpeedCurve", serializeSpeedCurve(customSpeedCurve))
             .putInt("smoothingSeconds", smoothingSeconds)
             .putBoolean("safeStartEnabled", safeStartEnabled)
@@ -588,6 +724,7 @@ object SettingsStore {
             .putString("targetCarBtAddress", targetCarBtAddress)
             .putBoolean("splitAudioRoutingEnabled", splitAudioRoutingEnabled)
             .putBoolean("headUnitWatchdogEnabled", headUnitWatchdogEnabled)
+            .putString("lastHuIp", lastHuIp)
             .putBoolean("speedLimiterEnabled", speedLimiterEnabled)
             .putInt("speedLimitKmh", speedLimitKmh)
             .putInt("speedLimitOffsetKmh", speedLimitOffsetKmh)
@@ -601,6 +738,8 @@ object SettingsStore {
             .putBoolean("weatherIceAlertEnabled", weatherIceAlertEnabled)
             .putString("homeAddress", homeAddress)
             .putString("workAddress", workAddress)
+            .putString("preferredNavigatorPackage", preferredNavigatorPackage)
+            .putString("navigatorWindowOpenMode", navigatorWindowOpenMode)
             .putBoolean("voiceAssistantEnabled", voiceAssistantEnabled)
             .putBoolean("voiceTtsFeedback", voiceTtsFeedback)
             .putString("voiceWakeWord", voiceWakeWord)
@@ -614,6 +753,8 @@ object SettingsStore {
             .putBoolean("overlayLocked", overlayLocked)
             .putBoolean("showTrackTicker", showTrackTicker)
             .putBoolean("overlaySwipesEnabled", overlaySwipesEnabled)
+            .putInt("overlayIconSizeDp", overlayIconSizeDp)
+            .putInt("overlayButtonSpacingDp", overlayButtonSpacingDp)
             .putString("themeScheduleMode", themeScheduleMode.name)
             .putBoolean("manualDarkTheme", manualDarkTheme)
             .putInt("dayStartHour", dayStartHour)
@@ -627,6 +768,7 @@ object SettingsStore {
             .putString("vehicleCustomLabel", vehicleCustomLabel)
             .putBoolean("vehicleSetupCompleted", vehicleSetupCompleted)
             .putBoolean("vehicleNeedsAssemblyAnimation", vehicleNeedsAssemblyAnimation)
+            .putString("dashboardLayoutMode", dashboardLayoutMode.name)
             .putInt("dashboardGridColumns", dashboardGridColumns)
             .putString("dashboardLayoutOrder", dashboardLayoutOrder.joinToString(",") { it.name })
             .putString("hiddenDashboardCards", hiddenDashboardCards.joinToString(",") { it.name })
@@ -637,6 +779,7 @@ object SettingsStore {
             .putFloat("parkedLatitude", parkedLatitude.toFloat())
             .putFloat("parkedLongitude", parkedLongitude.toFloat())
             .putLong("parkedTimestampMs", parkedTimestampMs)
+            .putString("parkedTime", parkedTime)
             .apply()
     }
 }
