@@ -13,8 +13,8 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,14 +27,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
@@ -62,178 +58,31 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppStrings
-import com.smartvolume.pro.data.AudioControlMethod
 import com.smartvolume.pro.data.PresetMode
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.SpeedCurvePoint
-import com.smartvolume.pro.service.SmartDriveForegroundService
+import com.smartvolume.pro.service.SmartDriveService
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @Composable
-fun MainTopHeader(
-    context: Context,
-    revisionTick: Int,
+fun DashboardCard(
     cardBg: Color,
     cardBorder: Color,
-    textPrimary: Color,
-    textSecondary: Color,
-    accentBlue: Color,
-    accentAmber: Color,
-    accentRed: Color,
-    onOpenProTab: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onStateChanged: () -> Unit,
-    onExitApp: () -> Unit
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
 ) {
-    val isPro = SettingsStore.isProActive || revisionTick < 0
-    val currentMethod = SettingsStore.audioControlMethod
-
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = cardBg,
         border = BorderStroke(1.dp, cardBorder),
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = AppStrings.tr("Smart Drive Suite", "Smart Drive Suite"),
-                            color = textPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isPro) accentAmber.copy(alpha = 0.22f) else accentBlue.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, if (isPro) accentAmber else accentBlue),
-                            modifier = Modifier.clickable { onOpenProTab() }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Star,
-                                    contentDescription = null,
-                                    tint = if (isPro) accentAmber else accentBlue,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Text(
-                                    text = if (isPro) "PRO" else "FREE",
-                                    color = if (isPro) accentAmber else accentBlue,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        text = AppStrings.tr(
-                            "Автозвук по скорости • Точка доступа • Голос • Безопасность",
-                            "Speed Audio • Auto Hotspot • Voice • Safety"
-                        ),
-                        color = textSecondary,
-                        fontSize = 11.sp
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = accentBlue.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.55f)),
-                        modifier = Modifier.clickable { onOpenSettings() }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = null,
-                                tint = accentBlue,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = AppStrings.tr("Настройки", "Settings"),
-                                color = textPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = accentRed.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, accentRed.copy(alpha = 0.65f)),
-                        modifier = Modifier.clickable { onExitApp() }
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = AppStrings.tr("Закрыть", "Exit"),
-                                tint = accentRed,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = AppStrings.tr("Канал:", "Channel:"),
-                    color = textSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                listOf(
-                    AudioControlMethod.STANDARD_MEDIA to AppStrings.tr("Медиа (Android)", "Media (Android)"),
-                    AudioControlMethod.TYES_MCU_DIRECT to AppStrings.tr("Teyes / MCU", "Teyes / MCU"),
-                    AudioControlMethod.ROOT_CMD_MEDIA to AppStrings.tr("Root / ГУ", "Root / HU")
-                ).forEach { (method, label) ->
-                    FilterChip(
-                        selected = currentMethod == method,
-                        onClick = {
-                            SettingsStore.audioControlMethod = method
-                            SettingsStore.save(context)
-                            onStateChanged()
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = accentBlue,
-                            selectedLabelColor = Color.White,
-                            labelColor = textPrimary
-                        ),
-                        label = { Text(label, fontSize = 11.sp) }
-                    )
-                }
-            }
-        }
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            content = content
+        )
     }
 }
 
@@ -269,10 +118,7 @@ fun InteractiveSpeedCurveEditor(
     val minBoost = -10f
     val maxBoost = 15f
 
-    fun formatSignedBoost(v: Int): String = when {
-        v > 0 -> "+$v"
-        else -> "$v"
-    }
+    fun formatSignedBoost(v: Int): String = if (v > 0) "+$v" else "$v"
 
     fun commitPoints(updated: List<SpeedCurvePoint>, focusSpeedKmh: Int? = null) {
         if (!isPro) {
@@ -302,7 +148,6 @@ fun InteractiveSpeedCurveEditor(
         }
         if (points.size >= 12) return
         val existingSpeeds = points.map { it.speedKmh }.toSet()
-        // Подбираем удобный узел с шагом 10 км/ч: сначала после выбранной точки, затем любой свободный кратный 10
         val candidateAfter = ((selectedPoint.speedKmh / 10) * 10 + 10).coerceAtMost(200)
         val newSpeed = if (candidateAfter !in existingSpeeds) {
             candidateAfter
@@ -374,7 +219,6 @@ fun InteractiveSpeedCurveEditor(
                 }
             }
 
-            // Панель управления точками: добавить узел (+10 км/ч) и удалить выбранный
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -494,7 +338,6 @@ fun InteractiveSpeedCurveEditor(
                                 val currentList = SettingsStore.customSpeedCurve.sortedBy { it.speedKmh }
                                 val idx = selectedIdx.coerceIn(0, currentList.lastIndex)
 
-                                // Привязка скорости к шагу 10 км/ч с соблюдением порядка соседних точек
                                 val rawSpeed = minSpeed + normX * (maxSpeed - minSpeed)
                                 val snappedSpeed = ((rawSpeed / 10f).roundToInt() * 10).coerceIn(10, 200)
                                 val minAllowed = if (idx > 0) currentList[idx - 1].speedKmh + 5 else 10
@@ -533,7 +376,6 @@ fun InteractiveSpeedCurveEditor(
 
                 val zeroY = yForBoost(0f)
 
-                // Горизонтальная сетка (-10, -5, 0, +5, +10, +15)
                 listOf(-10f, -5f, 0f, 5f, 10f, 15f).forEach { level ->
                     val y = yForBoost(level)
                     val isZero = level == 0f
@@ -550,7 +392,6 @@ fun InteractiveSpeedCurveEditor(
                     )
                 }
 
-                // Вертикальная сетка через каждые 20 км/ч (20..200)
                 for (spd in 20..200 step 20) {
                     val x = padL + ((spd - minSpeed) / (maxSpeed - minSpeed)) * w
                     drawLine(
@@ -621,7 +462,6 @@ fun InteractiveSpeedCurveEditor(
                 }
             }
 
-            // Лента чипов всех точек на кривой
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -652,13 +492,11 @@ fun InteractiveSpeedCurveEditor(
                 }
             }
 
-            // Точная подстройка выбранной точки (+/- 10 км/ч и +/- 1 шаг громкости)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Регулировка скорости точки с шагом 10 км/ч
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -711,7 +549,6 @@ fun InteractiveSpeedCurveEditor(
                     }
                 }
 
-                // Регулировка громкости точки (+ / -)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -914,9 +751,11 @@ fun DividerLine(color: Color) {
 }
 
 fun restartDriveService(context: Context, reloadVoice: Boolean = false) {
-    val intent = Intent(context, SmartDriveForegroundService::class.java).apply {
-        if (reloadVoice) {
-            action = SmartDriveForegroundService.ACTION_RELOAD_VOICE
+    val intent = Intent(context, SmartDriveService::class.java).apply {
+        action = if (reloadVoice) {
+            SmartDriveService.ACTION_RELOAD_VOICE
+        } else {
+            SmartDriveService.ACTION_REFRESH_UI
         }
     }
     runCatching {
