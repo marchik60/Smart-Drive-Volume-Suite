@@ -279,7 +279,6 @@ fun MainScreen(
 
     val allGranted = hasOverlayPermission && hasMicPermission
 
-    // Автоматическая адаптация колонок под экран (портрет = 1, альбом = 2), если пользователь не фиксировал вручную
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
         configuration.screenWidthDp > configuration.screenHeightDp
@@ -466,6 +465,19 @@ fun MainScreen(
                         textSecondary = textSecondary
                     )
                 }
+                DashboardBlockType.APP_WINDOW -> {
+                    EmbeddedAppWindowCard(
+                        context = context,
+                        block = block,
+                        isEditMode = isEditMode,
+                        splashVisible = splashVisible,
+                        isNight = isNight,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accentBlue = accentBlue,
+                        accentGreen = accentGreen
+                    )
+                }
             }
         }
     }
@@ -530,7 +542,6 @@ fun MainScreen(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Единая шапка с выбором звукового канала (Медиа / Teyes / Root), кнопкой редактирования, настройками и выходом
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -708,15 +719,22 @@ fun MainScreen(
 
         if (showAddBlockDialog) {
             AddDashboardBlockDialog(
+                context = context,
                 isPro = SettingsStore.isProActive,
                 isNight = isNight,
                 cardBorder = cardBorder,
                 textPrimary = textPrimary,
                 textSecondary = textSecondary,
                 accentBlue = accentBlue,
+                accentGreen = accentGreen,
                 accentAmber = accentAmber,
                 onAddStandardBlock = { type ->
                     DashboardLayoutManager.addStandardBlock(context, type)
+                    showAddBlockDialog = false
+                    revisionTick++
+                },
+                onAddAppWindow = { pkg, label ->
+                    DashboardLayoutManager.addAppWindowBlock(context, pkg, label)
                     showAddBlockDialog = false
                     revisionTick++
                 },
@@ -743,7 +761,7 @@ fun MainScreen(
                 hasBtConnectPermission = hasBtConnectPermission,
                 hasMicPermission = hasMicPermission,
                 hasAccessibilityService = hasAccessibilityService,
-                onRequestAllPermissions = onRequestAllPermissions,
+                onRequestAllPermissions = onRequestPermissions,
                 onOrientationUpdated = onOrientationUpdated,
                 onThemeUpdated = {
                     onThemeUpdated()
