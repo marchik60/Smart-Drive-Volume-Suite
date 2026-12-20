@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
 import com.smartvolume.pro.data.AppLog
+import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.AudioControlMethod
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
@@ -94,6 +95,38 @@ object VolumeController {
         }
     }
 
+    fun getMaxVolumeSteps(context: Context): Int = getMaxSteps(context)
+
+    fun getAudioMethodShortLabel(method: AudioControlMethod): String = when (method) {
+        AudioControlMethod.AUTO -> AppStrings.tr("Авто", "Auto")
+        AudioControlMethod.UNIVERSAL_MULTI_PROBE -> "Multi-MCU"
+        AudioControlMethod.FYT_TEYES_MCU -> "FYT/Teyes"
+        AudioControlMethod.FYT_MCU_BROADCAST -> "FYT Broadcast"
+        AudioControlMethod.FYT_ROOT_DIRECT -> "FYT Root"
+        AudioControlMethod.FYT_SERIAL_SYSFS_ROOT -> "FYT Sysfs"
+        AudioControlMethod.TOPWAY_TW -> "Topway TW"
+        AudioControlMethod.QF_ALLWINNER -> "QF Allwinner"
+        AudioControlMethod.MTK_MICRONTEK -> "MTK MCU"
+        AudioControlMethod.ANDROID_STREAM_MUSIC -> "Stream Music"
+        AudioControlMethod.ANDROID_ADJUST_STEP -> "Adjust Step"
+        AudioControlMethod.ROOT_SERVICE_AUDIO -> "Root Audio"
+    }
+
+    fun getAudioMethodFullLabel(method: AudioControlMethod): String = when (method) {
+        AudioControlMethod.AUTO -> AppStrings.tr("Автоопределение ГУ", "Auto-detect Head Unit")
+        AudioControlMethod.UNIVERSAL_MULTI_PROBE -> AppStrings.tr("Универсальный мульти-канал (MCU + Android)", "Universal Multi-Channel (MCU + Android)")
+        AudioControlMethod.FYT_TEYES_MCU -> "FYT / Teyes / DUDU (IPC + MCU)"
+        AudioControlMethod.FYT_MCU_BROADCAST -> "FYT / Teyes Broadcast"
+        AudioControlMethod.FYT_ROOT_DIRECT -> "FYT / Teyes Root Direct"
+        AudioControlMethod.FYT_SERIAL_SYSFS_ROOT -> "FYT Serial / Sysfs (Root)"
+        AudioControlMethod.TOPWAY_TW -> "Topway / TS10 / TS18 (TW)"
+        AudioControlMethod.QF_ALLWINNER -> "QF / Allwinner MCU"
+        AudioControlMethod.MTK_MICRONTEK -> "MTK / Microntek MCU"
+        AudioControlMethod.ANDROID_STREAM_MUSIC -> "Android STREAM_MUSIC"
+        AudioControlMethod.ANDROID_ADJUST_STEP -> "Android Step Adjust"
+        AudioControlMethod.ROOT_SERVICE_AUDIO -> "Android Root Service Audio"
+    }
+
     fun getDisplayVolume(context: Context): Int {
         val maxSteps = getMaxSteps(context)
         if (lastAppliedVolume in 0..maxSteps) {
@@ -105,6 +138,13 @@ object VolumeController {
             return sysVol
         }
         return (SettingsStore.baseVolume + SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
+    }
+
+    fun setDuckVolumeTemporary(context: Context, targetVolume: Int) {
+        val maxSteps = getMaxSteps(context)
+        val clamped = targetVolume.coerceIn(0, maxSteps)
+        applyTargetVolume(context, clamped, showUi = false, reason = "VOICE_DUCK")
+        lastObservedExternalVol = clamped
     }
 
     fun applySafeStartImmediate(context: Context) {
@@ -154,7 +194,6 @@ object VolumeController {
         val beforeProbe = probeLiveSources(context, maxSteps)
         applyTargetVolume(context, targetTotal, showUi = showUi, reason = "USER_STEP")
 
-        // Проверяем, какой системный источник реально откликнулся на изменение, чтобы запомнить его
         val afterProbe = probeLiveSources(context, maxSteps)
         afterProbe.forEach { (sourceId, afterVal) ->
             val beforeVal = beforeProbe[sourceId]
@@ -227,7 +266,6 @@ object VolumeController {
     }
 
     fun onExternalVolumeChanged(context: Context, intent: Intent? = null) {
-        // Игнорируем эхо от наших собственных команд в течение 3.5 секунд
         if (System.currentTimeMillis() - lastWriteAtMs < 3500L) return
 
         val maxSteps = getMaxSteps(context)
@@ -235,7 +273,6 @@ object VolumeController {
         val externalVol = rawFromIntent ?: readCurrentSystemVolume(context)
         if (externalVol !in 0..maxSteps) return
 
-        // Если внешний источник вообще не менялся с прошлого опроса — это застывший кэш прошивки, игнорируем
         if (rawFromIntent == null && externalVol == lastObservedExternalVol) return
         lastObservedExternalVol = externalVol
 
@@ -263,14 +300,11 @@ object VolumeController {
     }
 
     fun pollExternalVolume(context: Context) {
-        // Защита от отката: не читаем кэши магнитолы 3.5 сек после нашей записи
         if (System.currentTimeMillis() - lastWriteAtMs < 3500L) return
         val maxSteps = getMaxSteps(context)
         val externalVol = readCurrentSystemVolume(context)
         if (externalVol !in 0..maxSteps) return
 
-        // Ключевой фикс: если значение в системном кэше не сдвинулось с места (залипло на 8 или 36),
-        // не позволяем ему перетирать установленную пользователем громкость!
         if (lastObservedExternalVol == -1) {
             lastObservedExternalVol = externalVol
             return
@@ -374,20 +408,17 @@ object VolumeController {
         return result
     }
 
-    private fun readCurrentSystemVolume(context: Context): Int {
+    fun readCurrentSystemVolume(context: Context, forceFresh: Boolean = false): Int {
         val maxSteps = getMaxSteps(context)
         val learned = SettingsStore.learnedVolumeSource
 
-        // 1. Если ранее зафиксировали живой канал для этой конкретной магнитолы — читаем прежде всего его
-        if (learned.isNotBlank()) {
+        if (!forceFresh && learned.isNotBlank()) {
             val probes = probeLiveSources(context, maxSteps)
             probes[learned]?.let { return it }
         }
 
-        // 2. Живой IPC-сервис FYT / Teyes (com.syu.ms)
         readSyuMsVolume(context, maxSteps)?.let { return it }
 
-        // 3. Стандартный Android STREAM_MUSIC (на Teyes CC3 с 36 шагами он самый актуальный)
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val sysMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val sysCur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -395,7 +426,6 @@ object VolumeController {
             return sysCur.coerceIn(0, maxSteps)
         }
 
-        // 4. Свойства прошивки FYT только если STREAM_MUSIC имеет другую шкалу
         for (key in fytPropKeys) {
             val raw = getSystemProperty(key).trim()
             val parsed = raw.toIntOrNull()
