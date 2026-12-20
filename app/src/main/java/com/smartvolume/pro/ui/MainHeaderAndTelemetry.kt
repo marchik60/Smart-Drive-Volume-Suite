@@ -54,6 +54,14 @@ import com.smartvolume.pro.data.PresetMode
 import com.smartvolume.pro.data.SettingsStore
 import java.util.Locale
 
+fun applyAudioControlMethod(context: Context, method: AudioControlMethod) {
+    SettingsStore.audioControlMethod = method
+    VolumeController.resetLearnedAudioSync(context)
+    SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(context)
+    SettingsStore.currentDisplayVolume = VolumeController.getDisplayVolume(context)
+    SettingsStore.save(context)
+}
+
 @Composable
 fun MainTopHeader(
     context: Context,
@@ -334,7 +342,6 @@ fun TelemetryAndVolumeCard(
                     }
                 }
 
-                // Кликабельный индикатор лимитатора и допуска (+0..+40 км/ч)
                 val limiterOn = SettingsStore.speedLimiterEnabled
                 val badgeTint = if (limiterOn) accentAmber else textSecondary
                 Surface(
