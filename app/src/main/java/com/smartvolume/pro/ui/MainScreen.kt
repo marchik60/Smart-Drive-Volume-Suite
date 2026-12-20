@@ -3,8 +3,9 @@ package com.smartvolume.pro.ui
 import android.app.Activity
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
+import android.content.Context
 import android.content.Intent
-import android.os.Build
+import android.content.res.Configuration
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,14 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.ExitToApp
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -57,12 +50,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.DashboardBlockItem
 import com.smartvolume.pro.data.DashboardBlockType
@@ -70,28 +62,29 @@ import com.smartvolume.pro.data.DashboardLayoutManager
 import com.smartvolume.pro.data.DashboardLayoutMode
 import com.smartvolume.pro.data.ScreenOrientationMode
 import com.smartvolume.pro.data.SettingsStore
-import com.smartvolume.pro.service.SmartDriveService
 import kotlinx.coroutines.delay
 
 @Composable
 fun MainScreen(
+    context: Context,
+    permissionRevision: Int,
+    splashVisible: Boolean,
     hasOverlayPermission: Boolean,
     hasMediaNotificationAccess: Boolean,
     hasWriteSettingsPermission: Boolean,
     hasBtConnectPermission: Boolean,
     hasMicPermission: Boolean,
     hasAccessibilityService: Boolean,
-    isScreenStreaming: Boolean,
-    screenStreamStatus: String,
-    createCaptureIntent: () -> Intent,
-    onStartScreenCapture: (Intent) -> Unit,
-    onStopScreenCapture: () -> Unit,
-    onRequestPermissions: () -> Unit,
+    isScreenStreaming: Boolean = false,
+    screenStreamStatus: String = "",
+    createCaptureIntent: (() -> Intent)? = null,
+    onStartScreenCapture: ((Intent) -> Unit)? = null,
+    onStopScreenCapture: (() -> Unit)? = null,
+    onRequestAllPermissions: () -> Unit,
     onOrientationUpdated: (ScreenOrientationMode) -> Unit,
-    splashVisible: Boolean = false,
+    onThemeUpdated: () -> Unit,
     onExitApp: () -> Unit
 ) {
-    val context = LocalContext.current
     var revisionTick by remember { mutableIntStateOf(0) }
     var dragTick by remember { mutableIntStateOf(0) }
     var showSettingsDialog by remember { mutableStateOf(false) }
@@ -100,8 +93,6 @@ fun MainScreen(
     var isEditMode by remember { mutableStateOf(false) }
     var showAddBlockDialog by remember { mutableStateOf(false) }
     var pendingWidgetId by remember { mutableIntStateOf(-1) }
-
-    var isServiceActive by remember { mutableStateOf(SettingsStore.isEnabled) }
     var targetHuIp by remember { mutableStateOf(SettingsStore.lastHuIp) }
 
     fun openSettingsAtTab(tabIndex: Int) {
@@ -274,7 +265,7 @@ fun MainScreen(
         }
     }
 
-    val isNight = SettingsStore.isNightTheme
+    val isNight = SettingsStore.isNightThemeActive || permissionRevision < 0
     val bgTop = if (isNight) Color(0xFF060B14) else Color(0xFFEFF4FB)
     val bgBottom = if (isNight) Color(0xFF0B1324) else Color(0xFFDCE7F7)
     val cardBg = if (isNight) Color(0xCC111C33) else Color(0xF2FFFFFF)
@@ -288,7 +279,25 @@ fun MainScreen(
 
     val allGranted = hasOverlayPermission && hasMicPermission
 
-    val layoutMode = SettingsStore.dashboardLayoutMode
+    // Автоматическая адаптация колонок под экран (портрет = 1, альбом = 2), если пользователь не фиксировал вручную
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        configuration.screenWidthDp > configuration.screenHeightDp
+
+    val effectiveLayoutMode = remember(
+        revisionTick,
+        SettingsStore.dashboardLayoutMode,
+        SettingsStore.dashboardGridColumns,
+        isLandscape
+    ) {
+        when {
+            SettingsStore.dashboardLayoutMode == DashboardLayoutMode.FREEFORM -> DashboardLayoutMode.FREEFORM
+            SettingsStore.dashboardGridColumns == 1 -> DashboardLayoutMode.ONE_COLUMN
+            SettingsStore.dashboardGridColumns == 2 -> DashboardLayoutMode.TWO_COLUMNS
+            else -> if (isLandscape) DashboardLayoutMode.TWO_COLUMNS else DashboardLayoutMode.ONE_COLUMN
+        }
+    }
+
     val blocksSnapshot = remember(revisionTick, dragTick, DashboardLayoutManager.layoutRevision) {
         DashboardLayoutManager.blocks.toList()
     }
@@ -298,7 +307,7 @@ fun MainScreen(
         EditableDashboardBlockContainer(
             block = block,
             isEditMode = isEditMode,
-            layoutMode = layoutMode,
+            layoutMode = effectiveLayoutMode,
             blockIndex = blockIndex,
             totalBlocks = totalBlocks,
             accentBlue = accentBlue,
@@ -404,7 +413,7 @@ fun MainScreen(
                         accentBlue = accentBlue,
                         accentGreen = accentGreen,
                         accentAmber = accentAmber,
-                        onRequestPermissions = onRequestPermissions,
+                        onRequestPermissions = onRequestAllPermissions,
                         onStateChanged = { revisionTick++ }
                     )
                 }
@@ -421,29 +430,31 @@ fun MainScreen(
                     )
                 }
                 DashboardBlockType.SCREEN_CAST -> {
-                    PhoneScreenCastCard(
-                        context = context,
-                        targetHuIp = targetHuIp,
-                        onTargetHuIpChange = {
-                            targetHuIp = it
-                            SettingsStore.lastHuIp = it.trim()
-                            SettingsStore.save(context)
-                        },
-                        isScreenStreaming = isScreenStreaming,
-                        screenStreamStatus = screenStreamStatus,
-                        cardBg = cardBg,
-                        cardBorder = cardBorder,
-                        textPrimary = textPrimary,
-                        textSecondary = textSecondary,
-                        accentBlue = accentBlue,
-                        accentGreen = accentGreen,
-                        accentAmber = accentAmber,
-                        accentRed = accentRed,
-                        createCaptureIntent = createCaptureIntent,
-                        onLaunchCapture = onStartScreenCapture,
-                        onStopStreaming = onStopScreenCapture,
-                        onRequirePro = { openSettingsAtTab(6) }
-                    )
+                    if (createCaptureIntent != null && onStartScreenCapture != null && onStopScreenCapture != null) {
+                        PhoneScreenCastCard(
+                            context = context,
+                            targetHuIp = targetHuIp,
+                            onTargetHuIpChange = {
+                                targetHuIp = it
+                                SettingsStore.lastHuIp = it.trim()
+                                SettingsStore.save(context)
+                            },
+                            isScreenStreaming = isScreenStreaming,
+                            screenStreamStatus = screenStreamStatus,
+                            cardBg = cardBg,
+                            cardBorder = cardBorder,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            accentBlue = accentBlue,
+                            accentGreen = accentGreen,
+                            accentAmber = accentAmber,
+                            accentRed = accentRed,
+                            createCaptureIntent = createCaptureIntent,
+                            onLaunchCapture = onStartScreenCapture,
+                            onStopStreaming = onStopScreenCapture,
+                            onRequirePro = { openSettingsAtTab(6) }
+                        )
+                    }
                 }
                 DashboardBlockType.ANDROID_WIDGET -> {
                     ExternalAndroidWidgetCard(
@@ -471,7 +482,7 @@ fun MainScreen(
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         DashboardCustomizerToolbar(
-                            currentMode = layoutMode,
+                            currentMode = effectiveLayoutMode,
                             isNight = isNight,
                             cardBorder = cardBorder,
                             textPrimary = textPrimary,
@@ -479,11 +490,17 @@ fun MainScreen(
                             accentGreen = accentGreen,
                             onSelectMode = { newMode ->
                                 SettingsStore.dashboardLayoutMode = newMode
+                                SettingsStore.dashboardGridColumns = when (newMode) {
+                                    DashboardLayoutMode.ONE_COLUMN -> 1
+                                    DashboardLayoutMode.TWO_COLUMNS -> 2
+                                    DashboardLayoutMode.FREEFORM -> 0
+                                }
                                 SettingsStore.save(context)
                                 revisionTick++
                             },
                             onOpenAddDialog = { showAddBlockDialog = true },
                             onResetDefault = {
+                                SettingsStore.dashboardGridColumns = 0
                                 DashboardLayoutManager.resetToDefault(saveToDisk = true, context = context)
                                 revisionTick++
                             },
@@ -513,174 +530,64 @@ fun MainScreen(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    // Единая шапка с выбором звукового канала (Медиа / Teyes / Root), кнопкой редактирования, настройками и выходом
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "SmartDrive",
-                                    color = textPrimary,
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = if (SettingsStore.isProActive) accentAmber.copy(alpha = 0.2f) else accentBlue.copy(alpha = 0.2f),
-                                    modifier = Modifier.clickable { openSettingsAtTab(6) }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        if (SettingsStore.isProActive) {
-                                            Icon(
-                                                imageVector = Icons.Default.Star,
-                                                contentDescription = null,
-                                                tint = accentAmber,
-                                                modifier = Modifier.size(11.dp)
-                                            )
-                                        }
-                                        Text(
-                                            text = if (SettingsStore.isProActive) "PRO" else "FREE",
-                                            color = if (SettingsStore.isProActive) accentAmber else accentBlue,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
-                                    }
-                                }
-                            }
-                            Text(
-                                text = AppStrings.tr(
-                                    "Автогромкость • Голос • Навигация • Проекция",
-                                    "Auto-Volume • Voice • Navigation • Projection"
-                                ),
-                                color = textSecondary,
-                                fontSize = 11.sp
+                        Box(modifier = Modifier.weight(1f)) {
+                            MainTopHeader(
+                                context = context,
+                                revisionTick = revisionTick,
+                                cardBg = cardBg,
+                                cardBorder = cardBorder,
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
+                                accentBlue = accentBlue,
+                                accentAmber = accentAmber,
+                                accentRed = accentRed,
+                                onOpenProTab = { openSettingsAtTab(6) },
+                                onOpenSettings = { openSettingsAtTab(0) },
+                                onStateChanged = { revisionTick++ },
+                                onExitApp = onExitApp
                             )
                         }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isEditMode) accentBlue else cardBg,
-                                border = BorderStroke(1.dp, if (isEditMode) accentBlue else cardBorder),
-                                modifier = Modifier.clickable {
-                                    isEditMode = !isEditMode
-                                    if (!isEditMode) {
-                                        SettingsStore.save(context)
-                                    }
-                                    revisionTick++
-                                }
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(9.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Edit,
-                                        contentDescription = "Edit Dashboard",
-                                        tint = if (isEditMode) Color.White else textPrimary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-
-                            Button(
-                                onClick = {
-                                    val next = !isServiceActive
-                                    isServiceActive = next
-                                    SettingsStore.isEnabled = next
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isEditMode) accentBlue else cardBg,
+                            border = BorderStroke(1.dp, if (isEditMode) accentBlue else cardBorder),
+                            modifier = Modifier.clickable {
+                                isEditMode = !isEditMode
+                                if (!isEditMode) {
                                     SettingsStore.save(context)
-                                    val svcIntent = Intent(context, SmartDriveService::class.java)
-                                    if (next) {
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                            ContextCompat.startForegroundService(context, svcIntent)
-                                        } else {
-                                            context.startService(svcIntent)
-                                        }
-                                    } else {
-                                        context.stopService(svcIntent)
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isServiceActive) accentGreen else accentBlue
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                }
+                                revisionTick++
+                            }
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(12.dp),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = if (isServiceActive) Icons.Default.Stop else Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Edit Dashboard",
+                                    tint = if (isEditMode) Color.White else textPrimary,
+                                    modifier = Modifier.size(20.dp)
                                 )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = if (isServiceActive) AppStrings.tr("Активен", "Active") else AppStrings.tr("Старт", "Start"),
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
-                                )
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = cardBg,
-                                border = BorderStroke(1.dp, cardBorder),
-                                modifier = Modifier.clickable { openSettingsAtTab(0) }
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(9.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Settings,
-                                        contentDescription = "Settings",
-                                        tint = textPrimary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = cardBg,
-                                border = BorderStroke(1.dp, cardBorder),
-                                modifier = Modifier.clickable { onExitApp() }
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(9.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ExitToApp,
-                                        contentDescription = "Exit",
-                                        tint = accentRed,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
                             }
                         }
                     }
 
-                    if (!allGranted) {
+                    if (!allGranted && !splashVisible) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = accentAmber.copy(alpha = 0.16f),
                             border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.6f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onRequestPermissions() }
+                                .clickable { onRequestAllPermissions() }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -707,7 +614,7 @@ fun MainScreen(
                         }
                     }
 
-                    when (layoutMode) {
+                    when (effectiveLayoutMode) {
                         DashboardLayoutMode.ONE_COLUMN -> {
                             Column(
                                 modifier = Modifier
@@ -836,10 +743,10 @@ fun MainScreen(
                 hasBtConnectPermission = hasBtConnectPermission,
                 hasMicPermission = hasMicPermission,
                 hasAccessibilityService = hasAccessibilityService,
-                onRequestAllPermissions = onRequestPermissions,
+                onRequestAllPermissions = onRequestAllPermissions,
                 onOrientationUpdated = onOrientationUpdated,
                 onThemeUpdated = {
-                    SettingsStore.resolveIsNight(context)
+                    onThemeUpdated()
                     revisionTick++
                 },
                 onDismiss = {
