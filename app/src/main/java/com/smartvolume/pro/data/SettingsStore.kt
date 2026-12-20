@@ -4,8 +4,10 @@ import android.content.Context
 import android.location.Location
 import android.os.Build
 import com.smartvolume.pro.audio.VolumeController
+import com.smartvolume.pro.projection.CarProjectionMode
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.cos
@@ -19,7 +21,7 @@ enum class OverlayOrientation { HORIZONTAL, VERTICAL }
 enum class SnapAnchor { LEFT, RIGHT, TOP, BOTTOM }
 enum class ThemeScheduleMode { AUTO, BY_SUN, BY_TIME, MANUAL }
 enum class ScreenOrientationMode { AUTO, LANDSCAPE, PORTRAIT }
-enum class DashboardLayoutMode { ONE_COLUMN, TWO_COLUMNS, FREEFORM }
+enum class VoiceLanguage { AUTO, RU, EN }
 
 enum class AudioControlMethod {
     AUTO,
@@ -78,12 +80,14 @@ data class GeoNoteItem(
 )
 
 data class NavAnchorPoint(
-    val id: String,
-    val label: String,
-    val address: String,
-    val lat: Double = 0.0,
-    val lon: Double = 0.0
-)
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val id: String = System.currentTimeMillis().toString(),
+    val address: String = ""
+) {
+    val label: String get() = name
+}
 
 object HardwareInfo {
     fun isHeadUnit(): Boolean {
@@ -92,7 +96,7 @@ object HardwareInfo {
         val model = Build.MODEL.lowercase(Locale.ROOT)
         val board = Build.BOARD.lowercase(Locale.ROOT)
         val hardware = Build.HARDWARE.lowercase(Locale.ROOT)
-        val combined = "$brand $manu$model $board$hardware"
+        val combined = "$brand $manu $model $board $hardware"
         val huKeywords = listOf(
             "fyt", "teyes", "dudu", "syu", "topway", "ts10", "ts18", "ts7",
             "uis7862", "uis8581", "sc9853", "ac8227", "ac8257", "mtk8227",
@@ -102,7 +106,7 @@ object HardwareInfo {
     }
 
     fun isTeyesHeadUnit(): Boolean {
-        val combined = "${Build.BRAND}${Build.MANUFACTURER} ${Build.MODEL}${Build.BOARD}".lowercase(Locale.ROOT)
+        val combined = "${Build.BRAND} ${Build.MANUFACTURER} ${Build.MODEL} ${Build.BOARD}".lowercase(Locale.ROOT)
         return combined.contains("teyes") || combined.contains("fyt") || combined.contains("dudu") || combined.contains("syu")
     }
 
@@ -172,16 +176,24 @@ object SettingsStore {
         "tunein.player"
     )
 
+    // Авто, Wi-Fi и проекция
     var autoHotspotOnBt: Boolean = false
     var autoHotspotOnSpeed20: Boolean = false
+    var autoHotspotEnabledByApp: Boolean = false
+    var lastHotspotTriggerAttemptMs: Long = 0L
     var autoParkingSaveEnabled: Boolean = true
     var carBluetoothName: String = ""
     var targetCarBtAddress: String = ""
     var splitAudioRoutingEnabled: Boolean = false
     var headUnitWatchdogEnabled: Boolean = true
+    var autoConnectCarProjection: Boolean = false
+    var preferredProjectionMode: CarProjectionMode = CarProjectionMode.AUTO
+    var isCarProjectionConnected: Boolean = false
+    var carProjectionStatusText: String = ""
     var hotspotStatusText: String = "Ожидание"
     var lastHuIp: String = ""
 
+    // Безопасность, охранный режим и диктофон инспектора
     var speedLimiterEnabled: Boolean = false
     var speedLimitKmh: Int = 80
     var speedLimitOffsetKmh: Int = 10
@@ -191,25 +203,57 @@ object SettingsStore {
     var valetParkLat: Double = 0.0
     var valetParkLon: Double = 0.0
 
+    var parkingGuardEnabled: Boolean = false
+    var parkingGuardLastMoveMs: Long = 0L
+    var parkingGuardAlertSent: Boolean = false
+
     var blackBoxEnabled: Boolean = true
     var inspectorRecorderEnabled: Boolean = true
     var isInspectorRecordingNow: Boolean = false
     var lastInspectorVideoName: String = ""
+    var inspectorRecordsVersion: Int = 0
+    var playingInspectorRecordPath: String = ""
     var antiSleepEnabled: Boolean = true
     var weatherIceAlertEnabled: Boolean = true
 
+    // Навигация, якоря и гео-заметки
     var homeAddress: String = ""
     var workAddress: String = ""
     var preferredNavigatorPackage: String = "ru.yandex.yandexnavi"
     var navigatorWindowOpenMode: String = "SPLIT"
-    var geoNotesList: MutableList<GeoNoteItem> = mutableListOf()
+    val navAnchors: CopyOnWriteArrayList<NavAnchorPoint> = CopyOnWriteArrayList()
+    val geoNotes: CopyOnWriteArrayList<GeoNoteItem> = CopyOnWriteArrayList()
+    val geoNotesList: MutableList<GeoNoteItem>
+        get() = geoNotes
 
+    // Голосовой помощник и аудио-движок
     var voiceAssistantEnabled: Boolean = true
     var voiceTtsFeedback: Boolean = true
     var voiceWakeWord: String = "марчик"
+    var voiceWakeWordRequired: Boolean = true
+    var voiceLanguage: VoiceLanguage = VoiceLanguage.AUTO
+    var onlineAssistantEnabled: Boolean = true
+    var micGain: Float = 1.4f
+    var micNoiseSuppression: Boolean = true
+    var micEchoCanceler: Boolean = true
+    var messengerTtsEnabled: Boolean = false
+    var messengerTtsReadText: Boolean = false
+    var voiceNotificationsReadMode: Int = 1
+    var messengerTtsLastAlertMs: Long = 0L
+    var voiceNotificationPackages: Set<String> = setOf(
+        "org.telegram.messenger",
+        "org.telegram.messenger.web",
+        "com.whatsapp",
+        "com.whatsapp.w4b",
+        "com.viber.voip",
+        "ru.oneme.app"
+    )
     var voiceEngineStatus: String = "Ожидание запуска"
     var lastVoiceHeardText: String = ""
+    var isVoiceListening: Boolean = false
+    var currentMicLevel: Float = 0f
 
+    // Оверлей
     var isOverlayVisible: Boolean = true
     var overlayOrientation: OverlayOrientation = OverlayOrientation.HORIZONTAL
     var overlaySnapAnchor: SnapAnchor? = null
@@ -223,13 +267,18 @@ object SettingsStore {
     var overlayIconSizeDp: Int = 38
     var overlayButtonSpacingDp: Int = 8
 
+    // Тема и система
     var themeScheduleMode: ThemeScheduleMode = ThemeScheduleMode.AUTO
     var manualDarkTheme: Boolean = true
     var dayStartHour: Int = 7
     var nightStartHour: Int = 20
     var screenOrientationMode: ScreenOrientationMode = ScreenOrientationMode.AUTO
     var autoStartOnBoot: Boolean = true
+    var keepScreenOnDriving: Boolean = true
+    var showShadeNotification: Boolean = true
+    var lockScreenGesturesEnabled: Boolean = false
 
+    // Автомобиль и дашборд
     var vehicleBodyType: VehicleBodyType = VehicleBodyType.SEDAN
     var vehicleBrandId: String = ""
     var vehicleModelId: String = ""
@@ -240,9 +289,11 @@ object SettingsStore {
 
     var dashboardLayoutMode: DashboardLayoutMode = DashboardLayoutMode.ONE_COLUMN
     var dashboardGridColumns: Int = 0
+    var dashboardBlocksSerialized: String = ""
     var dashboardLayoutOrder: List<DashboardCardId> = DashboardCardId.entries.toList()
     var hiddenDashboardCards: Set<DashboardCardId> = emptySet()
 
+    // PRO лицензия
     var isProUnlocked: Boolean = false
     var testerForceProMode: Boolean = false
     var savedLicenseKey: String = ""
@@ -252,6 +303,7 @@ object SettingsStore {
     val isProActive: Boolean
         get() = isProUnlocked || testerForceProMode || System.currentTimeMillis() < proPromoUntilMs
 
+    // Живая телеметрия
     var currentSpeedKmh: Int = 0
     var activeSpeedSource: String = "GPS"
     var connectedSatellites: Int = 0
@@ -268,7 +320,7 @@ object SettingsStore {
 
     var currentTrackTitle: String
         get() = if (activeTrackArtist.isNotBlank() && activeTrackTitle.isNotBlank()) {
-            "$activeTrackArtist —$activeTrackTitle"
+            "$activeTrackArtist — $activeTrackTitle"
         } else {
             activeTrackTitle
         }
@@ -284,18 +336,36 @@ object SettingsStore {
 
     var lastStatusMessage: String = "Готов к работе"
     var isNightThemeActive: Boolean = true
+    var isNightTheme: Boolean
+        get() = isNightThemeActive
+        set(value) {
+            isNightThemeActive = value
+        }
 
     var activeNavInstruction: String = ""
     var activeNavDistance: String = ""
     var hasActiveNavigation: Boolean = false
 
+    // Погода, CAN и гололёд
     var lastLatitude: Double? = null
     var lastLongitude: Double? = null
     var lastLightLux: Float = -1f
     var lastOutdoorTempC: Float = Float.NaN
     var canOutsideTempC: Float = Float.NaN
+    var canTempUpdatedAtMs: Long = 0L
     var weatherConditionText: String = ""
+    var hasInternetConnection: Boolean = true
+    var hasInternetWeather: Boolean = false
+    var weatherTempC: Float = Float.NaN
+    var weatherFeelsLikeC: Float = Float.NaN
+    var weatherWindKmh: Float = Float.NaN
+    var weatherCode: Int = -1
+    var weatherIsDay: Boolean = true
+    var weatherUpdatedAtMs: Long = 0L
+    var isWeatherIceAlertActive: Boolean = false
+    var weatherWarningText: String = ""
 
+    // Стоянка автомобиля
     var parkedLatitude: Double = 0.0
     var parkedLongitude: Double = 0.0
     var parkedTimestampMs: Long = 0L
@@ -322,7 +392,11 @@ object SettingsStore {
         }
     }
 
-    fun resolveVoiceLocaleTag(): String = if (appLanguage == "en") "en-US" else "ru-RU"
+    fun resolveVoiceLocaleTag(): String = when (voiceLanguage) {
+        VoiceLanguage.RU -> "ru-RU"
+        VoiceLanguage.EN -> "en-US"
+        VoiceLanguage.AUTO -> if (appLanguage == "en") "en-US" else "ru-RU"
+    }
 
     fun updateAmbientLightLux(lux: Float): Boolean {
         val prev = lastLightLux
@@ -601,6 +675,10 @@ object SettingsStore {
         targetCarBtAddress = p.getString("targetCarBtAddress", "") ?: ""
         splitAudioRoutingEnabled = p.getBoolean("splitAudioRoutingEnabled", false)
         headUnitWatchdogEnabled = p.getBoolean("headUnitWatchdogEnabled", true)
+        autoConnectCarProjection = p.getBoolean("autoConnectCarProjection", false)
+        preferredProjectionMode = runCatching {
+            CarProjectionMode.valueOf(p.getString("preferredProjectionMode", CarProjectionMode.AUTO.name) ?: CarProjectionMode.AUTO.name)
+        }.getOrDefault(CarProjectionMode.AUTO)
         lastHuIp = p.getString("lastHuIp", "") ?: ""
 
         speedLimiterEnabled = p.getBoolean("speedLimiterEnabled", false)
@@ -611,6 +689,7 @@ object SettingsStore {
         valetPinCode = p.getString("valetPinCode", "0000") ?: "0000"
         valetParkLat = p.getFloat("valetParkLat", 0f).toDouble()
         valetParkLon = p.getFloat("valetParkLon", 0f).toDouble()
+        parkingGuardEnabled = p.getBoolean("parkingGuardEnabled", false)
 
         blackBoxEnabled = p.getBoolean("blackBoxEnabled", true)
         inspectorRecorderEnabled = p.getBoolean("inspectorRecorderEnabled", true)
@@ -625,6 +704,21 @@ object SettingsStore {
         voiceAssistantEnabled = p.getBoolean("voiceAssistantEnabled", true)
         voiceTtsFeedback = p.getBoolean("voiceTtsFeedback", true)
         voiceWakeWord = (p.getString("voiceWakeWord", "марчик") ?: "марчик").trim().ifEmpty { "марчик" }
+        voiceWakeWordRequired = p.getBoolean("voiceWakeWordRequired", true)
+        voiceLanguage = runCatching {
+            VoiceLanguage.valueOf(p.getString("voiceLanguage", VoiceLanguage.AUTO.name) ?: VoiceLanguage.AUTO.name)
+        }.getOrDefault(VoiceLanguage.AUTO)
+        onlineAssistantEnabled = p.getBoolean("onlineAssistantEnabled", true)
+        micGain = p.getFloat("micGain", 1.4f).coerceIn(1.0f, 4.0f)
+        micNoiseSuppression = p.getBoolean("micNoiseSuppression", true)
+        micEchoCanceler = p.getBoolean("micEchoCanceler", true)
+        messengerTtsEnabled = p.getBoolean("messengerTtsEnabled", false)
+        messengerTtsReadText = p.getBoolean("messengerTtsReadText", false)
+        voiceNotificationsReadMode = p.getInt("voiceNotificationsReadMode", 1)
+        val savedNotifPkgs = p.getStringSet("voiceNotificationPackages", null)
+        if (savedNotifPkgs != null) {
+            voiceNotificationPackages = savedNotifPkgs.toSet()
+        }
 
         isOverlayVisible = p.getBoolean("isOverlayVisible", true)
         overlayOrientation = runCatching {
@@ -652,6 +746,9 @@ object SettingsStore {
             ScreenOrientationMode.valueOf(p.getString("screenOrientationMode", ScreenOrientationMode.AUTO.name) ?: ScreenOrientationMode.AUTO.name)
         }.getOrDefault(ScreenOrientationMode.AUTO)
         autoStartOnBoot = p.getBoolean("autoStartOnBoot", true)
+        keepScreenOnDriving = p.getBoolean("keepScreenOnDriving", true)
+        showShadeNotification = p.getBoolean("showShadeNotification", true)
+        lockScreenGesturesEnabled = p.getBoolean("lockScreenGesturesEnabled", false)
 
         vehicleBodyType = runCatching {
             VehicleBodyType.valueOf(p.getString("vehicleBodyType", VehicleBodyType.SEDAN.name) ?: VehicleBodyType.SEDAN.name)
@@ -667,6 +764,7 @@ object SettingsStore {
             DashboardLayoutMode.valueOf(p.getString("dashboardLayoutMode", DashboardLayoutMode.ONE_COLUMN.name) ?: DashboardLayoutMode.ONE_COLUMN.name)
         }.getOrDefault(DashboardLayoutMode.ONE_COLUMN)
         dashboardGridColumns = p.getInt("dashboardGridColumns", 0).coerceIn(0, 2)
+        dashboardBlocksSerialized = p.getString("dashboardBlocksSerialized", "") ?: ""
         val orderRaw = p.getString("dashboardLayoutOrder", null)
         if (!orderRaw.isNullOrBlank()) {
             dashboardLayoutOrder = orderRaw.split(",")
@@ -694,6 +792,9 @@ object SettingsStore {
     }
 
     fun save(context: Context) {
+        if (DashboardLayoutManager.blocks.isNotEmpty()) {
+            dashboardBlocksSerialized = DashboardLayoutManager.serializeBlocks()
+        }
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         p.edit()
             .putString("appLanguage", appLanguage)
@@ -724,6 +825,8 @@ object SettingsStore {
             .putString("targetCarBtAddress", targetCarBtAddress)
             .putBoolean("splitAudioRoutingEnabled", splitAudioRoutingEnabled)
             .putBoolean("headUnitWatchdogEnabled", headUnitWatchdogEnabled)
+            .putBoolean("autoConnectCarProjection", autoConnectCarProjection)
+            .putString("preferredProjectionMode", preferredProjectionMode.name)
             .putString("lastHuIp", lastHuIp)
             .putBoolean("speedLimiterEnabled", speedLimiterEnabled)
             .putInt("speedLimitKmh", speedLimitKmh)
@@ -732,6 +835,7 @@ object SettingsStore {
             .putString("valetPinCode", valetPinCode)
             .putFloat("valetParkLat", valetParkLat.toFloat())
             .putFloat("valetParkLon", valetParkLon.toFloat())
+            .putBoolean("parkingGuardEnabled", parkingGuardEnabled)
             .putBoolean("blackBoxEnabled", blackBoxEnabled)
             .putBoolean("inspectorRecorderEnabled", inspectorRecorderEnabled)
             .putBoolean("antiSleepEnabled", antiSleepEnabled)
@@ -743,6 +847,16 @@ object SettingsStore {
             .putBoolean("voiceAssistantEnabled", voiceAssistantEnabled)
             .putBoolean("voiceTtsFeedback", voiceTtsFeedback)
             .putString("voiceWakeWord", voiceWakeWord)
+            .putBoolean("voiceWakeWordRequired", voiceWakeWordRequired)
+            .putString("voiceLanguage", voiceLanguage.name)
+            .putBoolean("onlineAssistantEnabled", onlineAssistantEnabled)
+            .putFloat("micGain", micGain)
+            .putBoolean("micNoiseSuppression", micNoiseSuppression)
+            .putBoolean("micEchoCanceler", micEchoCanceler)
+            .putBoolean("messengerTtsEnabled", messengerTtsEnabled)
+            .putBoolean("messengerTtsReadText", messengerTtsReadText)
+            .putInt("voiceNotificationsReadMode", voiceNotificationsReadMode)
+            .putStringSet("voiceNotificationPackages", voiceNotificationPackages.toSet())
             .putBoolean("isOverlayVisible", isOverlayVisible)
             .putString("overlayOrientation", overlayOrientation.name)
             .putString("overlaySnapAnchor", overlaySnapAnchor?.name)
@@ -761,6 +875,9 @@ object SettingsStore {
             .putInt("nightStartHour", nightStartHour)
             .putString("screenOrientationMode", screenOrientationMode.name)
             .putBoolean("autoStartOnBoot", autoStartOnBoot)
+            .putBoolean("keepScreenOnDriving", keepScreenOnDriving)
+            .putBoolean("showShadeNotification", showShadeNotification)
+            .putBoolean("lockScreenGesturesEnabled", lockScreenGesturesEnabled)
             .putString("vehicleBodyType", vehicleBodyType.name)
             .putString("vehicleBrandId", vehicleBrandId)
             .putString("vehicleModelId", vehicleModelId)
@@ -770,6 +887,7 @@ object SettingsStore {
             .putBoolean("vehicleNeedsAssemblyAnimation", vehicleNeedsAssemblyAnimation)
             .putString("dashboardLayoutMode", dashboardLayoutMode.name)
             .putInt("dashboardGridColumns", dashboardGridColumns)
+            .putString("dashboardBlocksSerialized", dashboardBlocksSerialized)
             .putString("dashboardLayoutOrder", dashboardLayoutOrder.joinToString(",") { it.name })
             .putString("hiddenDashboardCards", hiddenDashboardCards.joinToString(",") { it.name })
             .putBoolean("isProUnlocked", isProUnlocked)
