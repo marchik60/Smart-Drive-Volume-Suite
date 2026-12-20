@@ -95,7 +95,7 @@ fun MainScreen(
     var revisionTick by remember { mutableIntStateOf(0) }
     var dragTick by remember { mutableIntStateOf(0) }
     var showSettingsDialog by remember { mutableStateOf(false) }
-    var showLicenseDialog by remember { mutableStateOf(false) }
+    var selectedSettingsTab by remember { mutableIntStateOf(0) }
 
     var isEditMode by remember { mutableStateOf(false) }
     var showAddBlockDialog by remember { mutableStateOf(false) }
@@ -103,6 +103,11 @@ fun MainScreen(
 
     var isServiceActive by remember { mutableStateOf(SettingsStore.isEnabled) }
     var targetHuIp by remember { mutableStateOf(SettingsStore.lastHuIp) }
+
+    fun openSettingsAtTab(tabIndex: Int) {
+        selectedSettingsTab = tabIndex
+        showSettingsDialog = true
+    }
 
     val appWidgetHost = remember {
         runCatching {
@@ -340,8 +345,8 @@ fun MainScreen(
                         accentBlue = accentBlue,
                         accentGreen = accentGreen,
                         accentAmber = accentAmber,
-                        onOpenCustomCurve = { showSettingsDialog = true },
-                        onOpenSafetyLimiter = { showSettingsDialog = true },
+                        onOpenCustomCurve = { openSettingsAtTab(0) },
+                        onOpenSafetyLimiter = { openSettingsAtTab(4) },
                         onStateChanged = { revisionTick++ }
                     )
                 }
@@ -437,7 +442,7 @@ fun MainScreen(
                         createCaptureIntent = createCaptureIntent,
                         onLaunchCapture = onStartScreenCapture,
                         onStopStreaming = onStopScreenCapture,
-                        onRequirePro = { showLicenseDialog = true }
+                        onRequirePro = { openSettingsAtTab(6) }
                     )
                 }
                 DashboardBlockType.ANDROID_WIDGET -> {
@@ -527,7 +532,7 @@ fun MainScreen(
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
                                     color = if (SettingsStore.isProActive) accentAmber.copy(alpha = 0.2f) else accentBlue.copy(alpha = 0.2f),
-                                    modifier = Modifier.clickable { showLicenseDialog = true }
+                                    modifier = Modifier.clickable { openSettingsAtTab(6) }
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -632,7 +637,7 @@ fun MainScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 color = cardBg,
                                 border = BorderStroke(1.dp, cardBorder),
-                                modifier = Modifier.clickable { showSettingsDialog = true }
+                                modifier = Modifier.clickable { openSettingsAtTab(0) }
                             ) {
                                 Box(
                                     modifier = Modifier.padding(9.dp),
@@ -814,7 +819,7 @@ fun MainScreen(
                 },
                 onRequirePro = {
                     showAddBlockDialog = false
-                    showLicenseDialog = true
+                    openSettingsAtTab(6)
                 },
                 onDismiss = { showAddBlockDialog = false }
             )
@@ -823,12 +828,24 @@ fun MainScreen(
         if (showSettingsDialog) {
             SettingsModalDialog(
                 context = context,
+                selectedTab = selectedSettingsTab,
+                onSelectTab = { selectedSettingsTab = it },
                 hasOverlayPermission = hasOverlayPermission,
                 hasMediaNotificationAccess = hasMediaNotificationAccess,
                 hasWriteSettingsPermission = hasWriteSettingsPermission,
                 hasBtConnectPermission = hasBtConnectPermission,
                 hasMicPermission = hasMicPermission,
                 hasAccessibilityService = hasAccessibilityService,
+                onRequestAllPermissions = onRequestPermissions,
+                onOrientationUpdated = onOrientationUpdated,
+                onThemeUpdated = {
+                    SettingsStore.resolveIsNight(context)
+                    revisionTick++
+                },
+                onDismiss = {
+                    showSettingsDialog = false
+                    revisionTick++
+                },
                 isNight = isNight,
                 cardBg = cardBg,
                 cardBorder = cardBorder,
@@ -836,32 +853,7 @@ fun MainScreen(
                 textSecondary = textSecondary,
                 accentBlue = accentBlue,
                 accentGreen = accentGreen,
-                accentAmber = accentAmber,
-                accentRed = accentRed,
-                onRequestAllPermissions = onRequestPermissions,
-                onOrientationUpdated = onOrientationUpdated,
-                onOpenProUpgrade = { showLicenseDialog = true },
-                onDismiss = {
-                    showSettingsDialog = false
-                    revisionTick++
-                }
-            )
-        }
-
-        if (showLicenseDialog) {
-            ProUpgradeDialog(
-                context = context,
-                isNight = isNight,
-                cardBorder = cardBorder,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary,
-                accentBlue = accentBlue,
-                accentGreen = accentGreen,
-                accentAmber = accentAmber,
-                onDismiss = {
-                    showLicenseDialog = false
-                    revisionTick++
-                }
+                accentAmber = accentAmber
             )
         }
     }
