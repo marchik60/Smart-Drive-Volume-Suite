@@ -1,12 +1,12 @@
 package com.smartvolume.pro.projection
 
-import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Build
 import android.util.Base64
 import android.view.Surface
 import com.smartvolume.pro.data.AppLog
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -26,7 +26,6 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.min
 
 class UniversalMirrorEngine(
     private val onStreamStateChanged: (active: Boolean, sourceLabel: String, isAirPlay: Boolean) -> Unit,
@@ -104,6 +103,8 @@ class UniversalMirrorEngine(
         wsClients.clear()
         directControlClients.clear()
         cachedConfigAnnexB = null
+        lastVideoWidth = 0
+        lastVideoHeight = 0
         releaseDecoder()
         updateStreamState(false, "", isAirPlay = false)
     }
@@ -203,6 +204,15 @@ class UniversalMirrorEngine(
         onStreamStateChanged(active, source, isAirPlay)
     }
 
+    private fun applyExplicitVideoSize(w: Int, h: Int) {
+        if (w > 0 && h > 0 && (w != lastVideoWidth || h != lastVideoHeight)) {
+            lastVideoWidth = w
+            lastVideoHeight = h
+            AppLog.i("MIRROR", "Размер видеопотока: ${w}x${h}")
+            onVideoSizeChanged(w, h)
+        }
+    }
+
     private fun notifyVideoSize(format: MediaFormat) {
         val w = if (format.containsKey("crop-right") && format.containsKey("crop-left")) {
             format.getInteger("crop-right") - format.getInteger("crop-left") + 1
@@ -216,12 +226,7 @@ class UniversalMirrorEngine(
             format.getInteger(MediaFormat.KEY_HEIGHT)
         } else 0
 
-        if (w > 0 && h > 0 && (w != lastVideoWidth || h != lastVideoHeight)) {
-            lastVideoWidth = w
-            lastVideoHeight = h
-            AppLog.i("MIRROR", "Размер видеопотока: ${w}x${h}")
-            onVideoSizeChanged(w, h)
-        }
+        applyExplicitVideoSize(w, h)
     }
 
     private fun startDiscoveryBeaconServer(pool: ExecutorService, port: Int) {
@@ -484,6 +489,8 @@ class UniversalMirrorEngine(
         val remoteIp = client.inetAddress?.hostAddress ?: "iPhone"
         releaseDecoder()
         cachedConfigAnnexB = null
+        lastVideoWidth = 0
+        lastVideoHeight = 0
         updateStreamState(true, "AirPlay / iPhone ($remoteIp)", isAirPlay = true)
         try {
             val dis = DataInputStream(BufferedInputStream(client.getInputStream()))
@@ -510,6 +517,8 @@ class UniversalMirrorEngine(
         } finally {
             clientSockets.remove(client)
             runCatching { client.close() }
+            lastVideoWidth = 0
+            lastVideoHeight = 0
             releaseDecoder()
             updateStreamState(false, "", isAirPlay = false)
         }
@@ -531,6 +540,8 @@ class UniversalMirrorEngine(
 
                         releaseDecoder()
                         cachedConfigAnnexB = null
+                        lastVideoWidth = 0
+                        lastVideoHeight = 0
                         updateStreamState(true, "Android ($ip)", isAirPlay = false)
                         try {
                             val dis = DataInputStream(BufferedInputStream(client.getInputStream()))
@@ -538,15 +549,29 @@ class UniversalMirrorEngine(
                                 val packetType = dis.readUnsignedByte()
                                 val len = dis.readInt()
                                 if (len <= 0 || len > 4 * 1024 * 1024) break
-                                val nal = ByteArray(len)
-                                dis.readFully(nal)
-                                feedH264ToDecoder(nal, isConfig = (packetType == 1))
+                                val payload = ByteArray(len)
+                                dis.readFully(payload)
+
+                                when (packetType) {
+                                    3 -> {
+                                        runCatching {
+                                            val obj = JSONObject(String(payload, StandardCharsets.UTF_8))
+                                            val w = obj.optInt("w", 0)
+                                            val h = obj.optInt("h", 0)
+                                            applyExplicitVideoSize(w, h)
+                                        }
+                                    }
+                                    1 -> feedH264ToDecoder(payload, isConfig = true)
+                                    else -> feedH264ToDecoder(payload, isConfig = false)
+                                }
                             }
                         } catch (_: Exception) {
                         } finally {
                             if (dos != null) directControlClients.remove(dos)
                             clientSockets.remove(client)
                             runCatching { client.close() }
+                            lastVideoWidth = 0
+                            lastVideoHeight = 0
                             releaseDecoder()
                             updateStreamState(false, "", isAirPlay = false)
                         }
@@ -559,7 +584,9 @@ class UniversalMirrorEngine(
     }
 
     private fun initDecoderLocked(surface: Surface, configAnnexB: ByteArray) {
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1280, 720).apply {
+        val w = if (lastVideoWidth > 0) lastVideoWidth else 1280
+        val h = if (lastVideoHeight > 0) lastVideoHeight else 720
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setByteBuffer("csd-0", ByteBuffer.wrap(configAnnexB))
         }
         val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -573,6 +600,9 @@ class UniversalMirrorEngine(
         synchronized(codecLock) {
             if (isConfig) {
                 cachedConfigAnnexB = data
+                if (mediaCodec != null) {
+                    releaseDecoderLocked()
+                }
             }
             val surface = targetSurface ?: return
             try {
