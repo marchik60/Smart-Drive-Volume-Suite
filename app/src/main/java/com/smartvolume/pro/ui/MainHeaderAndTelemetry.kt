@@ -24,12 +24,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -45,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smartvolume.pro.audio.VolumeController
@@ -60,6 +64,10 @@ fun applyAudioControlMethod(context: Context, method: AudioControlMethod) {
     SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(context)
     SettingsStore.currentDisplayVolume = VolumeController.getDisplayVolume(context)
     SettingsStore.save(context)
+
+    if (method == AudioControlMethod.AUTO || method == AudioControlMethod.UNIVERSAL_MULTI_PROBE) {
+        VolumeController.runAutoCalibrationProbe(context)
+    }
 }
 
 @Composable
@@ -78,7 +86,6 @@ fun MainTopHeader(
     onStateChanged: () -> Unit,
     onExitApp: () -> Unit
 ) {
-    var audioMenuExpanded by remember { mutableStateOf(false) }
     val isPro = SettingsStore.isProActive || revisionTick < 0
     val appVersionLabel = remember(context) { resolveAppVersionLabel(context) }
 
@@ -119,7 +126,7 @@ fun MainTopHeader(
                     )
                 }
 
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -129,9 +136,10 @@ fun MainTopHeader(
                             color = textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Black,
-                            letterSpacing = 0.8.sp,
+                            letterSpacing = 0.6.sp,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Surface(
                             shape = RoundedCornerShape(6.dp),
@@ -154,56 +162,17 @@ fun MainTopHeader(
                         }
                     }
 
-                    Box {
-                        val modePrefix = VolumeController.getAudioMethodShortLabel(SettingsStore.audioControlMethod)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable { audioMenuExpanded = true }
-                        ) {
-                            Text(
-                                text = "$appVersionLabel • $modePrefix (0..${SettingsStore.maxVolumeSteps})",
-                                color = accentBlue,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
-                            Icon(
-                                imageVector = Icons.Default.ArrowDropDown,
-                                contentDescription = "Audio Stream",
-                                tint = accentBlue,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-
-                        DropdownMenu(
-                            expanded = audioMenuExpanded,
-                            onDismissRequest = { audioMenuExpanded = false },
-                            modifier = Modifier.background(cardBg)
-                        ) {
-                            AudioControlMethod.entries.forEach { method ->
-                                val title = VolumeController.getAudioMethodFullLabel(method)
-                                val isSelected = SettingsStore.audioControlMethod == method
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = if (isSelected) "✓ $title" else title,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (isSelected) accentBlue else textPrimary,
-                                            fontSize = 13.sp
-                                        )
-                                    },
-                                    onClick = {
-                                        audioMenuExpanded = false
-                                        applyAudioControlMethod(context, method)
-                                        onStateChanged()
-                                    }
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = appVersionLabel,
+                        color = textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
                 }
             }
 
+            // В правом углу оставляем только компактные кнопки: Язык, Шестерёнка настроек и Выход
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -222,31 +191,24 @@ fun MainTopHeader(
                         color = textPrimary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp)
                     )
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(11.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = accentBlue,
                     modifier = Modifier.clickable { onOpenSettings() }
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    Box(
+                        modifier = Modifier.padding(8.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Settings,
                             contentDescription = "Settings",
                             tint = Color.White,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = AppStrings.tr("Управление", "Control"),
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -258,14 +220,14 @@ fun MainTopHeader(
                     modifier = Modifier.clickable { onExitApp() }
                 ) {
                     Box(
-                        modifier = Modifier.padding(7.dp),
+                        modifier = Modifier.padding(8.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ExitToApp,
                             contentDescription = "Exit",
                             tint = accentRed,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -289,12 +251,15 @@ fun TelemetryAndVolumeCard(
     onOpenSafetyLimiter: () -> Unit = {},
     onStateChanged: () -> Unit
 ) {
+    var audioModelMenuOpen by remember { mutableStateOf(false) }
+
     val currentSpeed = if (liveTick >= 0) SettingsStore.currentSpeedKmh else 0
     val activeSrc = if (liveTick >= 0) SettingsStore.activeSpeedSource else "GPS"
     val sats = if (liveTick >= 0) SettingsStore.connectedSatellites else 0
     val hasFix = if (liveTick >= 0) SettingsStore.hasGpsFix else false
-    val displayVol = if (liveTick >= 0) SettingsStore.currentDisplayVolume else 0
-    val maxVol = SettingsStore.maxVolumeSteps.coerceAtLeast(1)
+    val displayVol = if (liveTick >= 0) VolumeController.getDisplayVolume(context) else 0
+    val maxVol = VolumeController.getMaxSteps(context).coerceAtLeast(1)
+    val isCalibrating = VolumeController.isCalibratingNow
 
     Card3D(
         isNight = isNight,
@@ -387,6 +352,151 @@ fun TelemetryAndVolumeCard(
                         onStateChanged()
                     }
                 )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Явный селектор модели звука прямо на карточке громкости
+        Box(modifier = Modifier.fillMaxWidth()) {
+            val currentMethodTitle = VolumeController.getAudioMethodFullLabel(SettingsStore.audioControlMethod)
+            val syncedHint = SettingsStore.learnedVolumeSource.ifBlank {
+                AppStrings.tr("Шкала: 0..$maxVol", "Scale: 0..$maxVol")
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isCalibrating) accentAmber.copy(alpha = 0.16f) else accentBlue.copy(alpha = 0.10f),
+                border = BorderStroke(
+                    1.dp,
+                    if (isCalibrating) accentAmber.copy(alpha = 0.65f) else accentBlue.copy(alpha = 0.35f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { audioModelMenuOpen = true }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = null,
+                            tint = if (isCalibrating) accentAmber else accentBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = AppStrings.tr(
+                                    "Модель звука: $currentMethodTitle",
+                                    "Sound Model: $currentMethodTitle"
+                                ),
+                                color = textPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isCalibrating) {
+                                    VolumeController.calibrationStatusText.ifBlank {
+                                        AppStrings.tr("Идёт автотест +1 / −1...", "Running +1 / −1 probe...")
+                                    }
+                                } else {
+                                    syncedHint
+                                },
+                                color = if (isCalibrating) accentAmber else textSecondary,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = accentBlue.copy(alpha = 0.18f),
+                            modifier = Modifier.clickable {
+                                VolumeController.runAutoCalibrationProbe(context) { _, _ ->
+                                    onStateChanged()
+                                }
+                                onStateChanged()
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Calibrate",
+                                tint = accentBlue,
+                                modifier = Modifier
+                                    .padding(5.dp)
+                                    .size(14.dp)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.ArrowDropDown,
+                            contentDescription = "Select Audio Model",
+                            tint = textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            DropdownMenu(
+                expanded = audioModelMenuOpen,
+                onDismissRequest = { audioModelMenuOpen = false },
+                modifier = Modifier.background(if (isNight) Color(0xFF0F172A) else Color.White)
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = AppStrings.tr(
+                                "🔄 Автотест прошивки (+1 / −1 и сверка)",
+                                "🔄 Auto-Probe Firmware (+1 / −1 sync)"
+                            ),
+                            color = accentGreen,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    },
+                    onClick = {
+                        audioModelMenuOpen = false
+                        applyAudioControlMethod(context, AudioControlMethod.AUTO)
+                        onStateChanged()
+                    }
+                )
+                HorizontalDivider(color = cardBorder)
+                AudioControlMethod.entries.forEach { method ->
+                    val title = VolumeController.getAudioMethodFullLabel(method)
+                    val isSelected = SettingsStore.audioControlMethod == method
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (isSelected) "✓ $title" else title,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isSelected) accentBlue else textPrimary,
+                                fontSize = 13.sp
+                            )
+                        },
+                        onClick = {
+                            audioModelMenuOpen = false
+                            applyAudioControlMethod(context, method)
+                            onStateChanged()
+                        }
+                    )
+                }
             }
         }
 
