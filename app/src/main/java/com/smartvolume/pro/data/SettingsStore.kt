@@ -398,12 +398,20 @@ object SettingsStore {
         VoiceLanguage.AUTO -> if (appLanguage == "en") "en-US" else "ru-RU"
     }
 
+    /**
+     * Обновляет значение датчика освещённости (в люксах) с гистерезисом 30..45 lx,
+     * чтобы экран плавно переключал день/ночь в тоннелях и в сумерках без мерцания.
+     */
     fun updateAmbientLightLux(lux: Float): Boolean {
         val prev = lastLightLux
         lastLightLux = lux
         if (prev < 0f) return true
-        val wasNight = prev < 35f
-        val nowNight = lux < 35f
+        val wasNight = isNightThemeActive
+        val nowNight = when {
+            lux < 30f -> true
+            lux > 45f -> false
+            else -> wasNight
+        }
         return wasNight != nowNight
     }
 
@@ -568,16 +576,18 @@ object SettingsStore {
                 }
             }
             ThemeScheduleMode.AUTO -> {
+                val uiMode = context.resources.configuration.uiMode and
+                    android.content.res.Configuration.UI_MODE_NIGHT_MASK
                 when {
-                    lastLightLux >= 0f -> lastLightLux < 35f
-                    lat != 0.0 || lon != 0.0 -> isSunNight(cal, lat, lon, nowMinutes)
-                    else -> {
-                        val uiMode = context.resources.configuration.uiMode and
-                            android.content.res.Configuration.UI_MODE_NIGHT_MASK
-                        if (uiMode == android.content.res.Configuration.UI_MODE_NIGHT_YES) true
-                        else if (uiMode == android.content.res.Configuration.UI_MODE_NIGHT_NO) false
-                        else isTimeNight(hour)
+                    lastLightLux >= 0f -> when {
+                        lastLightLux < 30f -> true
+                        lastLightLux > 45f -> false
+                        else -> isNightThemeActive
                     }
+                    uiMode == android.content.res.Configuration.UI_MODE_NIGHT_YES -> true
+                    uiMode == android.content.res.Configuration.UI_MODE_NIGHT_NO -> false
+                    lat != 0.0 || lon != 0.0 -> isSunNight(cal, lat, lon, nowMinutes)
+                    else -> isTimeNight(hour)
                 }
             }
         }
