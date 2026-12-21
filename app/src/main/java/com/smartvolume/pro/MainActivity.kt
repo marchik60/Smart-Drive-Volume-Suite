@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
+import com.smartvolume.pro.data.DashboardLayoutManager
 import com.smartvolume.pro.data.ProLicenseManager
 import com.smartvolume.pro.data.ScreenOrientationMode
 import com.smartvolume.pro.data.SettingsStore
@@ -121,12 +122,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        DashboardLayoutManager.layoutRevision++
+        permissionRevision++
+    }
+
     override fun onResume() {
         super.onResume()
         ProLicenseManager.refreshLicenseState(this)
         SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(this)
         SettingsStore.currentDisplayVolume = VolumeController.getDisplayVolume(this)
         SettingsStore.resolveIsNight(this)
+        DashboardLayoutManager.layoutRevision++
         permissionRevision++
     }
 
