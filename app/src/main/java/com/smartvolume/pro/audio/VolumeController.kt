@@ -22,7 +22,7 @@ object VolumeController {
     private val probeExecutor = Executors.newSingleThreadExecutor()
     private val rootExecutor = Executors.newSingleThreadExecutor()
 
-    private const val PREF_SYNC_FILE = "smart_volume_hw_sync_v2"
+    private const val PREF_SYNC_FILE = "smart_volume_hw_sync_v3"
     private const val KEY_VERIFIED_WRITE_DRIVER = "verified_write_driver"
     private const val KEY_VERIFIED_READ_CHANNEL = "verified_read_channel"
     private const val KEY_VERIFIED_MAX_STEPS = "verified_max_steps"
@@ -43,7 +43,12 @@ object VolumeController {
     private var lastObservedExternalVol: Int = -1
 
     @Volatile
-    private var isProbingInProgress: Boolean = false
+    var isCalibratingNow: Boolean = false
+        private set
+
+    @Volatile
+    var calibrationStatusText: String = ""
+        private set
 
     @Volatile
     private var cachedSyuService: Any? = null
@@ -65,12 +70,12 @@ object VolumeController {
 
     private enum class WriteDriver(val id: String, val title: String) {
         SYU_MS_IPC("SYU_MS_IPC", "FYT/Teyes IPC (com.syu.ms)"),
-        ANDROID_STREAM_MUSIC("ANDROID_STREAM_MUSIC", "Android STREAM_MUSIC"),
         FYT_PARAMETERS("FYT_PARAMETERS", "AudioManager FYT/SYU Params"),
         TOPWAY_TW("TOPWAY_TW", "Topway / TS10 / TS18 (TW)"),
         QF_ALLWINNER("QF_ALLWINNER", "QF / Allwinner MCU"),
         MTK_MICRONTEK("MTK_MICRONTEK", "MTK / Microntek MCU"),
         FYT_BROADCAST("FYT_BROADCAST", "FYT / DUDU Broadcast"),
+        ANDROID_STREAM_MUSIC("ANDROID_STREAM_MUSIC", "Android STREAM_MUSIC"),
         ANDROID_ADJUST_STEP("ANDROID_ADJUST_STEP", "Android Step Adjust"),
         ROOT_SYSFS_PROP("ROOT_SYSFS_PROP", "Root Sysfs / SystemProperties"),
         ROOT_SERVICE_AUDIO("ROOT_SERVICE_AUDIO", "Root Service Call Audio")
@@ -102,10 +107,6 @@ object VolumeController {
         "/sys/mcu/volume"
     )
 
-    /**
-     * Определяет честную шкалу громкости текущей прошивки (например 15, 25, 30 или 36),
-     * чтобы цифра в приложении 1-в-1 совпадала с системной шторкой без пересчётов 15 <-> 36.
-     */
     fun getMaxSteps(context: Context): Int {
         val prefs = context.getSharedPreferences(PREF_SYNC_FILE, Context.MODE_PRIVATE)
         val savedMax = prefs.getInt(KEY_VERIFIED_MAX_STEPS, -1)
@@ -116,24 +117,33 @@ object VolumeController {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val sysMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
 
-        // Если на устройстве есть живой IPC-модуль FYT/Teyes (com.syu.ms), берём шкалу ГУ (обычно 36)
-        val hasSyu = readSyuMsVolumeRaw(context) != null
-        if (hasSyu) {
+        val manual = SettingsStore.resolvedAudioMethod
+        if (manual == AudioControlMethod.ANDROID_STREAM_MUSIC ||
+            manual == AudioControlMethod.ANDROID_ADJUST_STEP
+        ) {
+            return sysMax
+        }
+
+        val syuRaw = readSyuMsVolumeRaw(context)
+        if (syuRaw != null) {
             return SettingsStore.maxVolumeSteps.coerceIn(15, 40)
         }
 
-        // Проверяем, отдаёт ли прошивка реальную отдельную шкалу MCU через properties/parameters
         val hasMcuProp = fytPropKeys.any { getSystemProperty(it).trim().toIntOrNull() != null }
         val hasMcuParam = fytAudioParamKeys.any { key ->
             val kv = runCatching { am.getParameters(key) }.getOrNull().orEmpty()
             kv.substringAfter('=', "").trim().toIntOrNull() != null
         }
 
-        return if (HardwareInfo.isHeadUnit() && (hasMcuProp || hasMcuParam)) {
+        return if (HardwareInfo.isHeadUnit() && (hasMcuProp || hasMcuParam ||
+                manual == AudioControlMethod.FYT_TEYES_MCU ||
+                manual == AudioControlMethod.FYT_MCU_BROADCAST ||
+                manual == AudioControlMethod.TOPWAY_TW ||
+                manual == AudioControlMethod.QF_ALLWINNER ||
+                manual == AudioControlMethod.MTK_MICRONTEK)
+        ) {
             SettingsStore.maxVolumeSteps.coerceIn(15, 40)
         } else {
-            // На обычных прошивках, смартфонах и кастомных ROM без отдельного MCU-регистра
-            // используем родную системную шкалу STREAM_MUSIC (15, 25 или 30)
             sysMax
         }
     }
@@ -146,9 +156,176 @@ object VolumeController {
             .clear()
             .apply()
         SettingsStore.learnedVolumeSource = ""
+        calibrationStatusText = ""
         lastAppliedVolume = -1
         lastObservedExternalVol = -1
-        AppLog.i("AUDIO", "Калибровка канала громкости сброшена — при следующем +/- выполнится автопоиск")
+        AppLog.i("AUDIO", "Калибровка канала громкости сброшена")
+    }
+
+    /**
+     * Запускает живую авто-калибровку прошивки:
+     * сканирует доступные каналы, делает тестовый шаг +1 -> сверяет отклик -> возвращает -1,
+     * проверяет совпадение системной цифры и цифры в приложении и запоминает рабочий драйвер.
+     */
+    fun runAutoCalibrationProbe(
+        context: Context,
+        onFinished: ((success: Boolean, summary: String) -> Unit)? = null
+    ) {
+        if (isCalibratingNow) return
+        val appCtx = context.applicationContext
+        isCalibratingNow = true
+        writeEchoGuardUntilMs = System.currentTimeMillis() + 6000L
+        calibrationStatusText = AppStrings.tr(
+            "Сканирование прошивки (+1 / -1)...",
+            "Probing firmware (+1 / -1)..."
+        )
+
+        probeExecutor.execute {
+            try {
+                val initialChannels = probeAllHardwareChannels(appCtx)
+                val candidates = buildDriverCandidates()
+
+                AppLog.i(
+                    "AUDIO-CAL",
+                    "Старт авто-калибровки: доступные каналы=${initialChannels.mapValues { it.value.first }}"
+                )
+
+                for (driver in candidates) {
+                    val before = probeAllHardwareChannels(appCtx)
+                    val baseChannelEntry = pickBestInitialChannelForDriver(driver, before) ?: continue
+                    val (seedChannelId, seedVal, seedMax) = baseChannelEntry
+
+                    // Выбираем безопасное направление теста (+1, а если на максимуме — то -1)
+                    val testDelta = if (seedVal < seedMax - 1) +1 else -1
+                    val testTarget = (seedVal + testDelta).coerceIn(0, seedMax)
+                    if (testTarget == seedVal) continue
+
+                    calibrationStatusText = AppStrings.tr(
+                        "Проверка: ${driver.title} (${seedVal}→${testTarget})...",
+                        "Testing: ${driver.title} (${seedVal}→${testTarget})..."
+                    )
+
+                    writeEchoGuardUntilMs = System.currentTimeMillis() + 2000L
+                    executeSingleWriteDriver(appCtx, driver, testTarget, seedMax, showUi = false)
+                    runCatching { Thread.sleep(85L) }
+
+                    val afterStep1 = probeAllHardwareChannels(appCtx)
+                    val step1Match = findExactStepMatch(
+                        before = before,
+                        after = afterStep1,
+                        expectedDelta = testDelta,
+                        preferredChannel = seedChannelId
+                    )
+
+                    if (step1Match != null) {
+                        val (matchedChannelId, steppedVal, detectedMax) = step1Match
+
+                        // Делаем обратный шаг (-testDelta), чтобы вернуть исходную громкость и подтвердить двустороннюю синхронизацию
+                        writeEchoGuardUntilMs = System.currentTimeMillis() + 2000L
+                        executeSingleWriteDriver(appCtx, driver, seedVal, detectedMax, showUi = false)
+                        runCatching { Thread.sleep(85L) }
+
+                        val afterStep2 = probeAllHardwareChannels(appCtx)
+                        val returnedVal = afterStep2[matchedChannelId]?.first ?: steppedVal
+
+                        // Проверяем, что системная цифра действительно отреагировала на оба шага
+                        val verifiedOk = (returnedVal == seedVal) ||
+                            (if (testDelta > 0) returnedVal < steppedVal else returnedVal > steppedVal)
+
+                        if (verifiedOk) {
+                            appCtx.getSharedPreferences(PREF_SYNC_FILE, Context.MODE_PRIVATE)
+                                .edit()
+                                .putString(KEY_VERIFIED_WRITE_DRIVER, driver.id)
+                                .putString(KEY_VERIFIED_READ_CHANNEL, matchedChannelId)
+                                .putInt(KEY_VERIFIED_MAX_STEPS, detectedMax)
+                                .apply()
+
+                            val finalVol = returnedVal.coerceIn(0, detectedMax)
+                            SettingsStore.maxVolumeSteps = detectedMax
+                            SettingsStore.learnedVolumeSource = "$matchedChannelId • ${driver.title}"
+                            lastAppliedVolume = finalVol
+                            lastObservedExternalVol = finalVol
+                            SettingsStore.currentDisplayVolume = finalVol
+                            SettingsStore.baseVolume = (finalVol - SettingsStore.currentVolumeBoost).coerceIn(0, detectedMax)
+                            SettingsStore.isSafeStartActive = false
+                            SettingsStore.save(appCtx)
+
+                            val summary = AppStrings.tr(
+                                "Синхронизировано: ${driver.title} [$matchedChannelId], шкала 0..$detectedMax, громкость=$finalVol",
+                                "Synced: ${driver.title} [$matchedChannelId], scale 0..$detectedMax, vol=$finalVol"
+                            )
+                            calibrationStatusText = summary
+                            AppLog.i("AUDIO-CAL", "УСПЕХ: $summary")
+                            onFinished?.invoke(true, summary)
+                            return@execute
+                        }
+                    }
+                }
+
+                // Если ни один драйвер не прошёл двойной тест +1/-1 — привязываемся к фактическому чтению без насильной перезаписи
+                val fallbackMax = getMaxSteps(appCtx)
+                val fallbackVol = readCurrentSystemVolume(appCtx).coerceIn(0, fallbackMax)
+                SettingsStore.maxVolumeSteps = fallbackMax
+                lastAppliedVolume = fallbackVol
+                lastObservedExternalVol = fallbackVol
+                SettingsStore.currentDisplayVolume = fallbackVol
+                SettingsStore.baseVolume = (fallbackVol - SettingsStore.currentVolumeBoost).coerceIn(0, fallbackMax)
+                SettingsStore.save(appCtx)
+
+                val failMsg = AppStrings.tr(
+                    "Автотест завершён: прямой MCU-ответ не получен, используется системный канал ($fallbackVol/$fallbackMax)",
+                    "Probe finished: no direct MCU echo, using system stream ($fallbackVol/$fallbackMax)"
+                )
+                calibrationStatusText = failMsg
+                AppLog.w("AUDIO-CAL", failMsg)
+                onFinished?.invoke(false, failMsg)
+            } finally {
+                writeEchoGuardUntilMs = System.currentTimeMillis() + 600L
+                isCalibratingNow = false
+            }
+        }
+    }
+
+    private fun pickBestInitialChannelForDriver(
+        driver: WriteDriver,
+        channels: Map<String, Pair<Int, Int>>
+    ): Triple<String, Int, Int>? {
+        val preferredKey = when (driver) {
+            WriteDriver.SYU_MS_IPC -> "SYU_MS"
+            WriteDriver.ANDROID_STREAM_MUSIC,
+            WriteDriver.ANDROID_ADJUST_STEP,
+            WriteDriver.ROOT_SERVICE_AUDIO -> "STREAM_MUSIC"
+            else -> channels.keys.firstOrNull { it != "STREAM_MUSIC" } ?: "STREAM_MUSIC"
+        }
+        val pair = channels[preferredKey] ?: channels.values.firstOrNull() ?: return null
+        val key = if (channels.containsKey(preferredKey)) preferredKey else channels.keys.first()
+        return Triple(key, pair.first, pair.second)
+    }
+
+    private fun findExactStepMatch(
+        before: Map<String, Pair<Int, Int>>,
+        after: Map<String, Pair<Int, Int>>,
+        expectedDelta: Int,
+        preferredChannel: String
+    ): ChannelMatch? {
+        val orderedKeys = (listOf(preferredChannel, "SYU_MS", "STREAM_MUSIC") + after.keys).distinct()
+        for (key in orderedKeys) {
+            val b = before[key] ?: continue
+            val a = after[key] ?: continue
+            val diff = a.first - b.first
+            if (diff == expectedDelta) {
+                return ChannelMatch(key, a.first, a.second)
+            }
+        }
+        for (key in orderedKeys) {
+            val b = before[key] ?: continue
+            val a = after[key] ?: continue
+            val diff = a.first - b.first
+            if ((expectedDelta > 0 && diff > 0) || (expectedDelta < 0 && diff < 0)) {
+                return ChannelMatch(key, a.first, a.second)
+            }
+        }
+        return null
     }
 
     fun getAudioMethodShortLabel(method: AudioControlMethod): String = when (method) {
@@ -167,7 +344,7 @@ object VolumeController {
     }
 
     fun getAudioMethodFullLabel(method: AudioControlMethod): String = when (method) {
-        AudioControlMethod.AUTO -> AppStrings.tr("Автоопределение ГУ", "Auto-detect Head Unit")
+        AudioControlMethod.AUTO -> AppStrings.tr("Автоопределение ГУ (тест +1/−1)", "Auto-detect Head Unit (+1/−1 probe)")
         AudioControlMethod.UNIVERSAL_MULTI_PROBE -> AppStrings.tr("Универсальный автопоиск (MCU + Android)", "Universal Auto-Probe (MCU + Android)")
         AudioControlMethod.FYT_TEYES_MCU -> "FYT / Teyes / DUDU (IPC + MCU)"
         AudioControlMethod.FYT_MCU_BROADCAST -> "FYT / Teyes Broadcast"
@@ -181,11 +358,11 @@ object VolumeController {
         AudioControlMethod.ROOT_SERVICE_AUDIO -> "Android Root Service Audio"
     }
 
-    /**
-     * Всегда возвращает актуальную синхронизированную громкость из живого системного канала.
-     */
     fun getDisplayVolume(context: Context): Int {
         val maxSteps = getMaxSteps(context)
+        if (SettingsStore.maxVolumeSteps != maxSteps) {
+            SettingsStore.maxVolumeSteps = maxSteps
+        }
         val sysVol = readCurrentSystemVolume(context)
         if (sysVol in 0..maxSteps) {
             lastAppliedVolume = sysVol
@@ -207,6 +384,7 @@ object VolumeController {
 
     fun applySafeStartImmediate(context: Context) {
         val maxSteps = getMaxSteps(context)
+        SettingsStore.maxVolumeSteps = maxSteps
         val sysVol = readCurrentSystemVolume(context).coerceIn(0, maxSteps)
 
         if (!SettingsStore.safeStartEnabled) {
@@ -232,16 +410,11 @@ object VolumeController {
         AppLog.i("AUDIO", "Безопасный старт применён: $targetSafe/$maxSteps (было $sysVol)")
     }
 
-    /**
-     * Обработка нажатия + или - пользователем.
-     * Если рабочий метод прошивки ещё не определён — при первом нажатии последовательно перебирает
-     * все возможные методы, после каждого сверяет, изменилась ли системная цифра,
-     * и запоминает подошедший драйвер + канал чтения для дальнейшей работы.
-     */
     fun stepVolume(context: Context, delta: Int, showUi: Boolean = false) {
-        if (delta == 0) return
+        if (delta == 0 || isCalibratingNow) return
         val appCtx = context.applicationContext
         val maxSteps = getMaxSteps(appCtx)
+        SettingsStore.maxVolumeSteps = maxSteps
         val currentActual = readCurrentSystemVolume(appCtx).coerceIn(0, maxSteps)
 
         if (SettingsStore.isMuted && delta > 0) {
@@ -257,16 +430,18 @@ object VolumeController {
         val savedDriverId = prefs.getString(KEY_VERIFIED_WRITE_DRIVER, null)
         val savedDriver = WriteDriver.entries.firstOrNull { it.id == savedDriverId }
 
-        // Если метод задан вручную в настройках (не AUTO и не UNIVERSAL_MULTI_PROBE) — используем его
         val manualMethod = SettingsStore.resolvedAudioMethod
         if (manualMethod != AudioControlMethod.AUTO && manualMethod != AudioControlMethod.UNIVERSAL_MULTI_PROBE) {
             applyWithVerifiedOrPreferredDriver(appCtx, targetTotal, showUi = showUi)
-            lastObservedExternalVol = readCurrentSystemVolume(appCtx).coerceIn(0, maxSteps)
+            val actualAfter = readCurrentSystemVolume(appCtx).coerceIn(0, maxSteps)
+            lastAppliedVolume = actualAfter
+            lastObservedExternalVol = actualAfter
+            SettingsStore.currentDisplayVolume = actualAfter
+            SettingsStore.baseVolume = (actualAfter - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
             SettingsStore.save(appCtx)
             return
         }
 
-        // Если уже нашли и запомнили рабочий метод ранее — сразу применяем только его
         if (savedDriver != null) {
             writeEchoGuardUntilMs = System.currentTimeMillis() + 900L
             executeSingleWriteDriver(appCtx, savedDriver, targetTotal, maxSteps, showUi)
@@ -279,13 +454,9 @@ object VolumeController {
             return
         }
 
-        // Первый запуск + / -: перебираем все методы по очереди в фоновом потоке,
-        // сверяем изменение системной цифры и запоминаем подошедший.
-        if (isProbingInProgress) return
-        isProbingInProgress = true
-        writeEchoGuardUntilMs = System.currentTimeMillis() + 2500L
-
-        // Мгновенно обновляем UI-цифру до подтверждения от железа
+        // Если драйвер ещё не привязан — запускаем авто-калибровку и применяем шаг
+        isCalibratingNow = true
+        writeEchoGuardUntilMs = System.currentTimeMillis() + 3000L
         lastAppliedVolume = targetTotal
         SettingsStore.currentDisplayVolume = targetTotal
 
@@ -300,7 +471,7 @@ object VolumeController {
                     showUi = showUi
                 )
             } finally {
-                isProbingInProgress = false
+                isCalibratingNow = false
             }
         }
     }
@@ -316,21 +487,12 @@ object VolumeController {
         val beforeChannels = probeAllHardwareChannels(context)
         val candidates = buildDriverCandidates()
 
-        AppLog.i(
-            "AUDIO-PROBE",
-            "Старт автоподбора канала громкости: текущая=$initialVolume -> цель=$targetVolume (шаг $delta), каналов=${beforeChannels.keys}"
-        )
-
         for (driver in candidates) {
             writeEchoGuardUntilMs = System.currentTimeMillis() + 1200L
             executeSingleWriteDriver(context, driver, targetVolume, maxSteps, showUi)
-
-            // Даём MCU / AudioService 55 мс на применение нового значения в системном регистре
-            runCatching { Thread.sleep(55L) }
+            runCatching { Thread.sleep(65L) }
 
             val afterChannels = probeAllHardwareChannels(context)
-
-            // Ищем канал, в котором цифра реально сдвинулась в сторону нажатия (+ или -)
             val matchedChannel = findChangedChannel(
                 before = beforeChannels,
                 after = afterChannels,
@@ -348,7 +510,8 @@ object VolumeController {
                     .putInt(KEY_VERIFIED_MAX_STEPS, detectedMax)
                     .apply()
 
-                SettingsStore.learnedVolumeSource = "$channelId via ${driver.id}"
+                SettingsStore.maxVolumeSteps = detectedMax
+                SettingsStore.learnedVolumeSource = "$channelId • ${driver.title}"
                 lastAppliedVolume = newVal
                 lastObservedExternalVol = newVal
                 SettingsStore.currentDisplayVolume = newVal
@@ -357,31 +520,30 @@ object VolumeController {
 
                 AppLog.i(
                     "AUDIO-PROBE",
-                    "Подошёл метод [${driver.title}], источник цифры=[$channelId], системное значение=$newVal/$detectedMax. Запомнено!"
+                    "Подошёл метод [${driver.title}], источник=[$channelId], значение=$newVal/$detectedMax"
                 )
                 return
             }
         }
 
-        // Если ни один из каналов не дал подтверждённого сдвига (например, упёрлись в 0 или max)
         val fallbackVol = readCurrentSystemVolume(context).coerceIn(0, maxSteps)
         lastAppliedVolume = fallbackVol
         lastObservedExternalVol = fallbackVol
         SettingsStore.currentDisplayVolume = fallbackVol
+        SettingsStore.baseVolume = (fallbackVol - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
         SettingsStore.save(context)
-        AppLog.w("AUDIO-PROBE", "Автоподбор завершён без смены канала (значение=$fallbackVol)")
     }
 
     private fun buildDriverCandidates(): List<WriteDriver> {
         val list = mutableListOf<WriteDriver>()
         if (HardwareInfo.isHeadUnit()) {
             list.add(WriteDriver.SYU_MS_IPC)
-            list.add(WriteDriver.ANDROID_STREAM_MUSIC)
             list.add(WriteDriver.FYT_PARAMETERS)
             list.add(WriteDriver.TOPWAY_TW)
             list.add(WriteDriver.QF_ALLWINNER)
             list.add(WriteDriver.MTK_MICRONTEK)
             list.add(WriteDriver.FYT_BROADCAST)
+            list.add(WriteDriver.ANDROID_STREAM_MUSIC)
             list.add(WriteDriver.ANDROID_ADJUST_STEP)
         } else {
             list.add(WriteDriver.ANDROID_STREAM_MUSIC)
@@ -409,7 +571,6 @@ object VolumeController {
         targetVal: Int,
         delta: Int
     ): ChannelMatch? {
-        // Приоритет отдаём точному попаданию в targetVal, затем любому сдвигу в правильную сторону
         val orderedKeys = listOf("SYU_MS", "STREAM_MUSIC") + after.keys.filter { it != "SYU_MS" && it != "STREAM_MUSIC" }
 
         for (key in orderedKeys.distinct()) {
@@ -430,6 +591,7 @@ object VolumeController {
     }
 
     fun setBaseVolumeDirect(context: Context, newBase: Int, showUi: Boolean = false) {
+        if (isCalibratingNow) return
         val maxSteps = getMaxSteps(context)
         val clampedBase = newBase.coerceIn(0, maxSteps)
         SettingsStore.baseVolume = clampedBase
@@ -447,6 +609,7 @@ object VolumeController {
     }
 
     fun toggleMute(context: Context) {
+        if (isCalibratingNow) return
         val maxSteps = getMaxSteps(context)
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         SettingsStore.isMuted = !SettingsStore.isMuted
@@ -492,12 +655,8 @@ object VolumeController {
         }
     }
 
-    /**
-     * Пассивная синхронизация при изменении громкости кнопками на руле, крутилкой ГУ или системной шторкой.
-     * НИКОГДА не отправляет встречную команду записи в систему, чтобы не было откатов к 8 или 36.
-     */
     fun onExternalVolumeChanged(context: Context, intent: Intent? = null) {
-        if (isProbingInProgress) return
+        if (isCalibratingNow) return
         if (System.currentTimeMillis() < writeEchoGuardUntilMs) return
 
         val maxSteps = getMaxSteps(context)
@@ -531,7 +690,7 @@ object VolumeController {
     }
 
     fun pollExternalVolume(context: Context) {
-        if (isProbingInProgress) return
+        if (isCalibratingNow) return
         if (System.currentTimeMillis() < writeEchoGuardUntilMs) return
 
         val maxSteps = getMaxSteps(context)
@@ -542,6 +701,7 @@ object VolumeController {
             lastObservedExternalVol = externalVol
             lastAppliedVolume = externalVol
             SettingsStore.currentDisplayVolume = externalVol
+            SettingsStore.baseVolume = (externalVol - SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
             return
         }
 
@@ -551,7 +711,7 @@ object VolumeController {
     }
 
     fun applyAutoVolumeTick(context: Context, targetBoost: Int) {
-        if (!SettingsStore.isEnabled || isProbingInProgress) return
+        if (!SettingsStore.isEnabled || isCalibratingNow) return
         if (SettingsStore.isMuted) {
             SettingsStore.currentDisplayVolume = 0
             return
@@ -602,26 +762,20 @@ object VolumeController {
         return null
     }
 
-    /**
-     * Снимает срез всех живых каналов громкости на устройстве с их родным диапазоном (value to maxSteps).
-     */
     private fun probeAllHardwareChannels(context: Context): Map<String, Pair<Int, Int>> {
         val result = linkedMapOf<String, Pair<Int, Int>>()
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-        // 1. Системный поток Android STREAM_MUSIC (без искусственного перемасштабирования)
         val sysMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val sysCur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, sysMax)
         result["STREAM_MUSIC"] = sysCur to sysMax
 
-        // 2. Прямой IPC-модуль FYT / Teyes / DUDU (com.syu.ms)
         val syuRaw = readSyuMsVolumeRaw(context)
         if (syuRaw != null && syuRaw in 0..60) {
             val mcuMax = SettingsStore.maxVolumeSteps.coerceIn(15, 40)
             result["SYU_MS"] = syuRaw.coerceIn(0, mcuMax) to mcuMax
         }
 
-        // 3. SystemProperties FYT/MCU
         for (key in fytPropKeys) {
             val parsed = getSystemProperty(key).trim().toIntOrNull()
             if (parsed != null && parsed in 0..60) {
@@ -630,7 +784,6 @@ object VolumeController {
             }
         }
 
-        // 4. AudioManager.getParameters
         for (paramKey in fytAudioParamKeys) {
             val kv = runCatching { am.getParameters(paramKey) }.getOrNull().orEmpty()
             val num = kv.substringAfter('=', "").trim().toIntOrNull()
@@ -640,7 +793,6 @@ object VolumeController {
             }
         }
 
-        // 5. Settings.System
         for (settingKey in listOf("volume_music_speaker", "volume_music")) {
             val v = runCatching { Settings.System.getInt(context.contentResolver, settingKey) }.getOrNull()
             if (v != null && v in 0..sysMax) {
@@ -651,9 +803,6 @@ object VolumeController {
         return result
     }
 
-    /**
-     * Читает актуальную цифру громкости из запомненного или наиболее точного системного канала.
-     */
     fun readCurrentSystemVolume(context: Context): Int {
         val prefs = context.getSharedPreferences(PREF_SYNC_FILE, Context.MODE_PRIVATE)
         val verifiedChannel = prefs.getString(KEY_VERIFIED_READ_CHANNEL, null)
@@ -666,7 +815,6 @@ object VolumeController {
             }
         }
 
-        // Если канал ещё не зафиксирован — берём SYU_MS (если это FYT/Teyes), иначе родной STREAM_MUSIC
         readSyuMsVolumeRaw(context)?.let { syuVal ->
             if (syuVal in 0..maxSteps) return syuVal
         }
@@ -717,7 +865,6 @@ object VolumeController {
         if (savedDriver != null) {
             executeSingleWriteDriver(context, savedDriver, clamped, maxSteps, showUi)
         } else {
-            // До первого нажатия + / - используем стандартный безопасный канал без скачков
             val defaultDriver = if (readSyuMsVolumeRaw(context) != null) {
                 WriteDriver.SYU_MS_IPC
             } else {
