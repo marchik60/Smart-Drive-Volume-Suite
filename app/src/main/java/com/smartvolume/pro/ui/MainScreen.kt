@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
@@ -542,52 +543,68 @@ fun MainScreen(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            MainTopHeader(
-                                context = context,
-                                revisionTick = revisionTick,
-                                cardBg = cardBg,
-                                cardBorder = cardBorder,
-                                textPrimary = textPrimary,
-                                textSecondary = textSecondary,
-                                accentBlue = accentBlue,
-                                accentAmber = accentAmber,
-                                accentRed = accentRed,
-                                onOpenProTab = { openSettingsAtTab(6) },
-                                onOpenSettings = { openSettingsAtTab(0) },
-                                onStateChanged = { revisionTick++ },
-                                onExitApp = onExitApp
-                            )
-                        }
+                    // Верхняя шапка во всю ширину (название теперь не обрезается)
+                    MainTopHeader(
+                        context = context,
+                        revisionTick = revisionTick,
+                        cardBg = cardBg,
+                        cardBorder = cardBorder,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accentBlue = accentBlue,
+                        accentAmber = accentAmber,
+                        accentRed = accentRed,
+                        onOpenProTab = { openSettingsAtTab(6) },
+                        onOpenSettings = { openSettingsAtTab(0) },
+                        onStateChanged = { revisionTick++ },
+                        onExitApp = onExitApp
+                    )
 
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (isEditMode) accentBlue else cardBg,
-                            border = BorderStroke(1.dp, if (isEditMode) accentBlue else cardBorder),
-                            modifier = Modifier.clickable {
+                    // Плашка настройки главного экрана во всю ширину с понятной подписью
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isEditMode) accentBlue else cardBg,
+                        border = BorderStroke(1.dp, if (isEditMode) accentBlue else cardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
                                 isEditMode = !isEditMode
                                 if (!isEditMode) {
                                     SettingsStore.save(context)
                                 }
                                 revisionTick++
                             }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
-                            Box(
-                                modifier = Modifier.padding(12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Edit,
-                                    contentDescription = "Edit Dashboard",
-                                    tint = if (isEditMode) Color.White else textPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = if (isEditMode) Icons.Default.Check else Icons.Default.Edit,
+                                contentDescription = "Edit Dashboard",
+                                tint = if (isEditMode) Color.White else accentBlue,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isEditMode) {
+                                    AppStrings.tr(
+                                        "Готово — сохранить расположение главного экрана",
+                                        "Done — Save Home Screen Layout"
+                                    )
+                                } else {
+                                    AppStrings.tr(
+                                        "Настроить расположение блоков главного экрана",
+                                        "Customize Home Screen Blocks & Layout"
+                                    )
+                                },
+                                color = if (isEditMode) Color.White else textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
 
