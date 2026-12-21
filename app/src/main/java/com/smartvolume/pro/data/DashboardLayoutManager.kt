@@ -56,7 +56,7 @@ enum class DashboardBlockType(
         descEn = "Android Auto, Apple CarPlay & iPhone screen mirror"
     ),
     QUICK_TOGGLES(
-        titleRu = "Бырые переключатели",
+        titleRu = "Быстрые переключатели",
         titleEn = "Quick Toggles",
         descRu = "Оверлей, голосовой помощник и раздача Wi-Fi",
         descEn = "Floating bar, voice assistant & Wi-Fi hotspot"
@@ -334,6 +334,7 @@ object DashboardLayoutManager {
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            // 1. Попытка запуска в Freeform-окне (mode 5) по координатам рамки
             val freeformLaunched = runCatching {
                 val opts = ActivityOptions.makeBasic()
                 opts.setLaunchBounds(safeBounds)
@@ -342,13 +343,27 @@ object DashboardLayoutManager {
                         "setLaunchWindowingMode",
                         Int::class.javaPrimitiveType
                     )
-                    // 5 = WINDOWING_MODE_FREEFORM
                     m.invoke(opts, 5)
                 }
                 context.startActivity(launchIntent, opts.toBundle())
                 true
             }.getOrDefault(false)
             if (freeformLaunched) return true
+
+            // 2. Откат на Split-Screen (mode 3), если прошивка ГУ ограничивает Freeform
+            val splitLaunched = runCatching {
+                val opts = ActivityOptions.makeBasic()
+                runCatching {
+                    val m = ActivityOptions::class.java.getMethod(
+                        "setLaunchWindowingMode",
+                        Int::class.javaPrimitiveType
+                    )
+                    m.invoke(opts, 3)
+                }
+                context.startActivity(launchIntent, opts.toBundle())
+                true
+            }.getOrDefault(false)
+            if (splitLaunched) return true
         }
 
         return runCatching {
@@ -406,12 +421,6 @@ object DashboardLayoutManager {
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     }
 
-    /**
-     * Запускает выбранный навигатор в одном из 3 режимов:
-     * - "FULLSCREEN": классический полноэкранный запуск;
-     * - "SPLIT": разделение экрана (Multi-Window Adjacent);
-     * - "OVERLAY_POPUP": плавающее окно поверх (Freeform / Picture-in-Picture bounds).
-     */
     fun launchNavigatorWindow(
         context: Context,
         openMode: String = SettingsStore.navigatorWindowOpenMode
@@ -454,7 +463,6 @@ object DashboardLayoutManager {
                                     "setLaunchWindowingMode",
                                     Int::class.javaPrimitiveType
                                 )
-                                // 1 = WINDOWING_MODE_FULLSCREEN
                                 m.invoke(opts, 1)
                             }
                             context.startActivity(launchIntent, opts.toBundle())
@@ -477,7 +485,6 @@ object DashboardLayoutManager {
                                     "setLaunchWindowingMode",
                                     Int::class.javaPrimitiveType
                                 )
-                                // 5 = WINDOWING_MODE_FREEFORM
                                 m.invoke(opts, 5)
                             }
                             val bundle: Bundle = opts.toBundle()
@@ -489,7 +496,6 @@ object DashboardLayoutManager {
                 }
 
                 else -> {
-                    // "SPLIT" — Разделить экран (рядом со Smart Drive)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                         launchIntent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
                         val splitStarted = runCatching {
@@ -500,7 +506,6 @@ object DashboardLayoutManager {
                                     "setLaunchWindowingMode",
                                     Int::class.javaPrimitiveType
                                 )
-                                // 3 = WINDOWING_MODE_SPLIT_SCREEN_PRIMARY / SECONDARY
                                 m.invoke(opts, 3)
                             }
                             context.startActivity(launchIntent, opts.toBundle())
