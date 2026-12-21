@@ -50,6 +50,10 @@ class MediaNotificationListener : NotificationListenerService() {
             sessionManager?.addOnActiveSessionsChangedListener(sessionsChangedListener, cn)
             val current = sessionManager?.getActiveSessions(cn)
             bindBestController(current)
+            // Сканируем уже висящие в шторке уведомления навигатора при старте
+            runCatching {
+                activeNotifications?.forEach { onNotificationPosted(it) }
+            }
         } catch (e: Exception) {
             AppLog.w("MEDIA", "Не удалось подписаться на MediaSession: ${e.message}")
         }
@@ -72,18 +76,27 @@ class MediaNotificationListener : NotificationListenerService() {
 
         val extras = notification.extras ?: return
         val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val rawBigTitle = extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.trim().orEmpty()
         val rawBigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         val rawText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-        val bodyText = rawBigText.ifBlank { rawText }
+        val rawSubText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+        val rawInfoText = extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()?.trim().orEmpty()
 
-        // 1. Перехват подсказок навигатора для встроенного HUD-виджета (когда ГУ без PiP)
+        val effectiveTitle = rawBigTitle.ifBlank { rawTitle }
+        val bodyText = listOf(rawBigText, rawText, rawSubText, rawInfoText)
+            .filter { it.isNotBlank() && it != effectiveTitle }
+            .distinct()
+            .joinToString(" • ")
+
+        // 1. Перехват подсказок навигатора для встроенного HUD-виджета
         if (isNavigatorPackage(pkg)) {
-            if (rawTitle.isNotBlank() || bodyText.isNotBlank()) {
+            if (effectiveTitle.isNotBlank() || bodyText.isNotBlank()) {
                 DashboardLayoutManager.updateNavigationHudFromNotification(
                     packageName = pkg,
                     appName = resolveNavigatorDisplayName(pkg),
-                    title = rawTitle,
-                    text = bodyText
+                    title = effectiveTitle,
+                    text = bodyText,
+                    subText = rawSubText.ifBlank { rawInfoText }
                 )
             }
             return
@@ -105,26 +118,27 @@ class MediaNotificationListener : NotificationListenerService() {
 
         val sender = when {
             rawConversationTitle.isNotBlank() && rawTitle.isNotBlank() && rawConversationTitle != rawTitle ->
-                "$rawConversationTitle, $rawTitle"
+                "$rawConversationTitle,$rawTitle"
             rawTitle.isNotBlank() -> rawTitle
             else -> ""
         }
 
-        if (sender.isBlank() && bodyText.isBlank()) return
-        if (isServiceNoiseNotification(sender, bodyText)) return
+        val msgBody = rawBigText.ifBlank { rawText }
+        if (sender.isBlank() && msgBody.isBlank()) return
+        if (isServiceNoiseNotification(sender, msgBody)) return
 
         ProDriveFeaturesManager.onMessengerNotificationDetected(
             context = applicationContext,
             packageName = pkg,
             sender = sender,
-            messageText = bodyText
+            messageText = msgBody
         )
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName?.lowercase().orEmpty()
         if (isNavigatorPackage(pkg) && DashboardLayoutManager.navHud.packageName == pkg) {
-            DashboardLayoutManager.navHud = DashboardLayoutManager.navHud.copy(active = false)
+            DashboardLayoutManager.clearNavigationHud()
         }
     }
 
@@ -146,6 +160,7 @@ class MediaNotificationListener : NotificationListenerService() {
             pkg.contains("dgismobile") -> "2ГИС"
             pkg.contains("google") -> "Google Карты"
             pkg.contains("waze") -> "Waze"
+            pkg.contains("navitel") -> "Навител"
             else -> "Навигатор"
         }
     }
@@ -168,7 +183,7 @@ class MediaNotificationListener : NotificationListenerService() {
     }
 
     private fun isServiceNoiseNotification(sender: String, body: String): Boolean {
-        val combined = "$sender $body".lowercase()
+        val combined = "$sender$body".lowercase()
         val noisePatterns = listOf(
             "проверка новых сообщений",
             "checking for new messages",
@@ -206,7 +221,7 @@ class MediaNotificationListener : NotificationListenerService() {
         val title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
         val artist = metadata.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim().orEmpty()
         val display = when {
-            artist.isNotBlank() && title.isNotBlank() -> "$artist — $title"
+            artist.isNotBlank() && title.isNotBlank() -> "$artist —$title"
             title.isNotBlank() -> title
             artist.isNotBlank() -> artist
             else -> ""
