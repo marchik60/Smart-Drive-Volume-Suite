@@ -56,7 +56,7 @@ enum class DashboardBlockType(
         descEn = "Android Auto, Apple CarPlay & iPhone screen mirror"
     ),
     QUICK_TOGGLES(
-        titleRu = "Быстрые переключатели",
+        titleRu = "Бырые переключатели",
         titleEn = "Quick Toggles",
         descRu = "Оверлей, голосовой помощник и раздача Wi-Fi",
         descEn = "Floating bar, voice assistant & Wi-Fi hotspot"
@@ -258,11 +258,6 @@ object DashboardLayoutManager {
         SettingsStore.save(context)
     }
 
-    /**
-     * Добавляет окно любого установленного приложения на дашборд.
-     * Если пользователь сейчас в режиме 1 или 2 колонок — автоматически переводит макет в «Хаотично» (FREEFORM),
-     * чтобы можно было сразу задать размер рамки и расположить её в нужном месте экрана.
-     */
     fun addAppWindowBlock(
         context: Context,
         packageName: String,
@@ -318,10 +313,6 @@ object DashboardLayoutManager {
             .sortedBy { it.label.lowercase() }
     }
 
-    /**
-     * Запускает выбранное приложение строго в экранных координатах [boundsPx] (внутри рамки на дашборде)
-     * через Multi-Window / Freeform ActivityOptions.setLaunchBounds.
-     */
     fun launchAppInFrameBounds(
         context: Context,
         packageName: String,
@@ -415,7 +406,16 @@ object DashboardLayoutManager {
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     }
 
-    fun launchNavigatorWindow(context: Context, openMode: String = SettingsStore.navigatorWindowOpenMode): Boolean {
+    /**
+     * Запускает выбранный навигатор в одном из 3 режимов:
+     * - "FULLSCREEN": классический полноэкранный запуск;
+     * - "SPLIT": разделение экрана (Multi-Window Adjacent);
+     * - "OVERLAY_POPUP": плавающее окно поверх (Freeform / Picture-in-Picture bounds).
+     */
+    fun launchNavigatorWindow(
+        context: Context,
+        openMode: String = SettingsStore.navigatorWindowOpenMode
+    ): Boolean {
         val candidates = listOf(
             SettingsStore.preferredNavigatorPackage,
             "ru.yandex.yandexnavi",
@@ -427,43 +427,95 @@ object DashboardLayoutManager {
         val pm = context.packageManager
         val dm = context.resources.displayMetrics
         val popupBounds = Rect(
-            (dm.widthPixels * 0.48f).toInt(),
-            (dm.heightPixels * 0.14f).toInt(),
+            (dm.widthPixels * 0.46f).toInt(),
+            (dm.heightPixels * 0.12f).toInt(),
             (dm.widthPixels * 0.97f).toInt(),
-            (dm.heightPixels * 0.86f).toInt()
+            (dm.heightPixels * 0.88f).toInt()
+        )
+        val splitRightBounds = Rect(
+            (dm.widthPixels * 0.50f).toInt(),
+            0,
+            dm.widthPixels,
+            dm.heightPixels
         )
 
         for (pkg in candidates) {
             if (pkg.isBlank()) continue
             val launchIntent = pm.getLaunchIntentForPackage(pkg) ?: continue
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                launchIntent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
-            }
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
 
-            if (openMode == "OVERLAY_POPUP" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                val popupStarted = runCatching {
-                    val opts = ActivityOptions.makeBasic()
-                    opts.setLaunchBounds(popupBounds)
-                    runCatching {
-                        val m = ActivityOptions::class.java.getMethod(
-                            "setLaunchWindowingMode",
-                            Int::class.javaPrimitiveType
-                        )
-                        m.invoke(opts, 5)
+            when (openMode) {
+                "FULLSCREEN" -> {
+                    val started = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                            val opts = ActivityOptions.makeBasic()
+                            runCatching {
+                                val m = ActivityOptions::class.java.getMethod(
+                                    "setLaunchWindowingMode",
+                                    Int::class.javaPrimitiveType
+                                )
+                                // 1 = WINDOWING_MODE_FULLSCREEN
+                                m.invoke(opts, 1)
+                            }
+                            context.startActivity(launchIntent, opts.toBundle())
+                        } else {
+                            context.startActivity(launchIntent)
+                        }
+                        true
+                    }.getOrDefault(false)
+                    if (started) return true
+                }
+
+                "OVERLAY_POPUP" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
+                        val popupStarted = runCatching {
+                            val opts = ActivityOptions.makeBasic()
+                            opts.setLaunchBounds(popupBounds)
+                            runCatching {
+                                val m = ActivityOptions::class.java.getMethod(
+                                    "setLaunchWindowingMode",
+                                    Int::class.javaPrimitiveType
+                                )
+                                // 5 = WINDOWING_MODE_FREEFORM
+                                m.invoke(opts, 5)
+                            }
+                            val bundle: Bundle = opts.toBundle()
+                            context.startActivity(launchIntent, bundle)
+                            true
+                        }.getOrDefault(false)
+                        if (popupStarted) return true
                     }
-                    val bundle: Bundle = opts.toBundle()
-                    context.startActivity(launchIntent, bundle)
-                    true
-                }.getOrDefault(false)
-                if (popupStarted) return true
+                }
+
+                else -> {
+                    // "SPLIT" — Разделить экран (рядом со Smart Drive)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
+                        val splitStarted = runCatching {
+                            val opts = ActivityOptions.makeBasic()
+                            opts.setLaunchBounds(splitRightBounds)
+                            runCatching {
+                                val m = ActivityOptions::class.java.getMethod(
+                                    "setLaunchWindowingMode",
+                                    Int::class.javaPrimitiveType
+                                )
+                                // 3 = WINDOWING_MODE_SPLIT_SCREEN_PRIMARY / SECONDARY
+                                m.invoke(opts, 3)
+                            }
+                            context.startActivity(launchIntent, opts.toBundle())
+                            true
+                        }.getOrDefault(false)
+                        if (splitStarted) return true
+                    }
+                }
             }
 
-            val started = runCatching {
+            val fallbackStarted = runCatching {
                 context.startActivity(launchIntent)
                 true
             }.getOrDefault(false)
-            if (started) return true
+            if (fallbackStarted) return true
         }
 
         return runCatching {
@@ -479,17 +531,24 @@ object DashboardLayoutManager {
         packageName: String,
         appName: String,
         title: String,
-        text: String
+        text: String,
+        subText: String = ""
     ) {
-        val combined = "$title $text".trim()
+        val combined = "$title $text $subText".trim()
         if (combined.isBlank()) return
 
         val arrow = detectManeuverArrow(combined)
-        val distanceRegex = Regex("""(\d+(?:[.,]\d+)?\s*(?:м|км|m|km))""", RegexOption.IGNORE_CASE)
-        val distMatch = distanceRegex.find(title)?.value ?: distanceRegex.find(text)?.value ?: ""
+        val distanceRegex = Regex("""(\d+(?:[.,]\d+)?\s*(?:м|км|m|km))\b""", RegexOption.IGNORE_CASE)
+        val distMatch = distanceRegex.find(title)?.value
+            ?: distanceRegex.find(text)?.value
+            ?: distanceRegex.find(subText)?.value
+            ?: ""
 
-        val etaRegex = Regex("""(\d{1,2}:\d{2}|\d+\s*(?:мин|ч|min|h))""", RegexOption.IGNORE_CASE)
-        val etaMatch = etaRegex.find(text)?.value ?: ""
+        val etaRegex = Regex("""(\d{1,2}:\d{2}|\d+\s*(?:мин|ч|min|h))\b""", RegexOption.IGNORE_CASE)
+        val etaMatch = etaRegex.find(subText)?.value
+            ?: etaRegex.find(text)?.value
+            ?: etaRegex.find(title)?.value
+            ?: ""
 
         val cleanInstruction = when {
             title.isNotBlank() && text.isNotBlank() && title != text -> "$title • $text"
@@ -507,6 +566,12 @@ object DashboardLayoutManager {
             etaText = etaMatch,
             updatedAtMs = System.currentTimeMillis()
         )
+        layoutRevision++
+    }
+
+    fun clearNavigationHud() {
+        navHud = NavHudSnapshot(active = false)
+        layoutRevision++
     }
 
     private fun detectManeuverArrow(raw: String): String {
@@ -516,11 +581,11 @@ object DashboardLayoutManager {
             low.contains("кругов") || low.contains("кольц") || low.contains("roundabout") -> "🔁"
             low.contains("резко налево") || low.contains("sharp left") -> "↙️"
             low.contains("резко направо") || low.contains("sharp right") -> "↘️"
-            low.contains("плавно налево") || low.contains("левее") || low.contains("keep left") -> "↖️"
-            low.contains("плавно направо") || low.contains("правее") || low.contains("keep right") -> "↗️"
-            low.contains("налево") || low.contains("влево") || low.contains("turn left") -> "⬅️"
-            low.contains("направо") || low.contains("вправо") || low.contains("turn right") -> "➡️"
-            low.contains("финиш") || low.contains("прибыли") || low.contains("destination") -> "🏁"
+            low.contains("плавно налево") || low.contains("левее") || low.contains("держитесь левее") || low.contains("keep left") -> "↖️"
+            low.contains("плавно направо") || low.contains("правее") || low.contains("держитесь правее") || low.contains("keep right") || low.contains("съезд") || low.contains("exit") -> "↗️"
+            low.contains("налево") || low.contains("влево") || low.contains("поворот налево") || low.contains("turn left") -> "⬅️"
+            low.contains("направо") || low.contains("вправо") || low.contains("поворот направо") || low.contains("turn right") -> "➡️"
+            low.contains("финиш") || low.contains("прибыли") || low.contains("пункт назначения") || low.contains("destination") -> "🏁"
             else -> "⬆️"
         }
     }
