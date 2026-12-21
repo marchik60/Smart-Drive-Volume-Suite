@@ -8,14 +8,21 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -31,6 +38,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppStrings
+import com.smartvolume.pro.data.AudioControlMethod
 import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.PresetMode
 import com.smartvolume.pro.data.SettingsStore
@@ -91,11 +100,13 @@ fun AudioSettingsTab(
     val chipColors = style.chipColors()
     var localTick by remember { mutableIntStateOf(0) }
 
-    val maxSystemVol = remember { VolumeController.getMaxVolumeSteps(context).coerceAtLeast(15) }
-    var baseVol by remember(SettingsStore.baseVolume) {
+    val maxSystemVol = remember(localTick, SettingsStore.maxVolumeSteps, SettingsStore.audioControlMethod) {
+        VolumeController.getMaxVolumeSteps(context).coerceAtLeast(15)
+    }
+    var baseVol by remember(SettingsStore.baseVolume, maxSystemVol) {
         mutableIntStateOf(SettingsStore.baseVolume.coerceIn(0, maxSystemVol))
     }
-    var safeStartVol by remember(SettingsStore.safeStartVolume) {
+    var safeStartVol by remember(SettingsStore.safeStartVolume, maxSystemVol) {
         mutableIntStateOf(SettingsStore.safeStartVolume.coerceIn(1, maxSystemVol))
     }
     var smoothingSec by remember(SettingsStore.smoothingSeconds) {
@@ -154,6 +165,118 @@ fun AudioSettingsTab(
                 colors = chipColors,
                 label = { Text(label) }
             )
+        }
+    }
+
+    // Блок выбора модели звука ГУ и активной калибровки (+1 / -1)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = style.accentBlue.copy(alpha = 0.09f),
+        border = BorderStroke(1.dp, style.accentBlue.copy(alpha = 0.38f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Tune,
+                    contentDescription = null,
+                    tint = style.accentBlue,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = AppStrings.tr(
+                        "Модель звука и калибровка магнитолы",
+                        "Head Unit Sound Model & Calibration"
+                    ),
+                    color = style.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            val statusLine = when {
+                VolumeController.isCalibratingNow -> VolumeController.calibrationStatusText.ifBlank {
+                    AppStrings.tr("Выполняется автотест +1 / −1...", "Running +1 / −1 probe...")
+                }
+                SettingsStore.learnedVolumeSource.isNotBlank() -> AppStrings.tr(
+                    "Подтверждён канал: ${SettingsStore.learnedVolumeSource} (шкала 0..$maxSystemVol)",
+                    "Verified channel: ${SettingsStore.learnedVolumeSource} (scale 0..$maxSystemVol)"
+                )
+                else -> AppStrings.tr(
+                    "Активный режим: ${VolumeController.getAudioMethodFullLabel(SettingsStore.audioControlMethod)} (0..$maxSystemVol)",
+                    "Active mode: ${VolumeController.getAudioMethodFullLabel(SettingsStore.audioControlMethod)} (0..$maxSystemVol)"
+                )
+            }
+
+            Text(
+                text = statusLine,
+                color = if (VolumeController.isCalibratingNow) style.accentAmber else style.textSecondary,
+                fontSize = 11.5.sp
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AudioControlMethod.entries.forEach { method ->
+                    FilterChip(
+                        selected = SettingsStore.audioControlMethod == method && localTick >= 0,
+                        onClick = {
+                            applyAudioControlMethod(context, method)
+                            localTick++
+                            onUiChanged()
+                        },
+                        colors = chipColors,
+                        label = {
+                            Text(
+                                text = VolumeController.getAudioMethodShortLabel(method),
+                                fontSize = 11.sp
+                            )
+                        }
+                    )
+                }
+            }
+
+            Button(
+                onClick = {
+                    VolumeController.runAutoCalibrationProbe(context) { _, _ ->
+                        localTick++
+                        onUiChanged()
+                    }
+                    localTick++
+                    onUiChanged()
+                },
+                enabled = !VolumeController.isCalibratingNow,
+                colors = ButtonDefaults.buttonColors(containerColor = style.accentBlue),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (VolumeController.isCalibratingNow) {
+                        AppStrings.tr("Идёт калибровка (+1 / −1)...", "Calibrating (+1 / −1)...")
+                    } else {
+                        AppStrings.tr("Авто-калибровка громкости (+1 / −1 и сверка)", "Auto-Calibrate Volume (+1 / −1 Sync)")
+                    },
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+            }
         }
     }
 
@@ -241,7 +364,7 @@ fun AudioSettingsTab(
                     SettingsStore.baseVolume = next
                 },
                 onValueChangeFinished = {
-                    SettingsStore.save(context)
+                    VolumeController.setBaseVolumeDirect(context, baseVol, showUi = false)
                     localTick++
                     onUiChanged()
                 },
