@@ -1,14 +1,18 @@
 package com.smartvolume.pro.ui
 
+import android.app.ActivityOptions
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -48,6 +52,7 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -58,6 +63,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -305,10 +311,35 @@ private fun EditBadgeButton(
     }
 }
 
+private fun launchAppSplitScreen(context: Context, packageName: String): Boolean {
+    if (packageName.isBlank()) return false
+    val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
+        val startedSplit = runCatching {
+            val opts = ActivityOptions.makeBasic()
+            runCatching {
+                val m = ActivityOptions::class.java.getMethod(
+                    "setLaunchWindowingMode",
+                    Int::class.javaPrimitiveType
+                )
+                m.invoke(opts, 3)
+            }
+            context.startActivity(intent, opts.toBundle())
+            true
+        }.getOrDefault(false)
+        if (startedSplit) return true
+    }
+    return runCatching {
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+}
+
 /**
  * Рамка-контейнер для любого встроенного приложения (Telegram, Навигатор, YouTube и др.).
- * Сохраняет заданную пользователем высоту при выравнивании по колонкам (1 или 2 колонки)
- * и автоматически передаёт экранные границы рамки в launchBounds приложения.
+ * Поддерживает запуск в точных координатах рамки (Freeform), в Split-Screen (рядом) или на весь экран.
  */
 @Composable
 fun EmbeddedAppWindowCard(
@@ -333,8 +364,22 @@ fun EmbeddedAppWindowCard(
     var viewportBoundsPx by remember(block.id) { mutableStateOf<Rect?>(null) }
     var lastLaunchedKey by remember(block.id) { mutableStateOf("") }
 
-    // Автоматически вписываем приложение в актуальные границы рамки при завершении редактирования
-    // или смене выравнивания (1 колонка / 2 колонки / Хаотично)
+    fun triggerLaunchInFrame() {
+        val rect = viewportBoundsPx
+        val launched = if (rect != null && rect.width() >= 80 && rect.height() >= 80) {
+            DashboardLayoutManager.launchAppInFrameBounds(context, block.packageName, rect)
+        } else {
+            launchAppSplitScreen(context, block.packageName)
+        }
+        if (!launched) {
+            Toast.makeText(
+                context,
+                AppStrings.tr("Не удалось открыть приложение", "Unable to launch app"),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     LaunchedEffect(
         block.id,
         block.packageName,
@@ -361,16 +406,14 @@ fun EmbeddedAppWindowCard(
         border = BorderStroke(1.5.dp, accentBlue.copy(alpha = 0.65f))
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Заголовок рамки приложения
+            // Заголовок рамки приложения с кнопками режимов
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        if (isNight) Color(0xFF0C1527) else Color(0xFFE6EEF9)
-                    )
+                    .background(if (isNight) Color(0xFF0C1527) else Color(0xFFE6EEF9))
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (appIconBitmap != null) {
                     Image(
@@ -405,17 +448,15 @@ fun EmbeddedAppWindowCard(
                     )
                 }
 
+                // Кнопка 1: В рамку (Freeform bounds)
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = accentGreen.copy(alpha = 0.18f),
                     border = BorderStroke(1.dp, accentGreen.copy(alpha = 0.55f)),
-                    modifier = Modifier.clickable {
-                        val rect = viewportBoundsPx ?: return@clickable
-                        DashboardLayoutManager.launchAppInFrameBounds(context, block.packageName, rect)
-                    }
+                    modifier = Modifier.clickable { triggerLaunchInFrame() }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
@@ -426,7 +467,7 @@ fun EmbeddedAppWindowCard(
                             modifier = Modifier.size(12.dp)
                         )
                         Text(
-                            text = AppStrings.tr("В рамку", "Fit Frame"),
+                            text = AppStrings.tr("В рамку", "Frame"),
                             color = textPrimary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
@@ -434,29 +475,49 @@ fun EmbeddedAppWindowCard(
                     }
                 }
 
+                // Кнопка 2: Разделить экран (Split Screen рядом)
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = accentBlue.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.55f)),
+                    modifier = Modifier.clickable {
+                        launchAppSplitScreen(context, block.packageName)
+                    }
+                ) {
+                    Box(modifier = Modifier.padding(5.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Splitscreen,
+                            contentDescription = "Split Screen",
+                            tint = accentBlue,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+
+                // Кнопка 3: Полный экран
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = cardBorder.copy(alpha = 0.45f),
                     modifier = Modifier.clickable {
                         val launch = context.packageManager.getLaunchIntentForPackage(block.packageName)
                         if (launch != null) {
-                            launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             runCatching { context.startActivity(launch) }
                         }
                     }
                 ) {
-                    Box(modifier = Modifier.padding(4.dp)) {
+                    Box(modifier = Modifier.padding(5.dp)) {
                         Icon(
                             imageVector = Icons.Default.Fullscreen,
-                            contentDescription = null,
+                            contentDescription = "Full Screen",
                             tint = textPrimary,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                 }
             }
 
-            // Внутренняя область окна приложения, под размер и позицию которой подстраивается Activity
+            // Внутренняя область рамки, отслеживающая точные экранные координаты
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -475,12 +536,7 @@ fun EmbeddedAppWindowCard(
                             viewportBoundsPx = newRect
                         }
                     }
-                    .clickable {
-                        val rect = viewportBoundsPx
-                        if (rect != null) {
-                            DashboardLayoutManager.launchAppInFrameBounds(context, block.packageName, rect)
-                        }
-                    },
+                    .clickable { triggerLaunchInFrame() },
                 contentAlignment = Alignment.Center
             ) {
                 Column(
@@ -505,8 +561,8 @@ fun EmbeddedAppWindowCard(
                     )
                     Text(
                         text = AppStrings.tr(
-                            "Нажмите, чтобы активировать окно приложения внутри этой рамки",
-                            "Tap to bring app window inside this frame"
+                            "Нажмите, чтобы открыть окно внутри рамки или рядом на экране",
+                            "Tap to launch app inside this frame or side-by-side"
                         ),
                         color = textSecondary,
                         fontSize = 11.sp
@@ -540,7 +596,15 @@ fun ExternalAndroidWidgetCard(
     textSecondary: Color
 ) {
     val widgetId = block.appWidgetId
-    val providerInfo: AppWidgetProviderInfo? = remember(widgetId) {
+    var reloadNonce by remember(widgetId) { mutableIntStateOf(0) }
+
+    // Гарантируем, что AppWidgetHost активно принимает RemoteViews-обновления от стороннего виджета
+    DisposableEffect(appWidgetHost) {
+        runCatching { appWidgetHost?.startListening() }
+        onDispose { }
+    }
+
+    val providerInfo: AppWidgetProviderInfo? = remember(widgetId, reloadNonce) {
         if (widgetId > 0) {
             runCatching {
                 AppWidgetManager.getInstance(context).getAppWidgetInfo(widgetId)
@@ -552,7 +616,7 @@ fun ExternalAndroidWidgetCard(
 
     val targetW = block.freeWidth.toInt().coerceIn(180, 900)
     val targetH = block.freeHeight.toInt().coerceIn(120, 720)
-    var lastAppliedSizeKey by remember(widgetId) { mutableIntStateOf(0) }
+    var lastAppliedSizeKey by remember(widgetId, reloadNonce) { mutableIntStateOf(0) }
 
     val cardBg = if (isNight) Color(0xCC111C33) else Color(0xF2FFFFFF)
     val cardBorder = if (isNight) Color(0xFF233554) else Color(0xFFC5D5EC)
@@ -594,6 +658,13 @@ fun ExternalAndroidWidgetCard(
                     if (view is AppWidgetHostView && lastAppliedSizeKey != sizeKey) {
                         lastAppliedSizeKey = sizeKey
                         runCatching {
+                            val opts = Bundle().apply {
+                                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, targetW)
+                                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, targetW)
+                                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, targetH)
+                                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, targetH)
+                            }
+                            view.updateAppWidgetOptions(opts)
                             view.updateAppWidgetSize(null, targetW, targetH, targetW, targetH)
                         }
                     }
@@ -622,12 +693,33 @@ fun ExternalAndroidWidgetCard(
                 )
                 Text(
                     text = AppStrings.tr(
-                        "Виджет недоступен или был удалён из системы",
-                        "Widget unavailable or removed from system"
+                        "Виджет временно недоступен. Удалите карточку и добавьте виджет заново.",
+                        "Widget unavailable. Remove card and re-add widget."
                     ),
                     color = textSecondary,
                     fontSize = 11.sp
                 )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        runCatching { appWidgetHost?.startListening() }
+                        reloadNonce++
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        tint = textPrimary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = AppStrings.tr("Обновить", "Reload"),
+                        color = textPrimary,
+                        fontSize = 11.sp
+                    )
+                }
             }
         }
     }
@@ -882,7 +974,6 @@ fun AddDashboardBlockDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Кнопка добавления окна любого приложения (Telegram, Навигатор и др.)
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = accentGreen.copy(alpha = 0.16f),
