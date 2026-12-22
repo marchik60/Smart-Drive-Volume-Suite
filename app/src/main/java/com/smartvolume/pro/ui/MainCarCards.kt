@@ -448,28 +448,54 @@ fun CarLocatorCard(
 
         Spacer(Modifier.height(10.dp))
 
-        Button(
-            onClick = {
-                CarFinderHelper.findMyCar(context)
-                onStateChanged()
-            },
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = accentBlue)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.LocationOn,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = AppStrings.tr("Найти автомобиль", "Find My Car"),
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
-            )
+            Button(
+                onClick = {
+                    CarFinderHelper.findMyCar(context)
+                    onStateChanged()
+                },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = accentBlue)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.LocationOn,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = AppStrings.tr("Найти автомобиль", "Find My Car"),
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (!HardwareInfo.isHeadUnit()) {
+                OutlinedButton(
+                    onClick = {
+                        CarFinderHelper.saveCurrentSpotManually(context) {
+                            onStateChanged()
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = AppStrings.tr("Запомнить", "Save Spot"),
+                        color = accentBlue,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+            }
         }
 
         val infoLine = when {
