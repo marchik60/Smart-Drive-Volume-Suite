@@ -827,8 +827,13 @@ object ProDriveFeaturesManager {
             val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
             val latStr = SettingsStore.lastLatitude?.toString() ?: "N/A"
             val lonStr = SettingsStore.lastLongitude?.toString() ?: "N/A"
-            val tempStr = SettingsStore.canOutsideTempC?.toString()
-                ?: if (SettingsStore.hasInternetWeather) SettingsStore.weatherTempC.toString() else "N/A"
+            val tempStr = if (!SettingsStore.canOutsideTempC.isNaN()) {
+                SettingsStore.canOutsideTempC.toString()
+            } else if (SettingsStore.hasInternetWeather && !SettingsStore.weatherTempC.isNaN()) {
+                SettingsStore.weatherTempC.toString()
+            } else {
+                "N/A"
+            }
 
             val csvContent = buildString {
                 appendLine("timestamp,reason,speed_kmh,speed_source,satellites,latitude,longitude,outside_temp_c,volume_level")
@@ -902,12 +907,16 @@ object ProDriveFeaturesManager {
     }
 
     private fun recomputeIceBannerState() {
-        val internetTemp = if (SettingsStore.hasInternetConnection && SettingsStore.hasInternetWeather) {
+        val internetTemp = if (
+            SettingsStore.hasInternetConnection &&
+            SettingsStore.hasInternetWeather &&
+            !SettingsStore.weatherTempC.isNaN()
+        ) {
             SettingsStore.weatherTempC
         } else {
             null
         }
-        val canTemp = SettingsStore.canOutsideTempC
+        val canTemp = SettingsStore.canOutsideTempC.takeIf { !it.isNaN() }
 
         val effectiveTemp = internetTemp ?: canTemp
 
@@ -966,7 +975,7 @@ object ProDriveFeaturesManager {
                     val current = json.getJSONObject("current")
                     val temp = current.getDouble("temperature_2m").toFloat()
                     val feels = current.optDouble("apparent_temperature", temp.toDouble()).toFloat()
-                    val wind = current.optDouble("wind_speed_10m", 0.0).toInt()
+                    val wind = current.optDouble("wind_speed_10m", 0.0).toFloat()
                     val code = current.optInt("weather_code", 0)
                     val isDay = current.optInt("is_day", 1) == 1
 
