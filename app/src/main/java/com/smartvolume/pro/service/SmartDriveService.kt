@@ -152,6 +152,7 @@ class SmartDriveService : Service() {
     private var overlayRootView: DraggableOverlayContainer? = null
     private var controlsRowView: LinearLayout? = null
     private var dragHandleTextView: TextView? = null
+    private var homeButtonView: TextView? = null
     private var volumeTextView: TextView? = null
     private var muteButtonView: ImageButton? = null
     private var lockButtonView: ImageButton? = null
@@ -635,6 +636,7 @@ class SmartDriveService : Service() {
         overlayRootView = null
         controlsRowView = null
         dragHandleTextView = null
+        homeButtonView = null
         volumeTextView = null
         muteButtonView = null
         lockButtonView = null
@@ -917,7 +919,7 @@ class SmartDriveService : Service() {
     private fun computeHorizontalTickerWidthPx(scale: Float): Int {
         val btnSize = dp(SettingsStore.overlayIconSizeDp * scale)
         val spacing = dp(SettingsStore.overlayButtonSpacingDp * scale)
-        val approxRowWidth = (btnSize * 7) + (spacing * 6)
+        val approxRowWidth = (btnSize * 8) + (spacing * 7)
         val screenMax = (resources.displayMetrics.widthPixels * 0.72f).roundToInt()
         return approxRowWidth.coerceIn(dp(200 * scale), screenMax.coerceAtLeast(dp(220)))
     }
@@ -1002,7 +1004,7 @@ class SmartDriveService : Service() {
         }
 
         overlayTextButtons.forEach { btn ->
-            btn.setTextColor(fgNormal)
+            btn.setTextColor(if (btn === homeButtonView) accentColor else fgNormal)
             btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, (SettingsStore.overlayIconSizeDp * 0.56f) * scale)
             btn.background = GradientDrawable().apply {
                 setColor(btnBgColor)
@@ -1409,6 +1411,17 @@ class SmartDriveService : Service() {
         }
         dragHandleTextView = dragHandleView
 
+        val homeBtn = createOverlayTextButton("⌂", btnSize, accentColor, isNight, scale) {
+            returnToDashboardHome()
+        }.apply {
+            setOnLongClickListener {
+                openSystemHomeLauncher()
+                true
+            }
+        }
+        homeButtonView = homeBtn
+        overlayTextButtons.add(homeBtn)
+
         val settingsBtn = createOverlayIconButton(R.drawable.ic_ov_settings, btnSize, accentColor, isNight) {
             openAppSettings()
         }
@@ -1513,6 +1526,7 @@ class SmartDriveService : Service() {
 
         if (isHoriz) {
             addControlWithSpacing(controlsRow, dragHandleView, true, spacing)
+            addControlWithSpacing(controlsRow, homeBtn, true, spacing)
             addControlWithSpacing(controlsRow, settingsBtn, true, spacing)
             prevTrackBtn?.let { addControlWithSpacing(controlsRow, it, true, spacing) }
             addControlWithSpacing(controlsRow, muteBtn, true, spacing)
@@ -1524,6 +1538,7 @@ class SmartDriveService : Service() {
             controlsRow.addView(lockBtn)
         } else {
             addControlWithSpacing(controlsRow, dragHandleView, false, spacing)
+            addControlWithSpacing(controlsRow, homeBtn, false, spacing)
             addControlWithSpacing(controlsRow, settingsBtn, false, spacing)
             nextTrackBtn?.let { addControlWithSpacing(controlsRow, it, false, spacing) }
             stopTextBtn?.let { controlsRow.addView(it) }
@@ -1677,6 +1692,21 @@ class SmartDriveService : Service() {
         }
 
         syncTopTickerOverlayState(isNight, isPlaying, forceStyleUpdate = false)
+    }
+
+    private fun returnToDashboardHome() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        }
+        runCatching { startActivity(intent) }
+    }
+
+    private fun openSystemHomeLauncher() {
+        val sysHome = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(sysHome) }
     }
 
     private fun openAppSettings() {
