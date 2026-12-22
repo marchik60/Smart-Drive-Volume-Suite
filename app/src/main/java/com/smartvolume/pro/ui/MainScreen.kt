@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.media.projection.MediaProjectionManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -430,31 +431,81 @@ fun MainScreen(
                     )
                 }
                 DashboardBlockType.SCREEN_CAST -> {
-                    if (createCaptureIntent != null && onStartScreenCapture != null && onStopScreenCapture != null) {
-                        PhoneScreenCastCard(
-                            context = context,
-                            targetHuIp = targetHuIp,
-                            onTargetHuIpChange = {
-                                targetHuIp = it
-                                SettingsStore.lastHuIp = it.trim()
-                                SettingsStore.save(context)
-                            },
-                            isScreenStreaming = isScreenStreaming,
-                            screenStreamStatus = screenStreamStatus,
-                            cardBg = cardBg,
-                            cardBorder = cardBorder,
-                            textPrimary = textPrimary,
-                            textSecondary = textSecondary,
-                            accentBlue = accentBlue,
-                            accentGreen = accentGreen,
-                            accentAmber = accentAmber,
-                            accentRed = accentRed,
-                            createCaptureIntent = createCaptureIntent,
-                            onLaunchCapture = onStartScreenCapture,
-                            onStopStreaming = onStopScreenCapture,
-                            onRequirePro = { openSettingsAtTab(6) }
+                    val mediaProjMgr = remember {
+                        context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                    }
+                    var localStreaming by remember { mutableStateOf(isScreenStreaming) }
+                    var localStatus by remember {
+                        mutableStateOf(
+                            screenStreamStatus.ifBlank {
+                                AppStrings.tr("Готово к трансляции по Wi-Fi", "Ready to cast over Wi-Fi")
+                            }
                         )
                     }
+                    val fallbackCaptureLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.StartActivityForResult()
+                    ) { res ->
+                        if (res.resultCode == Activity.RESULT_OK && res.data != null) {
+                            localStreaming = true
+                            localStatus = AppStrings.tr(
+                                "Трансляция активна → $targetHuIp",
+                                "Casting active → $targetHuIp"
+                            )
+                            val castIntent = Intent("com.smartvolume.pro.ACTION_START_SCREEN_CAST").apply {
+                                setPackage(context.packageName)
+                                putExtra("resultCode", res.resultCode)
+                                putExtra("data", res.data)
+                                putExtra("targetIp", targetHuIp.trim())
+                            }
+                            context.sendBroadcast(castIntent)
+                        }
+                    }
+
+                    PhoneScreenCastCard(
+                        context = context,
+                        targetHuIp = targetHuIp,
+                        onTargetHuIpChange = {
+                            targetHuIp = it
+                            SettingsStore.lastHuIp = it.trim()
+                            SettingsStore.save(context)
+                        },
+                        isScreenStreaming = if (onStartScreenCapture != null) isScreenStreaming else localStreaming,
+                        screenStreamStatus = if (onStartScreenCapture != null) screenStreamStatus else localStatus,
+                        cardBg = cardBg,
+                        cardBorder = cardBorder,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accentBlue = accentBlue,
+                        accentGreen = accentGreen,
+                        accentAmber = accentAmber,
+                        accentRed = accentRed,
+                        createCaptureIntent = {
+                            createCaptureIntent?.invoke()
+                                ?: mediaProjMgr?.createScreenCaptureIntent()
+                                ?: Intent()
+                        },
+                        onLaunchCapture = { intent ->
+                            if (onStartScreenCapture != null) {
+                                onStartScreenCapture(intent)
+                            } else {
+                                runCatching { fallbackCaptureLauncher.launch(intent) }
+                            }
+                        },
+                        onStopStreaming = {
+                            if (onStopScreenCapture != null) {
+                                onStopScreenCapture()
+                            } else {
+                                localStreaming = false
+                                localStatus = AppStrings.tr("Трансляция остановлена", "Casting stopped")
+                                context.sendBroadcast(
+                                    Intent("com.smartvolume.pro.ACTION_STOP_SCREEN_CAST").apply {
+                                        setPackage(context.packageName)
+                                    }
+                                )
+                            }
+                        },
+                        onRequirePro = { openSettingsAtTab(6) }
+                    )
                 }
                 DashboardBlockType.ANDROID_WIDGET -> {
                     ExternalAndroidWidgetCard(
