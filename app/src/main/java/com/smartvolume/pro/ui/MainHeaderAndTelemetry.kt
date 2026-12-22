@@ -65,7 +65,7 @@ fun applyAudioControlMethod(context: Context, method: AudioControlMethod) {
     SettingsStore.currentDisplayVolume = VolumeController.getDisplayVolume(context)
     SettingsStore.save(context)
 
-    if (method == AudioControlMethod.AUTO || method == AudioControlMethod.UNIVERSAL_MULTI_PROBE) {
+    if (method == AudioControlMethod.AUTO) {
         VolumeController.runAutoCalibrationProbe(context)
     }
 }
@@ -172,7 +172,6 @@ fun MainTopHeader(
                 }
             }
 
-            // В правом углу оставляем только компактные кнопки: Язык, Шестерёнка настроек и Выход
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -357,7 +356,6 @@ fun TelemetryAndVolumeCard(
 
         Spacer(Modifier.height(10.dp))
 
-        // Явный селектор модели звука прямо на карточке громкости
         Box(modifier = Modifier.fillMaxWidth()) {
             val currentMethodTitle = VolumeController.getAudioMethodFullLabel(SettingsStore.audioControlMethod)
             val syncedHint = SettingsStore.learnedVolumeSource.ifBlank {
