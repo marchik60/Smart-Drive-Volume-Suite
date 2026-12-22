@@ -823,7 +823,7 @@ class VoiceAudioArbiter(
                 // но сохраняем исходную громкость без перезаписи SettingsStore.baseVolume
                 if (curDisplay > 2) {
                     val duckTarget = (curDisplay * 0.20f).roundToInt().coerceAtLeast(2)
-                    VolumeController.setDuckVolumeTemporary(appCtx, duckTarget)
+                    VolumeController.applyAbsoluteVolume(appCtx, duckTarget, writeToSystem = true, showUi = false)
                 } else if (curStream > 2) {
                     val duckStream = (curStream * 0.20f).roundToInt().coerceAtLeast(2)
                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, duckStream, 0)
@@ -852,7 +852,7 @@ class VoiceAudioArbiter(
                 if (restoreVolume && !SettingsStore.isMuted) {
                     if (savedDisplayVol > 2) {
                         SettingsStore.baseVolume = savedBaseVol.coerceAtLeast(1)
-                        VolumeController.setDuckVolumeTemporary(appCtx, savedDisplayVol)
+                        VolumeController.applyAbsoluteVolume(appCtx, savedDisplayVol, writeToSystem = true, showUi = false)
                     } else if (savedMusicStreamVol > 2) {
                         audioManager.setStreamVolume(
                             AudioManager.STREAM_MUSIC,
