@@ -17,6 +17,7 @@ import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.network.HotspotController
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
 import com.smartvolume.pro.projection.CarProjectionManager
+import com.smartvolume.pro.service.MediaNotificationListener
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
@@ -30,6 +31,13 @@ class VoiceAudioArbiter(
         ProDriveFeaturesManager.speakText(context, question, forceSpeak = true)
     }
 ) {
+    private enum class MessageDialogStage {
+        NONE,
+        AWAITING_READ_OR_REPLY,
+        DICTATING_REPLY,
+        CONFIRMING_SEND
+    }
+
     private val appCtx = context.applicationContext
     private val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -56,6 +64,12 @@ class VoiceAudioArbiter(
 
     @Volatile
     private var clarificationAttemptCount: Int = 0
+
+    @Volatile
+    private var messageDialogStage: MessageDialogStage = MessageDialogStage.NONE
+
+    @Volatile
+    private var pendingReplyDraft: String = ""
 
     @Volatile
     private var lastExecutedFingerprint = ""
@@ -85,6 +99,8 @@ class VoiceAudioArbiter(
 
     private val autoRestoreRunnable = Runnable {
         if (!VoiceSessionBridge.isSpeaking && !VoiceSessionBridge.isBusy && !isHdListeningActive) {
+            messageDialogStage = MessageDialogStage.NONE
+            pendingReplyDraft = ""
             releaseVoiceDucking(restoreVolume = true)
             if (isActive && SettingsStore.voiceAssistantEnabled) {
                 SettingsStore.voiceEngineStatus = AppStrings.tr(
@@ -103,6 +119,26 @@ class VoiceAudioArbiter(
         isHdListeningActive = false
         pendingClarificationPrefix = ""
         clarificationAttemptCount = 0
+        messageDialogStage = MessageDialogStage.NONE
+        pendingReplyDraft = ""
+
+        ProDriveFeaturesManager.setIncomingMessagePromptSpokenListener { delayMs ->
+            if (!isActive || !SettingsStore.voiceAssistantEnabled) return@setIncomingMessagePromptSpokenListener
+            val session = MediaNotificationListener.lastMessengerSession ?: return@setIncomingMessagePromptSpokenListener
+            if (System.currentTimeMillis() - session.receivedAtMs > 25_000L) return@setIncomingMessagePromptSpokenListener
+            mainHandler.postDelayed({
+                if (isActive && SettingsStore.voiceAssistantEnabled && !VoiceSessionBridge.isSpeaking) {
+                    messageDialogStage = MessageDialogStage.AWAITING_READ_OR_REPLY
+                    ignoreEchoUntilMs = System.currentTimeMillis() + 250L
+                    activeCommandWindowUntil = System.currentTimeMillis() + 7_500L
+                    engageVoiceDucking(timeoutMs = 8_000L)
+                    SettingsStore.voiceEngineStatus = AppStrings.tr(
+                        "Жду «Прочитай» или «Ответь» (7 сек)...",
+                        "Waiting for \"Read\" or \"Reply\" (7s)..."
+                    )
+                }
+            }, delayMs.coerceIn(150L, 1_500L))
+        }
     }
 
     fun stop() {
@@ -112,6 +148,9 @@ class VoiceAudioArbiter(
         isHdListeningActive = false
         pendingClarificationPrefix = ""
         clarificationAttemptCount = 0
+        messageDialogStage = MessageDialogStage.NONE
+        pendingReplyDraft = ""
+        ProDriveFeaturesManager.setIncomingMessagePromptSpokenListener(null)
         hdSpeechHelper.cancel()
         releaseVoiceDucking(restoreVolume = true)
     }
@@ -173,6 +212,7 @@ class VoiceAudioArbiter(
         synchronized(duckLock) {
             if (!isDucked) return
             if (pendingClarificationPrefix.isBlank() &&
+                messageDialogStage == MessageDialogStage.NONE &&
                 !isHdListeningActive &&
                 activeCommandWindowUntil <= System.currentTimeMillis()
             ) {
@@ -239,6 +279,187 @@ class VoiceAudioArbiter(
         }
     }
 
+    private fun beginMessengerReplyDictation(immediateText: String = "") {
+        val session = MediaNotificationListener.lastMessengerSession
+        if (session == null || !session.canReplyDirectly) {
+            messageDialogStage = MessageDialogStage.NONE
+            pendingReplyDraft = ""
+            ProDriveFeaturesManager.speakText(
+                appCtx,
+                AppStrings.tr(
+                    "Нет активного сообщения с возможностью быстрого ответа.",
+                    "No recent message supports direct reply."
+                ),
+                forceSpeak = true
+            )
+            releaseVoiceDucking(restoreVolume = true)
+            return
+        }
+
+        if (immediateText.isNotBlank()) {
+            askConfirmationForReplyDraft(immediateText)
+            return
+        }
+
+        messageDialogStage = MessageDialogStage.DICTATING_REPLY
+        engageVoiceDucking(timeoutMs = 15_000L)
+        ProDriveFeaturesManager.speakText(
+            appCtx,
+            AppStrings.tr("Диктуйте текст ответа.", "Dictate your reply."),
+            forceSpeak = true,
+            utteranceId = "msg_dictate_prompt_${System.currentTimeMillis()}"
+        )
+
+        mainHandler.postDelayed({
+            if (!isActive || messageDialogStage != MessageDialogStage.DICTATING_REPLY) return@postDelayed
+            ignoreEchoUntilMs = System.currentTimeMillis() + 250L
+            if (hdSpeechHelper.isAvailable()) {
+                isHdListeningActive = true
+                hdSpeechHelper.listenSingleCommand(maxDurationMs = 9_500L) { dictatedRaw ->
+                    isHdListeningActive = false
+                    val text = dictatedRaw?.trim().orEmpty()
+                    if (text.isBlank()) {
+                        messageDialogStage = MessageDialogStage.NONE
+                        pendingReplyDraft = ""
+                        ProDriveFeaturesManager.speakText(
+                            appCtx,
+                            AppStrings.tr("Текст не распознан, отмена.", "No speech recognized, cancelled."),
+                            forceSpeak = true
+                        )
+                        releaseVoiceDucking(restoreVolume = true)
+                    } else {
+                        askConfirmationForReplyDraft(text)
+                    }
+                }
+            } else {
+                activeCommandWindowUntil = System.currentTimeMillis() + 9_000L
+                SettingsStore.voiceEngineStatus = AppStrings.tr(
+                    "Диктуйте ответ (9 сек)...",
+                    "Dictate reply (9s)..."
+                )
+            }
+        }, 1_650L)
+    }
+
+    private fun askConfirmationForReplyDraft(draftText: String) {
+        val clean = draftText.trim()
+        if (clean.isBlank()) {
+            messageDialogStage = MessageDialogStage.NONE
+            releaseVoiceDucking(restoreVolume = true)
+            return
+        }
+        pendingReplyDraft = clean
+        messageDialogStage = MessageDialogStage.CONFIRMING_SEND
+        engageVoiceDucking(timeoutMs = 14_000L)
+        ProDriveFeaturesManager.speakText(
+            appCtx,
+            AppStrings.tr(
+                "Отправляю: $clean. Скажите «да» или «отмена».",
+                "Sending: $clean. Say \"yes\" or \"cancel\"."
+            ),
+            forceSpeak = true,
+            utteranceId = "msg_confirm_prompt_${System.currentTimeMillis()}"
+        )
+        mainHandler.postDelayed({
+            if (isActive && messageDialogStage == MessageDialogStage.CONFIRMING_SEND) {
+                ignoreEchoUntilMs = System.currentTimeMillis() + 250L
+                activeCommandWindowUntil = System.currentTimeMillis() + 7_000L
+                SettingsStore.voiceEngineStatus = AppStrings.tr(
+                    "Подтвердите отправку: «Да» / «Отмена»...",
+                    "Confirm send: \"Yes\" / \"Cancel\"..."
+                )
+            }
+        }, 2_600L)
+    }
+
+    private fun handleMessengerDialogInput(rawPhrase: String): Boolean {
+        val norm = normalizePhrase(rawPhrase)
+        if (norm.isBlank()) return false
+
+        when (messageDialogStage) {
+            MessageDialogStage.DICTATING_REPLY -> {
+                if (containsAny(norm, "отмена", "отмени", "стоп", "не надо", "cancel")) {
+                    messageDialogStage = MessageDialogStage.NONE
+                    pendingReplyDraft = ""
+                    ProDriveFeaturesManager.speakText(
+                        appCtx,
+                        AppStrings.tr("Отправка отменена.", "Reply cancelled."),
+                        forceSpeak = true
+                    )
+                    releaseVoiceDucking(restoreVolume = true)
+                    return true
+                }
+                askConfirmationForReplyDraft(rawPhrase.trim())
+                return true
+            }
+
+            MessageDialogStage.CONFIRMING_SEND -> {
+                if (containsAny(norm, "отмена", "отмени", "нет", "не надо", "стоп", "cancel", "no")) {
+                    messageDialogStage = MessageDialogStage.NONE
+                    pendingReplyDraft = ""
+                    ProDriveFeaturesManager.speakText(
+                        appCtx,
+                        AppStrings.tr("Отправка отменена.", "Reply cancelled."),
+                        forceSpeak = true
+                    )
+                    releaseVoiceDucking(restoreVolume = true)
+                    return true
+                }
+                if (containsAny(norm, "да", "отправляй", "отправь", "отправить", "подтверждаю", "хорошо", "ок", "окей", "yes", "send")) {
+                    val draft = pendingReplyDraft
+                    messageDialogStage = MessageDialogStage.NONE
+                    pendingReplyDraft = ""
+                    val sent = MediaNotificationListener.sendDirectReply(appCtx, draft)
+                    ProDriveFeaturesManager.speakText(
+                        appCtx,
+                        if (sent) {
+                            AppStrings.tr("Сообщение отправлено.", "Message sent.")
+                        } else {
+                            AppStrings.tr("Не удалось отправить сообщение.", "Failed to send message.")
+                        },
+                        forceSpeak = true
+                    )
+                    releaseVoiceDucking(restoreVolume = true)
+                    return true
+                }
+                if (norm.startsWith("ответь ") || norm.startsWith("напиши ")) {
+                    val newText = rawPhrase.trim().substringAfter(" ").trim()
+                    if (newText.isNotBlank()) {
+                        askConfirmationForReplyDraft(newText)
+                        return true
+                    }
+                }
+                return false
+            }
+
+            MessageDialogStage.AWAITING_READ_OR_REPLY -> {
+                if (containsAny(norm, "прочитай", "прочти", "читай", "что там", "что написали", "read")) {
+                    messageDialogStage = MessageDialogStage.NONE
+                    ProDriveFeaturesManager.readLastMessengerMessage(appCtx, askToReplyAfter = true)
+                    return true
+                }
+                if (norm == "ответь" || norm == "ответить" || norm == "reply") {
+                    beginMessengerReplyDictation()
+                    return true
+                }
+                if (norm.startsWith("ответь ") || norm.startsWith("ответить ") || norm.startsWith("напиши ")) {
+                    val inlineText = rawPhrase.trim().substringAfter(" ").trim()
+                    beginMessengerReplyDictation(immediateText = inlineText)
+                    return true
+                }
+                if (containsAny(norm, "не надо", "отмена", "забудь", "игнорируй", "ignore", "cancel")) {
+                    messageDialogStage = MessageDialogStage.NONE
+                    releaseVoiceDucking(restoreVolume = true)
+                    return true
+                }
+                messageDialogStage = MessageDialogStage.NONE
+                return false
+            }
+
+            MessageDialogStage.NONE -> return false
+        }
+    }
+
     private fun startHdCommandListening(prefixToPrepend: String = "") {
         if (isHdListeningActive || !hdSpeechHelper.isAvailable()) return
         isHdListeningActive = true
@@ -251,7 +472,8 @@ class VoiceAudioArbiter(
                 return@listenSingleCommand
             }
 
-            val norm = normalizePhrase(hdText.orEmpty())
+            val rawTrimmed = hdText?.trim().orEmpty()
+            val norm = normalizePhrase(rawTrimmed)
             if (norm.isBlank()) {
                 activeCommandWindowUntil = System.currentTimeMillis() + 4_500L
                 SettingsStore.voiceEngineStatus = AppStrings.tr(
@@ -269,6 +491,11 @@ class VoiceAudioArbiter(
                 norm
             }
 
+            if (messageDialogStage != MessageDialogStage.NONE && handleMessengerDialogInput(rawTrimmed)) {
+                activeCommandWindowUntil = 0L
+                return@listenSingleCommand
+            }
+
             val finalQuery = if (prefixToPrepend.isNotBlank() && !pureCmd.startsWith(prefixToPrepend)) {
                 "$prefixToPrepend $pureCmd".trim()
             } else {
@@ -279,6 +506,7 @@ class VoiceAudioArbiter(
             activeCommandWindowUntil = 0L
             processRecognizedCommand(
                 extractedCommand = finalQuery,
+                rawOriginalText = rawTrimmed,
                 isFollowUpReply = true,
                 minConfidence = 0.96f,
                 avgConfidence = 0.96f,
@@ -362,6 +590,21 @@ class VoiceAudioArbiter(
 
         val isFollowUpReply = !wakeMatch.matched && (now <= activeCommandWindowUntil || hadRecentPartialWake)
 
+        // Перехват активного диалога по входящему сообщению (Прочитай / Ответь / Да / Отмена)
+        if (messageDialogStage != MessageDialogStage.NONE && (wakeMatch.matched || isFollowUpReply)) {
+            val payload = if (wakeMatch.matched && wakeMatch.remainingCommand.isNotBlank()) {
+                wakeMatch.remainingCommand
+            } else if (!wakeMatch.matched) {
+                rawText.trim()
+            } else {
+                ""
+            }
+            if (payload.isNotBlank() && handleMessengerDialogInput(payload)) {
+                activeCommandWindowUntil = 0L
+                return
+            }
+        }
+
         val extractedCommand: String? = when {
             wakeMatch.matched -> {
                 if (wakeMatch.remainingCommand.isBlank()) {
@@ -399,6 +642,7 @@ class VoiceAudioArbiter(
             else -> {
                 pendingClarificationPrefix = ""
                 clarificationAttemptCount = 0
+                messageDialogStage = MessageDialogStage.NONE
                 releaseVoiceDucking(restoreVolume = true)
                 null
             }
@@ -408,6 +652,7 @@ class VoiceAudioArbiter(
 
         processRecognizedCommand(
             extractedCommand = extractedCommand,
+            rawOriginalText = rawText.trim(),
             isFollowUpReply = isFollowUpReply,
             minConfidence = minConfidence,
             avgConfidence = avgConfidence,
@@ -418,6 +663,7 @@ class VoiceAudioArbiter(
 
     private fun processRecognizedCommand(
         extractedCommand: String,
+        rawOriginalText: String,
         isFollowUpReply: Boolean,
         minConfidence: Float,
         avgConfidence: Float,
@@ -439,7 +685,11 @@ class VoiceAudioArbiter(
         )
 
         // 1. Мгновенные локальные команды
-        val localResult = executeCommand(extractedCommand, allowShortAliases = isFollowUpReply)
+        val localResult = executeCommand(
+            cmd = extractedCommand,
+            rawOriginalText = rawOriginalText,
+            allowShortAliases = isFollowUpReply
+        )
         lastExecutedFingerprint = extractedCommand
         lastExecutedAtMs = now
 
@@ -541,7 +791,11 @@ class VoiceAudioArbiter(
         val shouldRestoreVolume: Boolean = true
     )
 
-    private fun executeCommand(cmd: String, allowShortAliases: Boolean): CommandExecResult {
+    private fun executeCommand(
+        cmd: String,
+        rawOriginalText: String,
+        allowShortAliases: Boolean
+    ): CommandExecResult {
         when {
             containsAny(
                 cmd,
@@ -564,6 +818,26 @@ class VoiceAudioArbiter(
                 releaseVoiceDucking(restoreVolume = true)
                 MediaControlManager.pause(appCtx)
                 AppLog.i("VOICE", "Выполнено: Пауза / Стоп")
+                return CommandExecResult(handled = true, shouldRestoreVolume = false)
+            }
+
+            containsAny(
+                cmd,
+                "следующий плеер", "переключи плеер", "смени плеер", "другой плеер",
+                "на радио", "включи радио", "запусти радио",
+                "на музыку", "карусель", "next player"
+            ) -> {
+                releaseVoiceDucking(restoreVolume = true)
+                if (!(SettingsStore.isProActive && SettingsStore.playerCarouselEnabled)) {
+                    AppLog.w("PRO", "Карусель плееров доступна в PRO версии")
+                    return CommandExecResult(handled = true, shouldRestoreVolume = false)
+                }
+                val toRadio = when {
+                    cmd.contains("радио") -> true
+                    cmd.contains("на музыку") -> false
+                    else -> null
+                }
+                ProDriveFeaturesManager.switchPlayerCarousel(appCtx, toRadio)
                 return CommandExecResult(handled = true, shouldRestoreVolume = false)
             }
 
@@ -696,6 +970,40 @@ class VoiceAudioArbiter(
             }
         }
 
+        // --- PRO-команды: чтение и голосовой ответ в мессенджерах ---
+        if (containsAny(cmd, "прочитай сообщение", "прочти сообщение", "прочитай", "прочти", "что написали", "read message")) {
+            if (!SettingsStore.isProActive) {
+                releaseVoiceDucking(restoreVolume = true)
+                AppLog.w("PRO", "Чтение сообщений доступно в PRO версии")
+                return CommandExecResult(handled = true, shouldRestoreVolume = false)
+            }
+            ProDriveFeaturesManager.readLastMessengerMessage(appCtx, askToReplyAfter = true)
+            return CommandExecResult(handled = true, shouldRestoreVolume = false)
+        }
+
+        if (cmd == "ответь" || cmd == "ответить" || cmd == "ответить на сообщение" || cmd == "reply" ||
+            cmd.startsWith("ответь ") || cmd.startsWith("ответить ")
+        ) {
+            if (!SettingsStore.isProActive) {
+                releaseVoiceDucking(restoreVolume = true)
+                AppLog.w("PRO", "Голосовой ответ в мессенджерах доступен в PRO версии")
+                return CommandExecResult(handled = true, shouldRestoreVolume = false)
+            }
+            val inlineReply = if (cmd.startsWith("ответь ") || cmd.startsWith("ответить ")) {
+                val lowerOrig = rawOriginalText.lowercase(Locale.ROOT)
+                val idx = lowerOrig.indexOf("ответь").takeIf { it >= 0 } ?: lowerOrig.indexOf("ответить")
+                if (idx >= 0) {
+                    rawOriginalText.substring(idx).substringAfter(" ", "").trim()
+                } else {
+                    cmd.substringAfter(" ", "").trim()
+                }
+            } else {
+                ""
+            }
+            beginMessengerReplyDictation(immediateText = inlineReply)
+            return CommandExecResult(handled = true, shouldRestoreVolume = false)
+        }
+
         // --- PRO-команды ---
         if (cmd.contains("лимит") || cmd.startsWith("трасса ")) {
             releaseVoiceDucking(restoreVolume = true)
@@ -739,21 +1047,6 @@ class VoiceAudioArbiter(
             }
             val content = cmd.removePrefix("заметка").removePrefix("запомни точку").trim()
             ProDriveFeaturesManager.saveGeoNote(appCtx, content)
-            return CommandExecResult(handled = true, shouldRestoreVolume = false)
-        }
-
-        if (cmd.contains("на радио") || cmd.contains("на музыку") || cmd.contains("карусель")) {
-            releaseVoiceDucking(restoreVolume = true)
-            if (!(SettingsStore.isProActive && SettingsStore.playerCarouselEnabled)) {
-                AppLog.w("PRO", "Карусель плееров доступна в PRO версии")
-                return CommandExecResult(handled = true, shouldRestoreVolume = false)
-            }
-            val toRadio = when {
-                cmd.contains("на радио") -> true
-                cmd.contains("на музыку") -> false
-                else -> null
-            }
-            ProDriveFeaturesManager.switchPlayerCarousel(appCtx, toRadio)
             return CommandExecResult(handled = true, shouldRestoreVolume = false)
         }
 
@@ -918,13 +1211,14 @@ class VoiceAudioArbiter(
         if (cmd.isBlank()) return false
         return containsAny(
             cmd,
-            "музык", "игра", "пауз", "стоп", "останов", "следующ", "предыдущ",
+            "музык", "игра", "пауз", "стоп", "останов", "следующ", "предыдущ", "плеер", "карусел",
             "громч", "тиш", "звук", "автомобил", "машин", "точк", "интернет",
             "зеркал", "айфон", "airplay", "эйрплей", "аирплей", "карплей", "carplay", "андроид авто", "android auto",
+            "прочита", "прочт", "ответ", "напиш", "сообщен",
             "лимит", "трасс", "поехал", "заправк", "заметк", "радио", "запис", "инцидент",
             "погод", "курс", "сколько", "какой", "какая", "какое", "какие", "где", "что", "кто", "как", "почему", "зачем", "когда",
             "расскаж", "объясн", "подскаж", "перевед", "посчита",
-            "play", "pause", "stop", "next", "previous", "volume", "mute", "hotspot", "mirror"
+            "play", "pause", "stop", "next", "previous", "volume", "mute", "hotspot", "mirror", "read", "reply"
         )
     }
 
