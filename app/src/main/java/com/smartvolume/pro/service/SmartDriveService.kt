@@ -206,7 +206,6 @@ class SmartDriveService : Service() {
     private val screenUnlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_USER_PRESENT || intent?.action == Intent.ACTION_SCREEN_ON) {
-                // Не сбрасываем громкость при каждой разблокировке экрана — только обновляем тему и статус подключений
                 SettingsStore.resolveIsNight(this@SmartDriveService)
                 syncOverlayState(forceStyleUpdate = true)
                 updateOverlayVolumeText()
@@ -231,7 +230,7 @@ class SmartDriveService : Service() {
                     }
                     val devName = runCatching { device?.name }.getOrNull()
                     val devAddr = device?.address
-                    if (!HardwareInfo.isHeadUnit() && CarFinderHelper.matchesConfiguredCarDevice(devName, devAddr)) {
+                    if (!HardwareInfo.isHeadUnit() && CarFinderHelper.matchesConfiguredCarDevice(device)) {
                         SettingsStore.isCarConnected = true
                         AppLog.i("BT", "Подключено авто: ${devName ?: devAddr ?: "BT"}")
                         HotspotController.evaluateAutoHotspotTriggers(this@SmartDriveService, "BT_CONNECTED")
@@ -248,13 +247,16 @@ class SmartDriveService : Service() {
                     }
                     val devName = runCatching { device?.name }.getOrNull()
                     val devAddr = device?.address
-                    if (!HardwareInfo.isHeadUnit() && CarFinderHelper.matchesConfiguredCarDevice(devName, devAddr)) {
+                    if (!HardwareInfo.isHeadUnit() && CarFinderHelper.matchesConfiguredCarDevice(device)) {
                         val stillConnected = CarFinderHelper.isCarBluetoothActive(this@SmartDriveService)
                         if (!stillConnected) {
                             SettingsStore.isCarConnected = false
                             AppLog.i("BT", "Автомобиль отключён: ${devName ?: devAddr ?: "BT"}")
                             if (SettingsStore.autoParkingSaveEnabled) {
-                                CarFinderHelper.saveLastCarLocationOnDisconnect(this@SmartDriveService)
+                                CarFinderHelper.saveLastCarLocationOnDisconnect(
+                                    this@SmartDriveService,
+                                    devName ?: devAddr
+                                )
                             }
                             HotspotController.onCarBluetoothDisconnected(this@SmartDriveService)
                         }
@@ -488,7 +490,6 @@ class SmartDriveService : Service() {
                 CarProjectionManager.evaluateAutoConnect(this, triggerSource = "ACTION_REFRESH_UI")
             }
             ACTION_RELOAD_VOICE -> {
-                // Если движок уже активен и нужно только обновить имя активации / параметры — не убиваем Vosk-модель
                 if (SettingsStore.voiceAssistantEnabled && isVoiceEngineStarted) {
                     voiceEngine?.forceResetAfterStuck()
                     SettingsStore.voiceEngineStatus = AppStrings.tr(
