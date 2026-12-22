@@ -176,7 +176,7 @@ fun AudioSettingsTab(
         }
     }
 
-    // Блок выбора модели звука ГУ и активной калибровки (+1 / -1)
+    // Двухрежимный универсальный сканер звука ГУ: Без Root / Есть Root
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = style.accentBlue.copy(alpha = 0.09f),
@@ -199,8 +199,8 @@ fun AudioSettingsTab(
                 )
                 Text(
                     text = AppStrings.tr(
-                        "Модель звука и калибровка магнитолы",
-                        "Head Unit Sound Model & Calibration"
+                        "Универсальный движок синхронизации звука ГУ",
+                        "Universal Head-Unit Audio Sync Engine"
                     ),
                     color = style.textPrimary,
                     fontSize = 13.sp,
@@ -208,33 +208,14 @@ fun AudioSettingsTab(
                 )
             }
 
-            val statusLine = when {
-                VolumeController.isCalibratingNow -> VolumeController.calibrationStatusText.ifBlank {
-                    AppStrings.tr("Выполняется автотест +1 / −1...", "Running +1 / −1 probe...")
-                }
-                SettingsStore.learnedVolumeSource.isNotBlank() -> AppStrings.tr(
-                    "Подтверждён канал: ${SettingsStore.learnedVolumeSource} (шкала 0..$maxSystemVol)",
-                    "Verified channel: ${SettingsStore.learnedVolumeSource} (scale 0..$maxSystemVol)"
-                )
-                else -> AppStrings.tr(
-                    "Активный режим: ${VolumeController.getAudioMethodFullLabel(SettingsStore.audioControlMethod)} (0..$maxSystemVol)",
-                    "Active mode: ${VolumeController.getAudioMethodFullLabel(SettingsStore.audioControlMethod)} (0..$maxSystemVol)"
-                )
-            }
-
-            Text(
-                text = statusLine,
-                color = if (VolumeController.isCalibratingNow) style.accentAmber else style.textSecondary,
-                fontSize = 11.5.sp
-            )
-
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AudioControlMethod.entries.forEach { method ->
+                listOf(
+                    AudioControlMethod.NO_ROOT_AUTO to AppStrings.tr("Без Root (98–99%)", "No Root (98–99%)"),
+                    AudioControlMethod.ROOT_FULL_SCAN to AppStrings.tr("Есть Root (100%)", "With Root (100%)")
+                ).forEach { (method, label) ->
                     FilterChip(
                         selected = SettingsStore.audioControlMethod == method && localTick >= 0,
                         onClick = {
@@ -253,13 +234,54 @@ fun AudioSettingsTab(
                         colors = chipColors,
                         label = {
                             Text(
-                                text = VolumeController.getAudioMethodShortLabel(method),
-                                fontSize = 11.sp
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     )
                 }
             }
+
+            val modeHint = if (SettingsStore.audioControlMethod == AudioControlMethod.ROOT_FULL_SCAN) {
+                AppStrings.tr(
+                    "Режим Root: сканирует getprop, Settings, dumpsys audio/broadcasts и системные службы для 100% привязки.",
+                    "Root mode: scans getprop, Settings, dumpsys audio/broadcasts & system services for 100% binding."
+                )
+            } else {
+                AppStrings.tr(
+                    "Режим без Root: перебирает AudioManager, аппаратные MediaKey, Settings и MCU-интенты магнитолы.",
+                    "No-Root mode: probes AudioManager, hardware MediaKeys, Settings & head-unit MCU intents."
+                )
+            }
+
+            Text(
+                text = modeHint,
+                color = style.textSecondary,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
+
+            val statusLine = when {
+                VolumeController.isCalibratingNow -> VolumeController.calibrationStatusText.ifBlank {
+                    AppStrings.tr("Выполняется сканирование служб (+1 / −1)...", "Scanning services (+1 / −1)...")
+                }
+                SettingsStore.learnedVolumeSource.isNotBlank() -> AppStrings.tr(
+                    "Найдено: ${SettingsStore.learnedVolumeSource} (шкала 0..$maxSystemVol)",
+                    "Found: ${SettingsStore.learnedVolumeSource} (scale 0..$maxSystemVol)"
+                )
+                else -> AppStrings.tr(
+                    "Нажмите авто-сканирование для поиска канала громкости и цифр ГУ (0..$maxSystemVol)",
+                    "Tap auto-scan to detect head-unit volume channel & digits (0..$maxSystemVol)"
+                )
+            }
+
+            Text(
+                text = statusLine,
+                color = if (VolumeController.isCalibratingNow) style.accentAmber else style.accentGreen,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium
+            )
 
             Button(
                 onClick = {
@@ -284,9 +306,9 @@ fun AudioSettingsTab(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = if (VolumeController.isCalibratingNow) {
-                        AppStrings.tr("Идёт калибровка (+1 / −1)...", "Calibrating (+1 / −1)...")
+                        AppStrings.tr("Идёт сканирование служб ГУ...", "Scanning Head-Unit Services...")
                     } else {
-                        AppStrings.tr("Авто-калибровка громкости (+1 / −1 и сверка)", "Auto-Calibrate Volume (+1 / −1 Sync)")
+                        AppStrings.tr("Авто-сканирование и синхронизация (+1 / −1)", "Auto-Scan & Sync Volume (+1 / −1)")
                     },
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
