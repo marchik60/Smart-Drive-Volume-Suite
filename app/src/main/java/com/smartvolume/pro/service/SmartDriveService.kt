@@ -184,12 +184,12 @@ class SmartDriveService : Service() {
     private val systemVolumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
-            if (action == "android.media.VOLUME_CHANGED_ACTION" ||
-                action == "com.fyt.systemui.action.VOLUME_CHANGED" ||
-                action == "com.syu.ms.action.VOLUME_CHANGED" ||
-                action == "com.syu.ms.VOLUME_CHANGED" ||
-                action == "com.dudu.action.VOLUME_CHANGED" ||
-                action == "com.android.systemui.volume.VOLUME_CHANGED"
+            val upper = action.uppercase(Locale.US)
+            if (upper.contains("VOLUME") ||
+                upper.contains("MUTE") ||
+                upper.contains("SYU") ||
+                upper.contains("FYT") ||
+                upper.contains("DUDU")
             ) {
                 if (action == "android.media.VOLUME_CHANGED_ACTION") {
                     val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
@@ -682,16 +682,21 @@ class SmartDriveService : Service() {
             }
         }
         runCatching {
-            contentResolver.registerContentObserver(
-                Settings.System.getUriFor("volume_music"),
-                false,
-                volumeObserver!!
-            )
-            contentResolver.registerContentObserver(
-                Settings.System.getUriFor("volume_music_speaker"),
-                false,
-                volumeObserver!!
-            )
+            listOf(
+                "volume_music",
+                "volume_music_speaker",
+                "persist.fyt.volume",
+                "sys.fyt.volume",
+                "fyt_volume_music",
+                "syu_volume_music",
+                "dudu_volume_music"
+            ).forEach { key ->
+                contentResolver.registerContentObserver(
+                    Settings.System.getUriFor(key),
+                    false,
+                    volumeObserver!!
+                )
+            }
         }
     }
 
