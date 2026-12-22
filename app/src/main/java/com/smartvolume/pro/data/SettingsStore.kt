@@ -25,16 +25,8 @@ enum class VoiceLanguage { AUTO, RU, EN }
 
 enum class AudioControlMethod {
     AUTO,
-    UNIVERSAL_MULTI_PROBE,
     FYT_TEYES_MCU,
-    FYT_MCU_BROADCAST,
-    FYT_ROOT_DIRECT,
-    FYT_SERIAL_SYSFS_ROOT,
-    TOPWAY_TW,
-    QF_ALLWINNER,
-    MTK_MICRONTEK,
     ANDROID_STREAM_MUSIC,
-    ANDROID_ADJUST_STEP,
     ROOT_SERVICE_AUDIO
 }
 
@@ -125,8 +117,8 @@ object SettingsStore {
     val resolvedAudioMethod: AudioControlMethod
         get() = when (audioControlMethod) {
             AudioControlMethod.AUTO ->
-                if (HardwareInfo.isHeadUnit()) AudioControlMethod.UNIVERSAL_MULTI_PROBE
-                else AudioControlMethod.ANDROID_STREAM_MUSIC
+                if (HardwareInfo.isTeyesHeadUnit()) AudioControlMethod.FYT_TEYES_MCU
+                else AudioControlMethod.AUTO
             else -> audioControlMethod
         }
 
@@ -638,10 +630,12 @@ object SettingsStore {
 
         val savedMethodRaw = p.getString("audioControlMethod", AudioControlMethod.AUTO.name) ?: AudioControlMethod.AUTO.name
         audioControlMethod = when (savedMethodRaw) {
-            "STANDARD_MEDIA" -> AudioControlMethod.ANDROID_STREAM_MUSIC
-            "TYES_MCU_DIRECT" -> AudioControlMethod.FYT_TEYES_MCU
-            "ROOT_CMD_MEDIA" -> AudioControlMethod.ROOT_SERVICE_AUDIO
-            else -> runCatching { AudioControlMethod.valueOf(savedMethodRaw) }.getOrDefault(AudioControlMethod.AUTO)
+            "FYT_TEYES_MCU", "TYES_MCU_DIRECT", "FYT_MCU_BROADCAST",
+            "FYT_ROOT_DIRECT", "FYT_SERIAL_SYSFS_ROOT", "TOPWAY_TW",
+            "QF_ALLWINNER", "MTK_MICRONTEK" -> AudioControlMethod.FYT_TEYES_MCU
+            "ANDROID_STREAM_MUSIC", "STANDARD_MEDIA", "ANDROID_ADJUST_STEP" -> AudioControlMethod.ANDROID_STREAM_MUSIC
+            "ROOT_SERVICE_AUDIO", "ROOT_CMD_MEDIA" -> AudioControlMethod.ROOT_SERVICE_AUDIO
+            else -> AudioControlMethod.AUTO
         }
 
         learnedVolumeSource = p.getString("learnedVolumeSource", "") ?: ""
