@@ -230,6 +230,14 @@ fun AudioSettingsTab(
                     FilterChip(
                         selected = SettingsStore.audioControlMethod == method && localTick >= 0,
                         onClick = {
+                            VolumeController.resetLearnedAudioSync(context)
+                            SettingsStore.audioControlMethod = method
+                            val resolvedMax = VolumeController.getMaxVolumeSteps(context)
+                            SettingsStore.maxVolumeSteps = resolvedMax
+                            val currentVol = VolumeController.readCurrentSystemVolume(context).coerceIn(0, resolvedMax)
+                            SettingsStore.currentDisplayVolume = currentVol
+                            SettingsStore.baseVolume = (currentVol - SettingsStore.currentVolumeBoost).coerceIn(0, resolvedMax)
+                            SettingsStore.save(context)
                             applyAudioControlMethod(context, method)
                             localTick++
                             onUiChanged()
