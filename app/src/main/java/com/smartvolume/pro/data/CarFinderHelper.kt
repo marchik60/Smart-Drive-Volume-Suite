@@ -21,17 +21,60 @@ import java.util.Locale
 
 object CarFinderHelper {
 
-    /**
-     * Проверяет, активно ли сейчас Bluetooth-подключение к головному устройству автомобиля.
-     */
-    @SuppressLint("MissingPermission")
-    fun isTargetCarBluetoothConnected(context: Context): Boolean {
-        if (SettingsStore.isCarConnected) return true
+    @Volatile
+    private var headsetProxy: BluetoothProfile? = null
 
+    @Volatile
+    private var a2dpProxy: BluetoothProfile? = null
+
+    @SuppressLint("MissingPermission")
+    fun initBluetoothProxies(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) {
-            return false
+            return
+        }
+        val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return
+        val adapter = btManager.adapter ?: return
+        if (!adapter.isEnabled) return
+
+        val listener = object : BluetoothProfile.ServiceListener {
+            override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                if (profile == BluetoothProfile.HEADSET) headsetProxy = proxy
+                if (profile == BluetoothProfile.A2DP) a2dpProxy = proxy
+            }
+
+            override fun onServiceDisconnected(profile: Int) {
+                if (profile == BluetoothProfile.HEADSET) headsetProxy = null
+                if (profile == BluetoothProfile.A2DP) a2dpProxy = null
+            }
+        }
+        runCatching { adapter.getProfileProxy(context.applicationContext, listener, BluetoothProfile.HEADSET) }
+        runCatching { adapter.getProfileProxy(context.applicationContext, listener, BluetoothProfile.A2DP) }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun matchesConfiguredCarDevice(device: BluetoothDevice?): Boolean {
+        if (device == null) return false
+        val targetAddr = SettingsStore.targetCarBtAddress.trim()
+        val targetName = SettingsStore.carBluetoothName.trim()
+
+        val devAddr = device.address.orEmpty()
+        val devName = runCatching { device.name }.getOrNull().orEmpty()
+
+        return when {
+            targetAddr.isNotBlank() -> devAddr.equals(targetAddr, ignoreCase = true)
+            targetName.isNotBlank() -> devName.equals(targetName, ignoreCase = true)
+            else -> SettingsStore.isCarConnected || isLikelyCarHeadUnitName(devName)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun isCarBluetoothActive(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return SettingsStore.isCarConnected
         }
 
         val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -41,6 +84,17 @@ object CarFinderHelper {
         val targetAddr = SettingsStore.targetCarBtAddress.trim()
         val targetName = SettingsStore.carBluetoothName.trim()
 
+        val connectedFromProxies = listOfNotNull(headsetProxy, a2dpProxy)
+            .flatMap { runCatching { it.connectedDevices }.getOrNull().orEmpty() }
+
+        if (connectedFromProxies.isNotEmpty()) {
+            return when {
+                targetAddr.isNotBlank() -> connectedFromProxies.any { it.address.equals(targetAddr, ignoreCase = true) }
+                targetName.isNotBlank() -> connectedFromProxies.any { (it.name ?: "").equals(targetName, ignoreCase = true) }
+                else -> true
+            }
+        }
+
         val profiles = listOf(BluetoothProfile.HEADSET, BluetoothProfile.A2DP)
         val anyProfileConnected = profiles.any { profile ->
             runCatching { adapter.getProfileConnectionState(profile) }.getOrDefault(BluetoothProfile.STATE_DISCONNECTED) ==
@@ -49,41 +103,29 @@ object CarFinderHelper {
         if (!anyProfileConnected) return false
 
         val bonded = runCatching { adapter.bondedDevices }.getOrNull().orEmpty()
-        if (targetAddr.isNotBlank()) {
-            return bonded.any { it.address.equals(targetAddr, ignoreCase = true) }
+        return when {
+            targetAddr.isNotBlank() -> bonded.any { it.address.equals(targetAddr, ignoreCase = true) }
+            targetName.isNotBlank() -> bonded.any { (it.name ?: "").equals(targetName, ignoreCase = true) }
+            else -> true
         }
-        if (targetName.isNotBlank()) {
-            return bonded.any { (it.name ?: "").equals(targetName, ignoreCase = true) }
-        }
-        return true
     }
 
-    /**
-     * Вызывается из BroadcastReceiver при отключении Bluetooth-устройства.
-     * Если отключилось ГУ автомобиля и включено автосохранение парковки — фиксирует GPS-точку.
-     */
-    @SuppressLint("MissingPermission")
-    fun onBluetoothDeviceDisconnected(context: Context, device: BluetoothDevice?) {
-        val targetAddr = SettingsStore.targetCarBtAddress.trim()
-        val targetName = SettingsStore.carBluetoothName.trim()
+    fun isTargetCarBluetoothConnected(context: Context): Boolean = isCarBluetoothActive(context)
 
-        val devAddr = device?.address.orEmpty()
-        val devName = runCatching { device?.name }.getOrNull().orEmpty()
-
-        val matchesConfiguredCar = when {
-            targetAddr.isNotBlank() -> devAddr.equals(targetAddr, ignoreCase = true)
-            targetName.isNotBlank() -> devName.equals(targetName, ignoreCase = true)
-            else -> SettingsStore.isCarConnected || isLikelyCarHeadUnitName(devName)
-        }
-
-        if (!matchesConfiguredCar) return
-
+    fun saveLastCarLocationOnDisconnect(context: Context, deviceName: String? = null) {
         SettingsStore.isCarConnected = false
         if (SettingsStore.autoParkingSaveEnabled) {
             val saved = saveCurrentParkingLocation(context, isAuto = true)
-            AppLog.i("PARKING", "BT отключён ($devName / $devAddr) → автосохранение парковки: $saved")
+            AppLog.i("PARKING", "BT отключён (${deviceName.orEmpty()}) → автосохранение парковки: $saved")
         }
         SettingsStore.save(context)
+    }
+
+    @SuppressLint("MissingPermission")
+    fun onBluetoothDeviceDisconnected(context: Context, device: BluetoothDevice?) {
+        if (!matchesConfiguredCarDevice(device)) return
+        val devName = runCatching { device?.name }.getOrNull()
+        saveLastCarLocationOnDisconnect(context, devName)
     }
 
     private fun isLikelyCarHeadUnitName(name: String): Boolean {
@@ -97,9 +139,6 @@ object CarFinderHelper {
         return keywords.any { low.contains(it) }
     }
 
-    /**
-     * Ручное сохранение текущей геопозиции автомобиля по нажатию кнопки в карточке.
-     */
     fun saveCurrentSpotManually(context: Context, onComplete: ((Boolean) -> Unit)? = null) {
         val ok = saveCurrentParkingLocation(context, isAuto = false)
         if (!ok) {
@@ -121,9 +160,6 @@ object CarFinderHelper {
         onComplete?.invoke(ok)
     }
 
-    /**
-     * Сохраняет текущие координаты (из телеметрии SettingsStore или системного LocationManager).
-     */
     @SuppressLint("MissingPermission")
     fun saveCurrentParkingLocation(context: Context, isAuto: Boolean = false): Boolean {
         var lat = SettingsStore.lastLatitude ?: 0.0
@@ -202,9 +238,21 @@ object CarFinderHelper {
         }
     }
 
-    /**
-     * Строит пешеходный или автомобильный маршрут до сохранённой точки парковки.
-     */
+    fun findMyCar(context: Context): Boolean {
+        val launched = navigateToParkedCar(context)
+        if (!launched) {
+            Toast.makeText(
+                context,
+                AppStrings.tr(
+                    "Координаты парковки не найдены",
+                    "Saved parking spot not found"
+                ),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        return launched
+    }
+
     fun navigateToParkedCar(context: Context): Boolean {
         if (!hasSavedSpot()) return false
         val lat = SettingsStore.parkedLatitude
