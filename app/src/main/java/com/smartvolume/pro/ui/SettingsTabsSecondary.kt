@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,9 +25,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -54,6 +58,8 @@ import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.BackupManager
 import com.smartvolume.pro.data.CarFinderHelper
+import com.smartvolume.pro.data.DashboardWallpaperMode
+import com.smartvolume.pro.data.LiveWallpaperPreset
 import com.smartvolume.pro.data.ProLicenseManager
 import com.smartvolume.pro.data.ScreenOrientationMode
 import com.smartvolume.pro.data.SettingsStore
@@ -811,6 +817,26 @@ fun SystemBackupSettingsTab(
         mutableStateOf(SettingsStore.autoStartOnBoot)
     }
 
+    val pickWallpaperLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val savedPath = WallpaperStorageHelper.importImageFromUri(context, uri)
+            if (!savedPath.isNullOrBlank()) {
+                SettingsStore.customWallpaperPath = savedPath
+                SettingsStore.dashboardWallpaperMode = DashboardWallpaperMode.CUSTOM_IMAGE
+                SettingsStore.save(context)
+                onThemeUpdated()
+                localTick++
+                onUiChanged()
+            }
+        }
+    }
+
+    var dimPercent by remember(SettingsStore.wallpaperDimAlpha) {
+        mutableIntStateOf((SettingsStore.wallpaperDimAlpha * 100f).roundToInt())
+    }
+
     Text(
         text = AppStrings.tr("Тема оформления", "Theme Schedule"),
         color = style.textPrimary,
@@ -859,6 +885,172 @@ fun SystemBackupSettingsTab(
             onThemeUpdated()
             localTick++
             onUiChanged()
+        }
+    }
+
+    // Обои и живые обои главного экрана
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = style.cardBorder.copy(alpha = 0.22f),
+        border = BorderStroke(1.dp, style.cardBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Wallpaper,
+                    contentDescription = null,
+                    tint = style.accentBlue,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = AppStrings.tr(
+                        "Обои и живые обои главного экрана",
+                        "Home Screen & Live Wallpapers"
+                    ),
+                    color = style.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    DashboardWallpaperMode.DEFAULT to AppStrings.tr("Стандарт", "Default"),
+                    DashboardWallpaperMode.CUSTOM_IMAGE to AppStrings.tr("Фото из галереи", "Gallery Photo"),
+                    DashboardWallpaperMode.BUILT_IN_LIVE to AppStrings.tr("Живые (встроенные)", "Built-in Live"),
+                    DashboardWallpaperMode.SYSTEM_LIVE to AppStrings.tr("Живые обои ГУ / Android", "System Live Wallpaper")
+                ).forEach { (wMode, label) ->
+                    FilterChip(
+                        selected = SettingsStore.dashboardWallpaperMode == wMode && localTick >= 0,
+                        onClick = {
+                            if (wMode == DashboardWallpaperMode.CUSTOM_IMAGE && SettingsStore.customWallpaperPath.isBlank()) {
+                                pickWallpaperLauncher.launch("image/*")
+                            } else {
+                                SettingsStore.dashboardWallpaperMode = wMode
+                                SettingsStore.save(context)
+                                onThemeUpdated()
+                                localTick++
+                                onUiChanged()
+                            }
+                        },
+                        colors = chipColors,
+                        label = { Text(label, fontSize = 12.sp) }
+                    )
+                }
+            }
+
+            if (SettingsStore.dashboardWallpaperMode == DashboardWallpaperMode.CUSTOM_IMAGE && localTick >= 0) {
+                OutlinedButton(
+                    onClick = { pickWallpaperLauncher.launch("image/*") },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Image,
+                        contentDescription = null,
+                        tint = style.accentBlue,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = AppStrings.tr(
+                            "  Выбрать другое изображение из галереи",
+                            "  Choose Another Image from Gallery"
+                        ),
+                        color = style.accentBlue,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            if (SettingsStore.dashboardWallpaperMode == DashboardWallpaperMode.BUILT_IN_LIVE && localTick >= 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        LiveWallpaperPreset.AURORA_WAVE to AppStrings.tr("Авто-волна", "Aurora Wave"),
+                        LiveWallpaperPreset.CYBER_HORIZON to AppStrings.tr("Неоновый горизонт", "Cyber Horizon"),
+                        LiveWallpaperPreset.STARFIELD_DRIVE to AppStrings.tr("Звёздная трасса", "Starfield Drive")
+                    ).forEach { (preset, label) ->
+                        FilterChip(
+                            selected = SettingsStore.liveWallpaperPreset == preset && localTick >= 0,
+                            onClick = {
+                                SettingsStore.liveWallpaperPreset = preset
+                                SettingsStore.save(context)
+                                onThemeUpdated()
+                                localTick++
+                                onUiChanged()
+                            },
+                            colors = chipColors,
+                            label = { Text(label, fontSize = 11.5.sp) }
+                        )
+                    }
+                }
+            }
+
+            if (SettingsStore.dashboardWallpaperMode == DashboardWallpaperMode.SYSTEM_LIVE && localTick >= 0) {
+                Text(
+                    text = AppStrings.tr(
+                        "Окно приложения становится прозрачным и отображает установленные в системе живые обои (DUDU OS, Wallpaper Engine, Muzei и др.).",
+                        "App window becomes transparent to display system live wallpapers (DUDU OS, Wallpaper Engine, Muzei, etc.)."
+                    ),
+                    color = style.textSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp
+                )
+                OutlinedButton(
+                    onClick = { WallpaperStorageHelper.openSystemLiveWallpaperPicker(context) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = AppStrings.tr(
+                            "Выбрать системные живые обои Android",
+                            "Open System Live Wallpaper Picker"
+                        ),
+                        color = style.accentBlue,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            if (SettingsStore.dashboardWallpaperMode != DashboardWallpaperMode.DEFAULT && localTick >= 0) {
+                Text(
+                    text = AppStrings.tr(
+                        "Затемнение фона для читаемости карточек: $dimPercent%",
+                        "Background Dimming for Readability: $dimPercent%"
+                    ),
+                    color = style.textSecondary,
+                    fontSize = 12.sp
+                )
+                Slider(
+                    value = dimPercent.toFloat(),
+                    onValueChange = { raw ->
+                        val next = raw.roundToInt().coerceIn(0, 85)
+                        dimPercent = next
+                        SettingsStore.wallpaperDimAlpha = next / 100f
+                    },
+                    onValueChangeFinished = {
+                        SettingsStore.save(context)
+                        onThemeUpdated()
+                        localTick++
+                        onUiChanged()
+                    },
+                    valueRange = 0f..85f
+                )
+            }
         }
     }
 
