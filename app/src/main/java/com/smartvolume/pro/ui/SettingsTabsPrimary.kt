@@ -100,8 +100,16 @@ fun AudioSettingsTab(
     val chipColors = style.chipColors()
     var localTick by remember { mutableIntStateOf(0) }
 
-    val maxSystemVol = remember(localTick, SettingsStore.maxVolumeSteps, SettingsStore.audioControlMethod) {
-        VolumeController.getMaxVolumeSteps(context).coerceAtLeast(15)
+    val maxSystemVol = remember(
+        localTick,
+        SettingsStore.maxVolumeSteps,
+        SettingsStore.audioControlMethod,
+        SettingsStore.learnedVolumeSource
+    ) {
+        maxOf(
+            VolumeController.getMaxVolumeSteps(context),
+            SettingsStore.maxVolumeSteps
+        ).coerceAtLeast(15)
     }
     var baseVol by remember(SettingsStore.baseVolume, maxSystemVol) {
         mutableIntStateOf(SettingsStore.baseVolume.coerceIn(0, maxSystemVol))
