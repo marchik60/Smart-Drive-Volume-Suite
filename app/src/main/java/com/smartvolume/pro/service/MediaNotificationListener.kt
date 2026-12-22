@@ -16,7 +16,6 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.smartvolume.pro.data.AppLog
-import com.smartvolume.pro.data.DashboardLayoutManager
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
 
@@ -107,13 +106,12 @@ class MediaNotificationListener : NotificationListenerService() {
         // 1. Перехват подсказок навигатора для встроенного HUD-виджета
         if (isNavigatorPackage(pkg)) {
             if (effectiveTitle.isNotBlank() || bodyText.isNotBlank()) {
-                DashboardLayoutManager.updateNavigationHudFromNotification(
-                    packageName = pkg,
-                    appName = resolveNavigatorDisplayName(pkg),
-                    title = effectiveTitle,
-                    text = bodyText,
-                    subText = rawSubText.ifBlank { rawInfoText }
-                )
+                activeNavPackage = pkg
+                SettingsStore.activeNavInstruction = listOf(effectiveTitle, bodyText)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" — ")
+                SettingsStore.activeNavDistance = rawSubText.ifBlank { rawInfoText }
+                SettingsStore.hasActiveNavigation = true
             }
             return
         }
@@ -163,8 +161,11 @@ class MediaNotificationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName?.lowercase().orEmpty()
-        if (isNavigatorPackage(pkg) && DashboardLayoutManager.navHud.packageName == pkg) {
-            DashboardLayoutManager.clearNavigationHud()
+        if (isNavigatorPackage(pkg) && activeNavPackage == pkg) {
+            activeNavPackage = ""
+            SettingsStore.activeNavInstruction = ""
+            SettingsStore.activeNavDistance = ""
+            SettingsStore.hasActiveNavigation = false
         }
     }
 
@@ -189,18 +190,6 @@ class MediaNotificationListener : NotificationListenerService() {
             "com.waze",
             "com.navitel"
         ) || pkg.contains("yandexnavi") || pkg.contains("yandexmaps") || pkg.contains("dgismobile")
-    }
-
-    private fun resolveNavigatorDisplayName(pkg: String): String {
-        return when {
-            pkg.contains("yandexnavi") -> "Яндекс Навигатор"
-            pkg.contains("yandexmaps") -> "Яндекс Карты"
-            pkg.contains("dgismobile") -> "2ГИС"
-            pkg.contains("google") -> "Google Карты"
-            pkg.contains("waze") -> "Waze"
-            pkg.contains("navitel") -> "Навител"
-            else -> "Навигатор"
-        }
     }
 
     private fun isSupportedMessengerPackage(pkg: String): Boolean {
@@ -273,6 +262,9 @@ class MediaNotificationListener : NotificationListenerService() {
     companion object {
         @Volatile
         var isConnected: Boolean = false
+
+        @Volatile
+        var activeNavPackage: String = ""
 
         @Volatile
         var lastMessengerSession: ActiveMessengerReplySession? = null
