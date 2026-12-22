@@ -1,10 +1,15 @@
 package com.smartvolume.pro.data
 
-import android.content.Context
+import android.app.ActivityOptions
 import android.appwidget.AppWidgetHost
+import android.content.Context
+import android.content.Intent
+import android.graphics.Rect
+import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
@@ -28,10 +33,25 @@ enum class DashboardBlockType {
     APP_WINDOW
 }
 
+data class InstalledAppEntry(
+    val packageName: String,
+    val label: String
+)
+
+data class NavHudState(
+    val active: Boolean = false,
+    val maneuverArrow: String = "⬆️",
+    val distanceText: String = "",
+    val etaText: String = "",
+    val instructionText: String = "",
+    val appName: String = ""
+)
+
 data class DashboardBlockItem(
     val id: String,
     val type: DashboardBlockType,
     val title: String = "",
+    val customTitle: String = "",
     val packageName: String = "",
     val appWidgetId: Int = -1,
     val freeX: Float = 16f,
@@ -41,15 +61,34 @@ data class DashboardBlockItem(
     val savedWidthDp: Float = 340f,
     val savedHeightDp: Float = 240f,
     val isMinimized: Boolean = false
-)
+) {
+    fun resolveTitle(): String {
+        return customTitle.ifBlank { title }.ifBlank {
+            packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+        }
+    }
+}
 
 object DashboardLayoutManager {
     const val APP_WIDGET_HOST_ID = 4096
 
     val blocks = mutableStateListOf<DashboardBlockItem>()
     var layoutRevision by mutableIntStateOf(0)
+    var navHud by mutableStateOf(NavHudState())
 
     private var loaded = false
+
+    fun updateNavHud(state: NavHudState) {
+        navHud = state
+        layoutRevision++
+    }
+
+    fun clearNavHud() {
+        if (navHud.active) {
+            navHud = NavHudState()
+            layoutRevision++
+        }
+    }
 
     fun ensureLoaded() {
         if (loaded && blocks.isNotEmpty()) return
@@ -173,6 +212,7 @@ object DashboardLayoutManager {
                 id = "widget_${appWidgetId}_${System.currentTimeMillis()}",
                 type = DashboardBlockType.ANDROID_WIDGET,
                 title = label,
+                customTitle = label,
                 appWidgetId = appWidgetId,
                 freeX = 24f,
                 freeY = 24f,
@@ -194,6 +234,7 @@ object DashboardLayoutManager {
                 id = "appwin_${packageName}_${System.currentTimeMillis()}",
                 type = DashboardBlockType.APP_WINDOW,
                 title = label,
+                customTitle = label,
                 packageName = packageName,
                 freeX = 24f,
                 freeY = 24f,
@@ -204,6 +245,8 @@ object DashboardLayoutManager {
                 isMinimized = false
             )
         )
+        SettingsStore.dashboardLayoutMode = DashboardLayoutMode.FREEFORM
+        SettingsStore.dashboardGridColumns = 0
         commitAndSave(context)
     }
 
@@ -250,10 +293,6 @@ object DashboardLayoutManager {
         )
     }
 
-    /**
-     * Сворачивает или разворачивает оконное приложение, гарантированно возвращая его
-     * в исходную сохранённую геометрию (savedWidthDp x savedHeightDp).
-     */
     fun setAppWindowMinimized(context: Context, blockId: String, minimized: Boolean) {
         val idx = blocks.indexOfFirst { it.id == blockId }
         if (idx < 0) return
@@ -287,6 +326,151 @@ object DashboardLayoutManager {
         commitAndSave(context)
     }
 
+    /**
+     * Возвращает список всех запускаемых приложений для выбора окна.
+     */
+    fun getLaunchableApps(context: Context): List<InstalledAppEntry> {
+        val pm = context.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val resolveInfos = runCatching {
+            pm.queryIntentActivities(mainIntent, 0)
+        }.getOrDefault(emptyList())
+
+        val seen = HashSet<String>()
+        val result = ArrayList<InstalledAppEntry>()
+        for (ri in resolveInfos) {
+            val pkg = ri.activityInfo?.packageName ?: continue
+            if (pkg == context.packageName || !seen.add(pkg)) continue
+            val label = runCatching { ri.loadLabel(pm).toString().trim() }
+                .getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+                ?: pkg
+            result.add(InstalledAppEntry(pkg, label))
+        }
+        return result.sortedBy { it.label.lowercase() }
+    }
+
+    /**
+     * Запускает приложение в точных экранных координатах рамки (Freeform bounds) без Root.
+     * На прошивках FYT / Teyes CC3 с ограничением на Freeform автоматически делает откат в Split-Screen.
+     */
+    fun launchAppInFrameBounds(context: Context, packageName: String, boundsPx: Rect): Boolean {
+        if (packageName.isBlank()) return false
+        val pm = context.packageManager
+        val baseIntent = pm.getLaunchIntentForPackage(packageName) ?: return false
+
+        // Попытка 1: Freeform-окно по координатам рамки (Android 7.0+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && boundsPx.width() >= 80 && boundsPx.height() >= 80) {
+            val freeformIntent = Intent(baseIntent).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                )
+            }
+            val startedFreeform = runCatching {
+                val opts = ActivityOptions.makeBasic()
+                opts.setLaunchBounds(boundsPx)
+                runCatching {
+                    // WINDOWING_MODE_FREEFORM = 5 в AOSP WindowConfiguration
+                    val method = ActivityOptions::class.java.getMethod(
+                        "setLaunchWindowingMode",
+                        Int::class.javaPrimitiveType
+                    )
+                    method.invoke(opts, 5)
+                }
+                context.startActivity(freeformIntent, opts.toBundle())
+                true
+            }.getOrDefault(false)
+            if (startedFreeform) return true
+        }
+
+        // Попытка 2: Split-Screen рядом (работает на большинстве ГУ без Root)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val splitIntent = Intent(baseIntent).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                )
+            }
+            val startedSplit = runCatching {
+                val opts = ActivityOptions.makeBasic()
+                runCatching {
+                    // WINDOWING_MODE_SPLIT_SCREEN_PRIMARY / SECONDARY = 3
+                    val method = ActivityOptions::class.java.getMethod(
+                        "setLaunchWindowingMode",
+                        Int::class.javaPrimitiveType
+                    )
+                    method.invoke(opts, 3)
+                }
+                context.startActivity(splitIntent, opts.toBundle())
+                true
+            }.getOrDefault(false)
+            if (startedSplit) return true
+        }
+
+        // Попытка 3: Обычный запуск поверх
+        val fallbackIntent = Intent(baseIntent).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(fallbackIntent)
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Запускает выбранный навигатор в режиме FULLSCREEN, SPLIT или OVERLAY_POPUP.
+     */
+    fun launchNavigatorWindow(
+        context: Context,
+        openMode: String = SettingsStore.navigatorWindowOpenMode
+    ): Boolean {
+        val preferred = SettingsStore.preferredNavigatorPackage
+        val candidates = listOf(
+            preferred,
+            "ru.yandex.yandexnavi",
+            "ru.yandex.yandexmaps",
+            "ru.dublgis.dgismobile",
+            "com.google.android.apps.maps"
+        ).distinct().filter { it.isNotBlank() }
+
+        val targetPkg = candidates.firstOrNull { pkg ->
+            context.packageManager.getLaunchIntentForPackage(pkg) != null
+        } ?: return false
+
+        val metrics = context.resources.displayMetrics
+        val screenW = metrics.widthPixels
+        val screenH = metrics.heightPixels
+
+        return when (openMode) {
+            "OVERLAY_POPUP" -> {
+                val popupRect = Rect(
+                    (screenW * 0.42f).toInt(),
+                    (screenH * 0.08f).toInt(),
+                    (screenW * 0.97f).toInt(),
+                    (screenH * 0.88f).toInt()
+                )
+                launchAppInFrameBounds(context, targetPkg, popupRect)
+            }
+            "SPLIT" -> {
+                val halfRect = Rect(screenW / 2, 0, screenW, screenH)
+                launchAppInFrameBounds(context, targetPkg, halfRect)
+            }
+            else -> {
+                val launch = context.packageManager.getLaunchIntentForPackage(targetPkg) ?: return false
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                runCatching {
+                    context.startActivity(launch)
+                    true
+                }.getOrDefault(false)
+            }
+        }
+    }
+
     private fun commitAndSave(context: Context) {
         layoutRevision++
         SettingsStore.dashboardBlocksSerialized = serializeBlocks()
@@ -300,6 +484,7 @@ object DashboardLayoutManager {
                 put("id", b.id)
                 put("type", b.type.name)
                 put("title", b.title)
+                put("customTitle", b.customTitle)
                 put("packageName", b.packageName)
                 put("appWidgetId", b.appWidgetId)
                 put("freeX", b.freeX.toDouble())
@@ -329,11 +514,14 @@ object DashboardLayoutManager {
                 val sw = obj.optDouble("savedWidthDp", fw.toDouble()).toFloat().coerceIn(240f, 960f)
                 val sh = obj.optDouble("savedHeightDp", maxOf(fh, 240f).toDouble()).toFloat().coerceIn(180f, 760f)
                 val minimized = obj.optBoolean("isMinimized", false)
+                val title = obj.optString("title", "")
+                val customTitle = obj.optString("customTitle", title)
                 list.add(
                     DashboardBlockItem(
                         id = obj.optString("id", "blk_$i"),
                         type = type,
-                        title = obj.optString("title", ""),
+                        title = title,
+                        customTitle = customTitle,
                         packageName = obj.optString("packageName", ""),
                         appWidgetId = obj.optInt("appWidgetId", -1),
                         freeX = obj.optDouble("freeX", 16.0).toFloat().coerceAtLeast(0f),
