@@ -52,6 +52,7 @@ import com.smartvolume.pro.data.PresetMode
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.SnapAnchor
 import com.smartvolume.pro.data.SpeedSourceMode
+import com.smartvolume.pro.pro.ProDriveFeaturesManager
 import com.smartvolume.pro.service.MediaNotificationListener
 import kotlin.math.roundToInt
 
@@ -664,13 +665,13 @@ fun VoiceSettingsTab(
         Text(
             text = if (notifGranted) {
                 AppStrings.tr(
-                    "Доступ к уведомлениям (Треки / Навигатор HUD): ВКЛ",
-                    "Notification Access (Tracks / Nav HUD): ON"
+                    "Доступ к уведомлениям (Треки / Навигатор HUD / Сообщения): ВКЛ",
+                    "Notification Access (Tracks / Nav HUD / Messages): ON"
                 )
             } else {
                 AppStrings.tr(
-                    "Включить доступ к уведомлениям (для треков и HUD)",
-                    "Enable Notification Access (for Tracks & HUD)"
+                    "Включить доступ к уведомлениям (для треков, HUD и сообщений)",
+                    "Enable Notification Access (for Tracks, HUD & Messages)"
                 )
             },
             color = if (notifGranted) style.accentGreen else style.accentAmber,
@@ -699,6 +700,106 @@ fun VoiceSettingsTab(
         }
     }
 
+    if (isPro && SettingsStore.playerCarouselEnabled && localTick >= 0) {
+        val availableApps = remember(localTick) {
+            ProDriveFeaturesManager.getInstalledAudioAppsForCarousel(context)
+        }
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = style.cardBorder.copy(alpha = 0.20f),
+            border = BorderStroke(1.dp, style.cardBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val countText = if (SettingsStore.playerCarouselPackages.isEmpty()) {
+                        AppStrings.tr("все", "all")
+                    } else {
+                        SettingsStore.playerCarouselPackages.size.toString()
+                    }
+                    Text(
+                        text = AppStrings.tr(
+                            "Приложения в карусели ($countText):",
+                            "Carousel Apps ($countText):"
+                        ),
+                        color = style.textPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            ProDriveFeaturesManager.switchPlayerCarousel(context, null)
+                        }
+                    ) {
+                        Text(
+                            text = AppStrings.tr("Следующий ▶", "Next ▶"),
+                            color = style.accentBlue,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                if (availableApps.isEmpty()) {
+                    Text(
+                        text = AppStrings.tr(
+                            "Установленные плееры и радио не найдены",
+                            "No installed media or radio apps found"
+                        ),
+                        color = style.textSecondary,
+                        fontSize = 11.sp
+                    )
+                } else {
+                    Text(
+                        text = AppStrings.tr(
+                            "Отметьте нужные плееры и радио (если ничего не выбрано — листаются все):",
+                            "Select media & radio apps to cycle (if none selected, all are cycled):"
+                        ),
+                        color = style.textSecondary,
+                        fontSize = 11.sp
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        availableApps.forEach { app ->
+                            val isSelected = app.packageName in SettingsStore.playerCarouselPackages
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    val updated = SettingsStore.playerCarouselPackages.toMutableList()
+                                    if (isSelected) {
+                                        updated.remove(app.packageName)
+                                    } else {
+                                        updated.add(app.packageName)
+                                    }
+                                    SettingsStore.playerCarouselPackages = updated
+                                    SettingsStore.save(context)
+                                    localTick++
+                                },
+                                colors = chipColors,
+                                label = {
+                                    Text(
+                                        text = if (app.isRadio) "📻 ${app.label}" else "🎵 ${app.label}",
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = style.cardBorder.copy(alpha = 0.22f),
@@ -720,12 +821,14 @@ fun VoiceSettingsTab(
                 text = AppStrings.tr(
                     "• «$w, громче / тише / звук 12 / без звука»\n" +
                         "• «$w, следующий трек / пауза / продолжить»\n" +
-                        "• «$w, навигатор / домой / на работу»\n" +
-                        "• «$w, лимит 60 / запиши инцидент / включи запись» [PRO]",
+                        "• «$w, следующий плеер / включи радио» [PRO]\n" +
+                        "• «$w, прочитай / ответь» (ответ на сообщение голосом) [PRO]\n" +
+                        "• «$w, навигатор / домой / лимит 60 / запиши инцидент» [PRO]",
                     "• \"$w, volume up / down / volume 12 / mute\"\n" +
                         "• \"$w, next track / pause / resume\"\n" +
-                        "• \"$w, navigator / go home / go to work\"\n" +
-                        "• \"$w, limit 60 / record incident / start recording\" [PRO]"
+                        "• \"$w, next player / radio\" [PRO]\n" +
+                        "• \"$w, read / reply\" (voice reply to messages) [PRO]\n" +
+                        "• \"$w, navigator / go home / limit 60 / record incident\" [PRO]"
                 ),
                 color = style.textSecondary,
                 fontSize = 11.sp,
