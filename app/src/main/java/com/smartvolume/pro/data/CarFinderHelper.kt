@@ -2,6 +2,7 @@ package com.smartvolume.pro.data
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
@@ -12,318 +13,254 @@ import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
-import android.os.CancellationSignal
-import android.os.Handler
-import android.os.Looper
 import android.widget.Toast
 import androidx.core.content.ContextCompat
-import com.smartvolume.pro.network.HotspotController
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 object CarFinderHelper {
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    /**
+     * Проверяет, активно ли сейчас Bluetooth-подключение к головному устройству автомобиля.
+     */
+    @SuppressLint("MissingPermission")
+    fun isTargetCarBluetoothConnected(context: Context): Boolean {
+        if (SettingsStore.isCarConnected) return true
 
-    @Volatile
-    private var a2dpProxy: BluetoothProfile? = null
-
-    @Volatile
-    private var headsetProxy: BluetoothProfile? = null
-
-    @Volatile
-    private var proxiesInitialized = false
-
-    private val nonCarDeviceKeywords = listOf(
-        "airpods", "buds", "watch", "band", "mi smart", "amazfit",
-        "garmin", "obd", "elm327", "jbl go", "jbl flip", "headset"
-    )
-
-    fun initBluetoothProxies(context: Context) {
-        if (proxiesInitialized) return
-        val appCtx = context.applicationContext
-        val bm = appCtx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return
-        val adapter = bm.adapter ?: return
-        proxiesInitialized = true
-
-        val listener = object : BluetoothProfile.ServiceListener {
-            override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
-                if (profile == BluetoothProfile.A2DP) a2dpProxy = proxy
-                if (profile == BluetoothProfile.HEADSET) headsetProxy = proxy
-                isCarBluetoothActive(appCtx)
-            }
-
-            override fun onServiceDisconnected(profile: Int) {
-                if (profile == BluetoothProfile.A2DP) a2dpProxy = null
-                if (profile == BluetoothProfile.HEADSET) headsetProxy = null
-            }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
         }
 
-        runCatching { adapter.getProfileProxy(appCtx, listener, BluetoothProfile.A2DP) }
-        runCatching { adapter.getProfileProxy(appCtx, listener, BluetoothProfile.HEADSET) }
-    }
+        val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val adapter: BluetoothAdapter = btManager?.adapter ?: return false
+        if (!adapter.isEnabled) return false
 
-    fun matchesConfiguredCarDevice(deviceName: String?, deviceAddress: String?): Boolean {
         val targetAddr = SettingsStore.targetCarBtAddress.trim()
         val targetName = SettingsStore.carBluetoothName.trim()
 
-        if (targetAddr.isNotEmpty() && !deviceAddress.isNullOrBlank()) {
-            return deviceAddress.equals(targetAddr, ignoreCase = true)
+        val profiles = listOf(BluetoothProfile.HEADSET, BluetoothProfile.A2DP)
+        val anyProfileConnected = profiles.any { profile ->
+            runCatching { adapter.getProfileConnectionState(profile) }.getOrDefault(BluetoothProfile.STATE_DISCONNECTED) ==
+                BluetoothProfile.STATE_CONNECTED
         }
-        if (targetName.isNotEmpty()) {
-            return !deviceName.isNullOrBlank() && deviceName.contains(targetName, ignoreCase = true)
-        }
+        if (!anyProfileConnected) return false
 
-        val lowerName = deviceName?.lowercase(Locale.getDefault()).orEmpty()
-        if (lowerName.isNotEmpty() && nonCarDeviceKeywords.any { lowerName.contains(it) }) {
-            return false
+        val bonded = runCatching { adapter.bondedDevices }.getOrNull().orEmpty()
+        if (targetAddr.isNotBlank()) {
+            return bonded.any { it.address.equals(targetAddr, ignoreCase = true) }
+        }
+        if (targetName.isNotBlank()) {
+            return bonded.any { (it.name ?: "").equals(targetName, ignoreCase = true) }
         }
         return true
     }
 
+    /**
+     * Вызывается из BroadcastReceiver при отключении Bluetooth-устройства.
+     * Если отключилось ГУ автомобиля и включено автосохранение парковки — фиксирует GPS-точку.
+     */
     @SuppressLint("MissingPermission")
-    fun isCarBluetoothActive(context: Context): Boolean {
-        initBluetoothProxies(context)
-        if (!HotspotController.hasBluetoothPermission(context)) {
-            return SettingsStore.isCarConnected
+    fun onBluetoothDeviceDisconnected(context: Context, device: BluetoothDevice?) {
+        val targetAddr = SettingsStore.targetCarBtAddress.trim()
+        val targetName = SettingsStore.carBluetoothName.trim()
+
+        val devAddr = device?.address.orEmpty()
+        val devName = runCatching { device?.name }.getOrNull().orEmpty()
+
+        val matchesConfiguredCar = when {
+            targetAddr.isNotBlank() -> devAddr.equals(targetAddr, ignoreCase = true)
+            targetName.isNotBlank() -> devName.equals(targetName, ignoreCase = true)
+            else -> SettingsStore.isCarConnected || isLikelyCarHeadUnitName(devName)
         }
-        return try {
-            val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-            val adapter = bm?.adapter ?: return SettingsStore.isCarConnected
-            if (!adapter.isEnabled) {
-                SettingsStore.isCarConnected = false
-                return false
-            }
 
-            val activeDevices = buildList<BluetoothDevice> {
-                a2dpProxy?.connectedDevices?.let { addAll(it) }
-                headsetProxy?.connectedDevices?.let { addAll(it) }
-            }.distinctBy { it.address }
+        if (!matchesConfiguredCar) return
 
-            if (activeDevices.isNotEmpty()) {
-                val matchedCar = activeDevices.any { matchesConfiguredCarDevice(it.name, it.address) }
-                SettingsStore.isCarConnected = matchedCar
-                return matchedCar
-            }
-
-            val a2dpState = adapter.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED
-            val headsetState = adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED
-            val anyConnected = a2dpState || headsetState
-            val hasFilter = SettingsStore.targetCarBtAddress.isNotBlank() || SettingsStore.carBluetoothName.isNotBlank()
-
-            val active = if (hasFilter) SettingsStore.isCarConnected && anyConnected else anyConnected
-            SettingsStore.isCarConnected = active
-            active
-        } catch (_: Exception) {
-            SettingsStore.isCarConnected
+        SettingsStore.isCarConnected = false
+        if (SettingsStore.autoParkingSaveEnabled) {
+            val saved = saveCurrentParkingLocation(context, isAuto = true)
+            AppLog.i("PARKING", "BT отключён ($devName / $devAddr) → автосохранение парковки: $saved")
         }
+        SettingsStore.save(context)
     }
 
-    fun releaseBluetoothProxies(context: Context) {
-        val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        val adapter = bm?.adapter ?: return
-        a2dpProxy?.let { runCatching { adapter.closeProfileProxy(BluetoothProfile.A2DP, it) } }
-        headsetProxy?.let { runCatching { adapter.closeProfileProxy(BluetoothProfile.HEADSET, it) } }
-        a2dpProxy = null
-        headsetProxy = null
-        proxiesInitialized = false
+    private fun isLikelyCarHeadUnitName(name: String): Boolean {
+        if (name.isBlank()) return false
+        val low = name.lowercase(Locale.ROOT)
+        val keywords = listOf(
+            "car", "teyes", "dudu", "fyt", "bt-", "uconnect", "sync", "mylink",
+            "chevrolet", "cruze", "kia", "hyundai", "toyota", "lada", "vw",
+            "skoda", "renault", "nissan", "mazda", "ford", "honda", "bmw", "audi", "mercedes"
+        )
+        return keywords.any { low.contains(it) }
     }
 
-    fun saveLastCarLocationOnDisconnect(context: Context) {
-        if (HardwareInfo.isHeadUnit()) return
-        val appCtx = context.applicationContext
-        fetchBestAvailableLocation(appCtx) { loc ->
-            val lat = loc?.latitude ?: SettingsStore.lastLatitude
-            val lon = loc?.longitude ?: SettingsStore.lastLongitude
-            if (lat != null && lon != null) {
-                val timeStr = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
+    /**
+     * Ручное сохранение текущей геопозиции автомобиля по нажатию кнопки в карточке.
+     */
+    fun saveCurrentSpotManually(context: Context, onComplete: ((Boolean) -> Unit)? = null) {
+        val ok = saveCurrentParkingLocation(context, isAuto = false)
+        if (!ok) {
+            Toast.makeText(
+                context,
+                AppStrings.tr(
+                    "Нет свежих GPS-координат. Включите геолокацию и повторите.",
+                    "No recent GPS coordinates. Enable location and try again."
+                ),
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            Toast.makeText(
+                context,
+                AppStrings.tr("Место парковки сохранено!", "Parking spot saved!"),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        onComplete?.invoke(ok)
+    }
+
+    /**
+     * Сохраняет текущие координаты (из телеметрии SettingsStore или системного LocationManager).
+     */
+    @SuppressLint("MissingPermission")
+    fun saveCurrentParkingLocation(context: Context, isAuto: Boolean = false): Boolean {
+        var lat = SettingsStore.lastLatitude ?: 0.0
+        var lon = SettingsStore.lastLongitude ?: 0.0
+
+        if (lat == 0.0 || lon == 0.0) {
+            val loc = resolveBestLastKnownLocation(context)
+            if (loc != null) {
+                lat = loc.latitude
+                lon = loc.longitude
                 SettingsStore.lastLatitude = lat
                 SettingsStore.lastLongitude = lon
-                SettingsStore.parkedLat = lat
-                SettingsStore.parkedLon = lon
-                SettingsStore.parkedTime = timeStr
-                SettingsStore.save(appCtx)
-                val coords = String.format(Locale.US, "%.6f, %.6f", lat, lon)
-                SettingsStore.lastParkingStatusText = AppStrings.tr(
-                    "Стоянка сохранена ($timeStr): $coords",
-                    "Parking saved ($timeStr): $coords"
-                )
-                AppLog.i("PARK", "Координаты при отключении BT сохранены: $coords ($timeStr)")
             }
+        }
+
+        if (lat == 0.0 || lon == 0.0) {
+            SettingsStore.lastParkingStatusText = AppStrings.tr(
+                "Координаты GPS не определены",
+                "GPS coordinates unavailable"
+            )
+            return false
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val timeFormatted = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(nowMs))
+
+        SettingsStore.parkedLatitude = lat
+        SettingsStore.parkedLongitude = lon
+        SettingsStore.parkedTimestampMs = nowMs
+        SettingsStore.parkedTime = timeFormatted
+        SettingsStore.lastParkingStatusText = if (isAuto) {
+            AppStrings.tr("Автосохранено в $timeFormatted", "Auto-saved at $timeFormatted")
+        } else {
+            AppStrings.tr("Сохранено вручную в $timeFormatted", "Manually saved at $timeFormatted")
+        }
+        SettingsStore.save(context)
+        return true
+    }
+
+    fun hasSavedSpot(): Boolean {
+        return SettingsStore.parkedLatitude != 0.0 && SettingsStore.parkedLongitude != 0.0
+    }
+
+    fun clearSavedSpot(context: Context) {
+        SettingsStore.parkedLatitude = 0.0
+        SettingsStore.parkedLongitude = 0.0
+        SettingsStore.parkedTimestampMs = 0L
+        SettingsStore.parkedTime = ""
+        SettingsStore.lastParkingStatusText = ""
+        SettingsStore.save(context)
+    }
+
+    fun getDistanceToCarMeters(context: Context): Float? {
+        if (!hasSavedSpot()) return null
+        var curLat = SettingsStore.lastLatitude ?: 0.0
+        var curLon = SettingsStore.lastLongitude ?: 0.0
+        if (curLat == 0.0 || curLon == 0.0) {
+            val loc = resolveBestLastKnownLocation(context) ?: return null
+            curLat = loc.latitude
+            curLon = loc.longitude
+        }
+        return SettingsStore.calculateDistanceMeters(
+            curLat,
+            curLon,
+            SettingsStore.parkedLatitude,
+            SettingsStore.parkedLongitude
+        )
+    }
+
+    fun formatDistanceText(meters: Float?): String {
+        if (meters == null || meters <= 0f) return "—"
+        return if (meters < 1000f) {
+            "${meters.toInt()} ${AppStrings.tr("м", "m")}"
+        } else {
+            String.format(Locale.US, "%.1f %s", meters / 1000f, AppStrings.tr("км", "km"))
         }
     }
 
-    fun findMyCar(context: Context, onResult: ((String) -> Unit)? = null) {
-        val appCtx = context.applicationContext
+    /**
+     * Строит пешеходный или автомобильный маршрут до сохранённой точки парковки.
+     */
+    fun navigateToParkedCar(context: Context): Boolean {
+        if (!hasSavedSpot()) return false
+        val lat = SettingsStore.parkedLatitude
+        val lon = SettingsStore.parkedLongitude
+        val label = Uri.encode(AppStrings.tr("Моя машина", "My Car"))
 
-        if (HardwareInfo.isHeadUnit()) {
-            val msg = AppStrings.tr(
-                "Вы уже в своем автомобиле",
-                "You are already in your car"
-            )
-            SettingsStore.lastParkingStatusText = msg
-            showToast(appCtx, msg)
-            onResult?.invoke(msg)
-            return
+        val preferredNav = SettingsStore.preferredNavigatorPackage.trim()
+        if (preferredNav.isNotBlank()) {
+            val navUri = when {
+                preferredNav.contains("yandex") -> Uri.parse("yandexnavi://build_route_on_map?lat_to=$lat&lon_to=$lon")
+                preferredNav.contains("2gis") || preferredNav.contains("dgis") ->
+                    Uri.parse("dgis://2gis.ru/routeSearch/rsType/pedestrian/to/$lon,$lat")
+                else -> Uri.parse("google.navigation:q=$lat,$lon&mode=w")
+            }
+            val specificIntent = Intent(Intent.ACTION_VIEW, navUri).apply {
+                setPackage(preferredNav)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val launchedSpecific = runCatching {
+                context.startActivity(specificIntent)
+                true
+            }.getOrDefault(false)
+            if (launchedSpecific) return true
         }
 
-        val isBtConnected = isCarBluetoothActive(appCtx)
-
-        if (isBtConnected) {
-            val searchingMsg = AppStrings.tr(
-                "Связь с авто активна — определяем координаты...",
-                "Car Bluetooth active — getting live coordinates..."
-            )
-            SettingsStore.lastParkingStatusText = searchingMsg
-            onResult?.invoke(searchingMsg)
-
-            fetchBestAvailableLocation(appCtx) { loc ->
-                val lat = loc?.latitude ?: SettingsStore.lastLatitude
-                val lon = loc?.longitude ?: SettingsStore.lastLongitude
-                if (lat != null && lon != null) {
-                    val timeStr = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
-                    SettingsStore.lastLatitude = lat
-                    SettingsStore.lastLongitude = lon
-                    SettingsStore.parkedLat = lat
-                    SettingsStore.parkedLon = lon
-                    SettingsStore.parkedTime = timeStr
-                    SettingsStore.save(appCtx)
-
-                    val coords = String.format(Locale.US, "%.6f, %.6f", lat, lon)
-                    val msg = AppStrings.tr(
-                        "Авто на связи ($coords) — открываем карты",
-                        "Car connected ($coords) — opening maps"
-                    )
-                    SettingsStore.lastParkingStatusText = msg
-                    showToast(appCtx, msg)
-                    onResult?.invoke(msg)
-                    openCoordinatesInMaps(appCtx, lat, lon, AppStrings.tr("Мой автомобиль", "My Car"))
-                } else {
-                    val noGpsMsg = AppStrings.tr(
-                        "Нет доступа к геолокации. Включите GPS и выдайте разрешение.",
-                        "Location unavailable. Enable GPS and grant location permission."
-                    )
-                    SettingsStore.lastParkingStatusText = noGpsMsg
-                    showToast(appCtx, noGpsMsg)
-                    onResult?.invoke(noGpsMsg)
-                }
-            }
-        } else {
-            val savedLat = SettingsStore.parkedLat ?: SettingsStore.lastLatitude
-            val savedLon = SettingsStore.parkedLon ?: SettingsStore.lastLongitude
-            if (savedLat != null && savedLon != null) {
-                val coords = String.format(Locale.US, "%.6f, %.6f", savedLat, savedLon)
-                val timePart = if (SettingsStore.parkedTime.isNotBlank()) " (${SettingsStore.parkedTime})" else ""
-                val msg = AppStrings.tr(
-                    "Последние координаты авто$timePart: $coords",
-                    "Last saved car coordinates$timePart: $coords"
-                )
-                SettingsStore.lastParkingStatusText = msg
-                showToast(appCtx, msg)
-                onResult?.invoke(msg)
-                openCoordinatesInMaps(appCtx, savedLat, savedLon, AppStrings.tr("Припаркованный автомобиль", "Parked Car"))
-            } else {
-                val emptyMsg = AppStrings.tr(
-                    "Нет сохранённых координат. Подключитесь к авто по Bluetooth при активном GPS.",
-                    "No saved coordinates yet. Connect to car Bluetooth with GPS enabled."
-                )
-                SettingsStore.lastParkingStatusText = emptyMsg
-                showToast(appCtx, emptyMsg)
-                onResult?.invoke(emptyMsg)
-            }
+        val geoUri = Uri.parse("geo:$lat,$lon?q=$lat,$lon($label)")
+        val fallbackIntent = Intent(Intent.ACTION_VIEW, geoUri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+        return runCatching {
+            context.startActivity(fallbackIntent)
+            true
+        }.getOrDefault(false)
     }
 
     @SuppressLint("MissingPermission")
-    private fun fetchBestAvailableLocation(context: Context, callback: (Location?) -> Unit) {
-        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!hasFine && !hasCoarse) {
-            callback(null)
-            return
-        }
+    private fun resolveBestLastKnownLocation(context: Context): Location? {
+        val fineGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val coarseGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!fineGranted && !coarseGranted) return null
 
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-        if (lm == null) {
-            callback(null)
-            return
-        }
-
-        val cachedGps = runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()
-        val cachedNet = runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
-        val bestCached = chooseBetterLocation(cachedGps, cachedNet)
-
-        if (bestCached != null && (System.currentTimeMillis() - bestCached.time) < 25_000L) {
-            callback(bestCached)
-            return
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val provider = when {
-                hasFine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
-                lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-                else -> null
-            }
-            if (provider != null) {
-                var finished = false
-                val cancelSignal = CancellationSignal()
-                mainHandler.postDelayed({
-                    if (!finished) {
-                        finished = true
-                        cancelSignal.cancel()
-                        callback(bestCached)
-                    }
-                }, 3500L)
-
-                try {
-                    lm.getCurrentLocation(provider, cancelSignal, context.mainExecutor) { freshLoc ->
-                        if (!finished) {
-                            finished = true
-                            callback(freshLoc ?: bestCached)
-                        }
-                    }
-                    return
-                } catch (_: Exception) { }
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val providers = listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        )
+        var best: Location? = null
+        for (provider in providers) {
+            val loc = runCatching { lm.getLastKnownLocation(provider) }.getOrNull() ?: continue
+            if (best == null || loc.time > best.time) {
+                best = loc
             }
         }
-
-        callback(bestCached)
-    }
-
-    private fun chooseBetterLocation(a: Location?, b: Location?): Location? {
-        if (a == null) return b
-        if (b == null) return a
-        return if (a.time >= b.time) a else b
-    }
-
-    fun openCoordinatesInMaps(context: Context, lat: Double, lon: Double, label: String) {
-        val encodedLabel = Uri.encode(label)
-        val geoUri = Uri.parse("geo:$lat,$lon?q=$lat,$lon($encodedLabel)")
-        val mapIntent = Intent(Intent.ACTION_VIEW, geoUri).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-            if (mapIntent.resolveActivity(context.packageManager) != null) {
-                context.startActivity(mapIntent)
-                return
-            }
-        } catch (_: Exception) { }
-
-        val webUri = Uri.parse("https://maps.google.com/?q=$lat,$lon")
-        val webIntent = Intent(Intent.ACTION_VIEW, webUri).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-            context.startActivity(webIntent)
-        } catch (e: Exception) {
-            AppLog.e("MAPS", "Не удалось открыть карты", e)
-        }
-    }
-
-    private fun showToast(context: Context, text: String) {
-        mainHandler.post {
-            Toast.makeText(context, text, Toast.LENGTH_LONG).show()
-        }
+        return best
     }
 }
