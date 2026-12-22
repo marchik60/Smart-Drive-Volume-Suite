@@ -65,8 +65,8 @@ fun applyAudioControlMethod(context: Context, method: AudioControlMethod) {
     SettingsStore.currentDisplayVolume = VolumeController.getDisplayVolume(context)
     SettingsStore.save(context)
 
-    if (method == AudioControlMethod.AUTO) {
-        VolumeController.runAutoCalibrationProbe(context)
+    if (method == AudioControlMethod.NO_ROOT_AUTO) {
+        VolumeController.runAutoCalibrationProbe(context) { _, _ -> }
     }
 }
 
@@ -257,7 +257,7 @@ fun TelemetryAndVolumeCard(
     val sats = if (liveTick >= 0) SettingsStore.connectedSatellites else 0
     val hasFix = if (liveTick >= 0) SettingsStore.hasGpsFix else false
     val displayVol = if (liveTick >= 0) VolumeController.getDisplayVolume(context) else 0
-    val maxVol = VolumeController.getMaxSteps(context).coerceAtLeast(1)
+    val maxVol = VolumeController.getMaxVolumeSteps(context).coerceAtLeast(1)
     val isCalibrating = VolumeController.isCalibratingNow
 
     Card3D(
@@ -471,7 +471,7 @@ fun TelemetryAndVolumeCard(
                     },
                     onClick = {
                         audioModelMenuOpen = false
-                        applyAudioControlMethod(context, AudioControlMethod.AUTO)
+                        applyAudioControlMethod(context, AudioControlMethod.NO_ROOT_AUTO)
                         onStateChanged()
                     }
                 )
@@ -542,7 +542,7 @@ fun TelemetryAndVolumeCard(
                     }
                 }
 
-                val volFraction = if (SettingsStore.isMuted) 0f else (displayVol.toFloat() / maxVol).coerceIn(0f, 1f)
+                val volFraction = if (SettingsStore.isMuted) 0f else (displayVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
