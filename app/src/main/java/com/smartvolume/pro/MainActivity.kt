@@ -4,10 +4,13 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,6 +26,7 @@ import androidx.core.content.ContextCompat
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.DashboardLayoutManager
+import com.smartvolume.pro.data.DashboardWallpaperMode
 import com.smartvolume.pro.data.ProLicenseManager
 import com.smartvolume.pro.data.ScreenOrientationMode
 import com.smartvolume.pro.data.SettingsStore
@@ -65,6 +69,7 @@ class MainActivity : ComponentActivity() {
         SettingsStore.currentDisplayVolume = VolumeController.getDisplayVolume(this)
         SettingsStore.resolveIsNight(this)
 
+        applyWindowWallpaperFlags()
         applyOrientationMode(SettingsStore.screenOrientationMode)
         requestRuntimePermissionsIfNeeded()
         startSmartDriveService()
@@ -94,6 +99,7 @@ class MainActivity : ComponentActivity() {
                     onOrientationUpdated = { applyOrientationMode(it) },
                     onThemeUpdated = {
                         SettingsStore.resolveIsNight(this@MainActivity)
+                        applyWindowWallpaperFlags()
                         permissionRevision++
                     },
                     onExitApp = { exitApplicationCleanly() }
@@ -135,8 +141,24 @@ class MainActivity : ComponentActivity() {
         SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(this)
         SettingsStore.currentDisplayVolume = VolumeController.getDisplayVolume(this)
         SettingsStore.resolveIsNight(this)
+        applyWindowWallpaperFlags()
         DashboardLayoutManager.layoutRevision++
         permissionRevision++
+    }
+
+    private fun applyWindowWallpaperFlags() {
+        if (SettingsStore.dashboardWallpaperMode == DashboardWallpaperMode.SYSTEM_LIVE) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+            window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+            val solidColor = if (SettingsStore.isNightThemeActive) {
+                AndroidColor.parseColor("#060B14")
+            } else {
+                AndroidColor.parseColor("#EFF4FB")
+            }
+            window.setBackgroundDrawable(ColorDrawable(solidColor))
+        }
     }
 
     private fun startSmartDriveService() {
