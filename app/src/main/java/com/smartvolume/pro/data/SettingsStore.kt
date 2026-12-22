@@ -22,6 +22,7 @@ enum class SnapAnchor { LEFT, RIGHT, TOP, BOTTOM }
 enum class ThemeScheduleMode { AUTO, BY_SUN, BY_TIME, MANUAL }
 enum class ScreenOrientationMode { AUTO, LANDSCAPE, PORTRAIT }
 enum class VoiceLanguage { AUTO, RU, EN }
+enum class SplashVisualStyle { AUTO, NEON, GOOGLE_3D }
 
 enum class AudioControlMethod {
     NO_ROOT_AUTO,
@@ -118,11 +119,11 @@ object SettingsStore {
     // Результаты универсальной авто-калибровки и сканера синхронизации
     var learnedVolumeSource: String = ""
     var learnedControlTransport: String = ""
-    var learnedFeedbackType: String = ""   // SETTINGS_SYS, SETTINGS_GLOBAL, SETTINGS_SECURE, SYS_PROP, BROADCAST, STREAM
-    var learnedFeedbackKey: String = ""    // Точное имя ключа/свойства/action для чтения цифры
-    var learnedBroadcastExtra: String = "" // Точное имя extra-поля в broadcast (если BROADCAST)
-    var learnedAndroidStream: Int = 3      // Аудиопоток (по умолчанию STREAM_MUSIC = 3)
-    var learnedScaleRatio: Float = 1f      // Коэффициент пересчёта (если система хранит 0..15, а ГУ рисует 0..36)
+    var learnedFeedbackType: String = ""
+    var learnedFeedbackKey: String = ""
+    var learnedBroadcastExtra: String = ""
+    var learnedAndroidStream: Int = 3
+    var learnedScaleRatio: Float = 1f
 
     var baseVolume: Int = 8
     var maxVolumeSteps: Int = 15
@@ -271,7 +272,8 @@ object SettingsStore {
     var showShadeNotification: Boolean = true
     var lockScreenGesturesEnabled: Boolean = false
 
-    // Автомобиль и дашборд
+    // Автомобиль, заставка и дашборд
+    var splashVisualStyle: SplashVisualStyle = SplashVisualStyle.AUTO
     var vehicleBodyType: VehicleBodyType = VehicleBodyType.SEDAN
     var vehicleBrandId: String = ""
     var vehicleModelId: String = ""
@@ -376,6 +378,14 @@ object SettingsStore {
         set(value) {
             parkedLongitude = value ?: 0.0
         }
+
+    fun resolveEffectiveSplashStyle(): SplashVisualStyle {
+        return when (splashVisualStyle) {
+            SplashVisualStyle.AUTO -> if (isNightThemeActive) SplashVisualStyle.NEON else SplashVisualStyle.GOOGLE_3D
+            SplashVisualStyle.NEON -> SplashVisualStyle.NEON
+            SplashVisualStyle.GOOGLE_3D -> SplashVisualStyle.GOOGLE_3D
+        }
+    }
 
     fun resolveAssistantDisplayName(): String {
         val raw = voiceWakeWord.trim()
@@ -757,6 +767,11 @@ object SettingsStore {
         showShadeNotification = p.getBoolean("showShadeNotification", true)
         lockScreenGesturesEnabled = p.getBoolean("lockScreenGesturesEnabled", false)
 
+        splashVisualStyle = runCatching {
+            SplashVisualStyle.valueOf(
+                p.getString("splashVisualStyle", SplashVisualStyle.AUTO.name) ?: SplashVisualStyle.AUTO.name
+            )
+        }.getOrDefault(SplashVisualStyle.AUTO)
         vehicleBodyType = runCatching {
             VehicleBodyType.valueOf(p.getString("vehicleBodyType", VehicleBodyType.SEDAN.name) ?: VehicleBodyType.SEDAN.name)
         }.getOrDefault(VehicleBodyType.SEDAN)
@@ -892,6 +907,7 @@ object SettingsStore {
             .putBoolean("keepScreenOnDriving", keepScreenOnDriving)
             .putBoolean("showShadeNotification", showShadeNotification)
             .putBoolean("lockScreenGesturesEnabled", lockScreenGesturesEnabled)
+            .putString("splashVisualStyle", splashVisualStyle.name)
             .putString("vehicleBodyType", vehicleBodyType.name)
             .putString("vehicleBrandId", vehicleBrandId)
             .putString("vehicleModelId", vehicleModelId)
