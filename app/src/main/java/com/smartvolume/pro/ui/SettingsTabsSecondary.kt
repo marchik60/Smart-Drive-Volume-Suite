@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
@@ -56,6 +57,7 @@ import com.smartvolume.pro.data.CarFinderHelper
 import com.smartvolume.pro.data.ProLicenseManager
 import com.smartvolume.pro.data.ScreenOrientationMode
 import com.smartvolume.pro.data.SettingsStore
+import com.smartvolume.pro.data.SplashVisualStyle
 import com.smartvolume.pro.data.ThemeScheduleMode
 import com.smartvolume.pro.network.HotspotController
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
@@ -77,6 +79,93 @@ fun CarWifiSettingsTab(
     var localTick by remember { mutableIntStateOf(0) }
     var carBluetoothNameInput by remember(SettingsStore.carBluetoothName) {
         mutableStateOf(SettingsStore.carBluetoothName)
+    }
+
+    // Выбор стиля заставки автомобиля (Авто / Неон / Google 3D)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = style.cardBorder.copy(alpha = 0.22f),
+        border = BorderStroke(1.dp, style.cardBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    tint = style.accentBlue,
+                    modifier = Modifier.size(17.dp)
+                )
+                Text(
+                    text = AppStrings.tr(
+                        "Стиль заставки автомобиля при запуске",
+                        "Startup Car Splash Style"
+                    ),
+                    color = style.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    SplashVisualStyle.AUTO to AppStrings.tr("Авто (День/Ночь)", "Auto (Day/Night)"),
+                    SplashVisualStyle.NEON to AppStrings.tr("Неон (Тёмный)", "Neon (Dark)"),
+                    SplashVisualStyle.GOOGLE_3D to AppStrings.tr("Google 3D (Светлый)", "Google 3D (Light)")
+                ).forEach { (splashStyle, label) ->
+                    FilterChip(
+                        selected = SettingsStore.splashVisualStyle == splashStyle && localTick >= 0,
+                        onClick = {
+                            SettingsStore.splashVisualStyle = splashStyle
+                            SettingsStore.save(context)
+                            localTick++
+                            onUiChanged()
+                        },
+                        colors = chipColors,
+                        label = {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    )
+                }
+            }
+
+            val styleHint = when (SettingsStore.splashVisualStyle) {
+                SplashVisualStyle.AUTO -> AppStrings.tr(
+                    "Днём автоматически включается светлый объёмный Google 3D, ночью — неоновый кокпит.",
+                    "Automatically uses light volumetric Google 3D by day and dark Neon cockpit at night."
+                )
+                SplashVisualStyle.NEON -> AppStrings.tr(
+                    "Тёмная студия с неоновой подсветкой кузова, фар и цифровой сетки.",
+                    "Dark studio with neon body contour, headlight glow and digital grid."
+                )
+                SplashVisualStyle.GOOGLE_3D -> AppStrings.tr(
+                    "Светлый студийный 3D-подиум с мягкими тенями и объёмными градиентами в духе Google Material 3D.",
+                    "Bright studio 3D podium with soft ambient shadows and volumetric gradients inspired by Google Material 3D."
+                )
+            }
+
+            Text(
+                text = styleHint,
+                color = style.textSecondary,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
+        }
     }
 
     VehicleGarageSelectorCard(
