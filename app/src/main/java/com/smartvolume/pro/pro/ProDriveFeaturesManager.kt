@@ -23,6 +23,7 @@ import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.GeoNoteItem
 import com.smartvolume.pro.data.SettingsStore
+import com.smartvolume.pro.service.MediaNotificationListener
 import com.smartvolume.pro.service.SmartDriveService
 import com.smartvolume.pro.voice.VoiceSessionBridge
 import org.json.JSONObject
@@ -38,6 +39,12 @@ data class InspectorRecordItem(
     val file: File,
     val displayDateTime: String,
     val sizeKb: Long
+)
+
+data class CarouselAppCandidate(
+    val packageName: String,
+    val label: String,
+    val isRadio: Boolean
 )
 
 object ProDriveFeaturesManager {
@@ -76,6 +83,13 @@ object ProDriveFeaturesManager {
     @Volatile
     private var lastWeatherFetchMs: Long = 0L
 
+    @Volatile
+    private var onIncomingMessagePromptSpokenListener: ((Long) -> Unit)? = null
+
+    fun setIncomingMessagePromptSpokenListener(listener: ((Long) -> Unit)?) {
+        onIncomingMessagePromptSpokenListener = listener
+    }
+
     fun initTts(context: Context) {
         if (tts != null) return
         val appCtx = context.applicationContext
@@ -99,6 +113,9 @@ object ProDriveFeaturesManager {
                         VoiceSessionBridge.setSpeaking(false)
                         if (utteranceId?.startsWith("msg_") == true || utteranceId?.startsWith("alert_") == true) {
                             restoreVolumeAfterDuck(appCtx)
+                        }
+                        if (utteranceId?.startsWith("msg_dialog_") == true) {
+                            onIncomingMessagePromptSpokenListener?.invoke(350L)
                         }
                     }
 
@@ -149,7 +166,7 @@ object ProDriveFeaturesManager {
             VoiceSessionBridge.setSpeaking(true)
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
             mainHandler.removeCallbacks(ttsSafetyRunnable)
-            mainHandler.postDelayed(ttsSafetyRunnable, 9000L)
+            mainHandler.postDelayed(ttsSafetyRunnable, 9500L)
         }
     }
 
@@ -196,8 +213,10 @@ object ProDriveFeaturesManager {
 
         val messengerName = resolveMessengerSpeechName(packageName)
         val readBody = SettingsStore.messengerTtsReadText || SettingsStore.voiceNotificationsReadMode == 0
+        val canReply = MediaNotificationListener.lastMessengerSession?.canReplyDirectly == true
+
         val phrase = if (readBody && cleanBody.isNotBlank()) {
-            if (cleanSender.isNotBlank()) {
+            val base = if (cleanSender.isNotBlank()) {
                 AppStrings.tr(
                     "Новое сообщение в $messengerName от $cleanSender. Текст: $cleanBody",
                     "New message in $messengerName from $cleanSender. Text: $cleanBody"
@@ -208,8 +227,13 @@ object ProDriveFeaturesManager {
                     "New message in $messengerName. Text: $cleanBody"
                 )
             }
+            if (canReply && SettingsStore.voiceAssistantEnabled) {
+                base + AppStrings.tr(". Скажите «ответь», чтобы ответить.", ". Say \"reply\" to respond.")
+            } else {
+                base
+            }
         } else {
-            if (cleanSender.isNotBlank()) {
+            val base = if (cleanSender.isNotBlank()) {
                 AppStrings.tr(
                     "Новое сообщение в $messengerName от $cleanSender",
                     "New message in $messengerName from $cleanSender"
@@ -220,6 +244,15 @@ object ProDriveFeaturesManager {
                     "New message in $messengerName"
                 )
             }
+            if (SettingsStore.voiceAssistantEnabled) {
+                if (canReply) {
+                    base + AppStrings.tr(". Скажите «прочитай» или «ответь».", ". Say \"read\" or \"reply\".")
+                } else {
+                    base + AppStrings.tr(". Скажите «прочитай».", ". Say \"read\".")
+                }
+            } else {
+                base
+            }
         }
 
         AppLog.i("PRO-MSG", "Озвучивание уведомления: $phrase")
@@ -228,8 +261,51 @@ object ProDriveFeaturesManager {
             context = context,
             text = phrase,
             forceSpeak = true,
-            utteranceId = "msg_${System.currentTimeMillis()}"
+            utteranceId = "msg_dialog_${System.currentTimeMillis()}"
         )
+    }
+
+    fun readLastMessengerMessage(context: Context, askToReplyAfter: Boolean = true): Boolean {
+        val session = MediaNotificationListener.lastMessengerSession
+        if (session == null) {
+            duckVolumeForAnnouncement(context)
+            speakText(
+                context = context,
+                text = AppStrings.tr("Нет новых сообщений в мессенджерах.", "No recent messenger messages."),
+                forceSpeak = true,
+                utteranceId = "msg_empty_${System.currentTimeMillis()}"
+            )
+            return false
+        }
+
+        val messengerName = resolveMessengerSpeechName(session.packageName)
+        val cleanSender = sanitizeSpeechText(session.sender, maxLen = 60)
+        val cleanBody = sanitizeSpeechText(session.messageText, maxLen = 220)
+
+        val phrase = buildString {
+            if (cleanSender.isNotBlank()) {
+                append(AppStrings.tr("Сообщение в $messengerName от $cleanSender: ", "Message in $messengerName from $cleanSender: "))
+            } else {
+                append(AppStrings.tr("Сообщение в $messengerName: ", "Message in $messengerName: "))
+            }
+            append(cleanBody.ifBlank { AppStrings.tr("медиафайл или вложение.", "media or attachment.") })
+            if (askToReplyAfter && session.canReplyDirectly) {
+                append(AppStrings.tr(" Ответить?", " Would you like to reply?"))
+            }
+        }
+
+        duckVolumeForAnnouncement(context)
+        speakText(
+            context = context,
+            text = phrase,
+            forceSpeak = true,
+            utteranceId = if (askToReplyAfter && session.canReplyDirectly) {
+                "msg_dialog_${System.currentTimeMillis()}"
+            } else {
+                "msg_read_${System.currentTimeMillis()}"
+            }
+        )
+        return true
     }
 
     private fun duckVolumeForAnnouncement(context: Context) {
@@ -552,8 +628,125 @@ object ProDriveFeaturesManager {
     }
 
     // =========================================================================
-    // ДОПОЛНИТЕЛЬНЫЕ PRO-ДЕЙСТВИЯ ИЗ НАСТРОЕК И ГОЛОСА
+    // КАРУСЕЛЬ ПЛЕЕРОВ И РАДИО + ДОПОЛНИТЕЛЬНЫЕ PRO-ДЕЙСТВИЯ
     // =========================================================================
+
+    fun getInstalledAudioAppsForCarousel(context: Context): List<CarouselAppCandidate> {
+        val pm = context.packageManager
+        val knownMedia = SettingsStore.favoriteMediaPackages + listOf(
+            "ru.yandex.music",
+            "com.spotify.music",
+            "com.google.android.apps.youtube.music",
+            "com.maxmpz.audioplayer",
+            "com.aimp.player",
+            "ru.vk.music",
+            "com.vkontakte.android",
+            "com.apple.android.music",
+            "deezer.android.app",
+            "com.zvuk.app",
+            "ru.mts.music.android",
+            "com.foobar2000.foobar2000",
+            "com.jetappfactory.jetaudio",
+            "com.neutroncode.mp"
+        )
+        val knownRadio = SettingsStore.favoriteRadioPackages + listOf(
+            "com.syu.radio",
+            "com.android.fmradio",
+            "com.ts.main.radio",
+            "com.qf.fmradio",
+            "com.tw.radio",
+            "com.microntek.radio",
+            "com.my.radio",
+            "com.navimods.radio",
+            "com.pcradio",
+            "tunein.player",
+            "ru.fmplay.app"
+        )
+
+        val found = LinkedHashMap<String, CarouselAppCandidate>()
+
+        (knownMedia.distinct() + knownRadio.distinct()).forEach { pkg ->
+            if (pkg == context.packageName) return@forEach
+            if (pm.getLaunchIntentForPackage(pkg) == null) return@forEach
+            val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: return@forEach
+            val label = runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrDefault(pkg)
+            val isRadio = pkg in knownRadio || pkg.contains("radio", ignoreCase = true)
+            found[pkg] = CarouselAppCandidate(pkg, label, isRadio)
+        }
+
+        val musicIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MUSIC)
+        val resolved = runCatching { pm.queryIntentActivities(musicIntent, 0) }.getOrDefault(emptyList())
+        resolved.forEach { info ->
+            val pkg = info.activityInfo?.packageName ?: return@forEach
+            if (pkg == context.packageName || found.containsKey(pkg)) return@forEach
+            val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(pkg)
+            val isRadio = pkg.contains("radio", ignoreCase = true)
+            found[pkg] = CarouselAppCandidate(pkg, label, isRadio)
+        }
+
+        return found.values.sortedWith(
+            compareBy<CarouselAppCandidate> { it.isRadio }.thenBy { it.label.lowercase(Locale.getDefault()) }
+        )
+    }
+
+    fun switchPlayerCarousel(context: Context, preferRadio: Boolean? = null) {
+        val pm = context.packageManager
+        val installedAll = getInstalledAudioAppsForCarousel(context)
+
+        val userSelected = SettingsStore.playerCarouselPackages.filter { pm.getLaunchIntentForPackage(it) != null }
+        val pool = if (userSelected.isNotEmpty()) {
+            userSelected.map { pkg ->
+                installedAll.firstOrNull { it.packageName == pkg }
+                    ?: CarouselAppCandidate(
+                        packageName = pkg,
+                        label = runCatching {
+                            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+                        }.getOrDefault(pkg),
+                        isRadio = pkg.contains("radio", ignoreCase = true)
+                    )
+            }
+        } else {
+            installedAll
+        }
+
+        if (pool.isEmpty()) {
+            MediaControlManager.play(context)
+            return
+        }
+
+        val filteredPool = when (preferRadio) {
+            true -> pool.filter { it.isRadio }.ifEmpty { pool }
+            false -> pool.filter { !it.isRadio }.ifEmpty { pool }
+            null -> pool
+        }
+
+        val currentIdx = filteredPool.indexOfFirst { it.packageName == SettingsStore.playerCarouselLastPkg }
+        val nextIdx = if (currentIdx >= 0) (currentIdx + 1) % filteredPool.size else 0
+        val target = filteredPool[nextIdx]
+
+        if (MediaControlManager.isAnyMusicPlaying(context)) {
+            MediaControlManager.pause(context)
+        }
+
+        val launchIntent = pm.getLaunchIntentForPackage(target.packageName)
+        if (launchIntent != null) {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            runCatching {
+                context.startActivity(launchIntent)
+                SettingsStore.playerCarouselLastPkg = target.packageName
+                AppLog.i("PRO-CAROUSEL", "Карусель: запущено «${target.label}» (${target.packageName})")
+                if (!target.isRadio) {
+                    mainHandler.postDelayed({
+                        if (!MediaControlManager.isAnyMusicPlaying(context)) {
+                            MediaControlManager.play(context)
+                        }
+                    }, 900L)
+                }
+            }.onFailure { e ->
+                AppLog.w("PRO-CAROUSEL", "Не удалось открыть ${target.packageName}: ${e.message}")
+            }
+        }
+    }
 
     fun launchNavigationToAnchor(context: Context, anchorName: String): Boolean {
         val anchor = SettingsStore.navAnchors.firstOrNull {
@@ -581,27 +774,10 @@ object ProDriveFeaturesManager {
         AppLog.i("PRO-NOTE", "Гео-заметка сохранена: $clean")
     }
 
-    fun switchPlayerCarousel(context: Context, preferRadio: Boolean? = null) {
-        val radioPackages = listOf("com.syu.radio", "com.android.fmradio", "com.ts.main.radio")
-        val pm = context.packageManager
-        if (preferRadio != false) {
-            for (pkg in radioPackages) {
-                val launch = pm.getLaunchIntentForPackage(pkg)
-                if (launch != null) {
-                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    runCatching { context.startActivity(launch) }
-                    AppLog.i("PRO-CAROUSEL", "Запущено радио ($pkg)")
-                    return
-                }
-            }
-        }
-        MediaControlManager.play(context)
-    }
-
     fun shareNotesToTelegram(context: Context) {
         if (SettingsStore.geoNotes.isEmpty()) return
         val body = SettingsStore.geoNotes.joinToString("\n") { note ->
-            val coords = if (note.lat != 0.0 || note.lon != 0.0) " (${note.lat},${note.lon})" else ""
+            val coords = if (note.lat != 0.0 && note.lon != 0.0) " (${note.lat},${note.lon})" else ""
             "• ${note.text}$coords"
         }
         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -651,11 +827,8 @@ object ProDriveFeaturesManager {
             val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
             val latStr = SettingsStore.lastLatitude?.toString() ?: "N/A"
             val lonStr = SettingsStore.lastLongitude?.toString() ?: "N/A"
-            val tempStr = when {
-                !SettingsStore.canOutsideTempC.isNaN() -> SettingsStore.canOutsideTempC.toString()
-                SettingsStore.hasInternetWeather && !SettingsStore.weatherTempC.isNaN() -> SettingsStore.weatherTempC.toString()
-                else -> "N/A"
-            }
+            val tempStr = SettingsStore.canOutsideTempC?.toString()
+                ?: if (SettingsStore.hasInternetWeather) SettingsStore.weatherTempC.toString() else "N/A"
 
             val csvContent = buildString {
                 appendLine("timestamp,reason,speed_kmh,speed_source,satellites,latitude,longitude,outside_temp_c,volume_level")
@@ -729,16 +902,12 @@ object ProDriveFeaturesManager {
     }
 
     private fun recomputeIceBannerState() {
-        val internetTemp = if (
-            SettingsStore.hasInternetConnection &&
-            SettingsStore.hasInternetWeather &&
-            !SettingsStore.weatherTempC.isNaN()
-        ) {
+        val internetTemp = if (SettingsStore.hasInternetConnection && SettingsStore.hasInternetWeather) {
             SettingsStore.weatherTempC
         } else {
             null
         }
-        val canTemp = SettingsStore.canOutsideTempC.takeIf { !it.isNaN() }
+        val canTemp = SettingsStore.canOutsideTempC
 
         val effectiveTemp = internetTemp ?: canTemp
 
@@ -797,7 +966,7 @@ object ProDriveFeaturesManager {
                     val current = json.getJSONObject("current")
                     val temp = current.getDouble("temperature_2m").toFloat()
                     val feels = current.optDouble("apparent_temperature", temp.toDouble()).toFloat()
-                    val wind = current.optDouble("wind_speed_10m", 0.0).toFloat()
+                    val wind = current.optDouble("wind_speed_10m", 0.0).toInt()
                     val code = current.optInt("weather_code", 0)
                     val isDay = current.optInt("is_day", 1) == 1
 
