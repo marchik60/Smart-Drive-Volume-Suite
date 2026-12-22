@@ -50,7 +50,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
@@ -536,7 +535,7 @@ fun MainScreen(
 
     MaterialTheme {
         Scaffold(
-            containerColor = bgTop,
+            containerColor = Color.Transparent,
             bottomBar = {
                 if (isEditMode) {
                     Box(
@@ -581,10 +580,16 @@ fun MainScreen(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(bgTop, bgBottom)))
                     .statusBarsPadding()
                     .padding(innerPadding)
             ) {
+                DashboardWallpaperBackground(
+                    isNight = isNight,
+                    revisionTick = revisionTick,
+                    bgTop = bgTop,
+                    bgBottom = bgBottom
+                )
+
                 val viewportWidth = maxWidth
                 val viewportHeight = maxHeight
 
@@ -594,7 +599,6 @@ fun MainScreen(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Верхняя шапка во всю ширину (название теперь не обрезается)
                     MainTopHeader(
                         context = context,
                         revisionTick = revisionTick,
@@ -611,7 +615,6 @@ fun MainScreen(
                         onExitApp = onExitApp
                     )
 
-                    // Плашка настройки главного экрана во всю ширину с понятной подписью
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = if (isEditMode) accentBlue else cardBg,
