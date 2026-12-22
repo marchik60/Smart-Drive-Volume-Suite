@@ -64,7 +64,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -338,7 +337,7 @@ private fun launchAppSplitScreen(context: Context, packageName: String): Boolean
 }
 
 /**
- * Рамка-контейнер для любого встроенного приложения (Telegram, Навигатор, YouTube и др.).
+ * Рамка-контейнер для любого встроенного приложения (Telegram, Навигатор, YouTube, Яндекс Музыка и др.).
  * Поддерживает запуск в точных координатах рамки (Freeform), в Split-Screen (рядом) или на весь экран.
  */
 @Composable
@@ -362,9 +361,9 @@ fun EmbeddedAppWindowCard(
     }
 
     var viewportBoundsPx by remember(block.id) { mutableStateOf<Rect?>(null) }
-    var lastLaunchedKey by remember(block.id) { mutableStateOf("") }
 
     fun triggerLaunchInFrame() {
+        if (isEditMode || splashVisible) return
         val rect = viewportBoundsPx
         val launched = if (rect != null && rect.width() >= 80 && rect.height() >= 80) {
             DashboardLayoutManager.launchAppInFrameBounds(context, block.packageName, rect)
@@ -374,26 +373,9 @@ fun EmbeddedAppWindowCard(
         if (!launched) {
             Toast.makeText(
                 context,
-                AppStrings.tr("Не удалось открыть приложение", "Unable to launch app"),
+                AppStrings.tr("Приложение не установлено или недоступно", "App not installed or unavailable"),
                 Toast.LENGTH_SHORT
             ).show()
-        }
-    }
-
-    LaunchedEffect(
-        block.id,
-        block.packageName,
-        isEditMode,
-        splashVisible,
-        viewportBoundsPx
-    ) {
-        val rect = viewportBoundsPx ?: return@LaunchedEffect
-        if (isEditMode || splashVisible || block.packageName.isBlank()) return@LaunchedEffect
-        if (rect.width() < 80 || rect.height() < 80) return@LaunchedEffect
-        val key = "${rect.left}_${rect.top}_${rect.right}_${rect.bottom}"
-        if (key != lastLaunchedKey) {
-            lastLaunchedKey = key
-            DashboardLayoutManager.launchAppInFrameBounds(context, block.packageName, rect)
         }
     }
 
@@ -561,8 +543,8 @@ fun EmbeddedAppWindowCard(
                     )
                     Text(
                         text = AppStrings.tr(
-                            "Нажмите, чтобы открыть окно внутри рамки или рядом на экране",
-                            "Tap to launch app inside this frame or side-by-side"
+                            "Нажмите, чтобы открыть окно в координатах этой рамки или рядом",
+                            "Tap to launch window inside this frame or side-by-side"
                         ),
                         color = textSecondary,
                         fontSize = 11.sp
@@ -598,7 +580,6 @@ fun ExternalAndroidWidgetCard(
     val widgetId = block.appWidgetId
     var reloadNonce by remember(widgetId) { mutableIntStateOf(0) }
 
-    // Гарантируем, что AppWidgetHost активно принимает RemoteViews-обновления от стороннего виджета
     DisposableEffect(appWidgetHost) {
         runCatching { appWidgetHost?.startListening() }
         onDispose { }
@@ -850,6 +831,23 @@ fun AddDashboardBlockDialog(
     val installedApps = remember(selectingApp) {
         if (selectingApp) DashboardLayoutManager.getLaunchableApps(context) else emptyList()
     }
+    val quickRecommendedApps = remember(installedApps) {
+        val preferredPkgs = listOf(
+            "ru.yandex.yandexnavi" to "Яндекс Навигатор",
+            "ru.yandex.music" to "Яндекс Музыка",
+            "ru.dublgis.dgismobile" to "2ГИС",
+            "org.telegram.messenger" to "Telegram",
+            "com.google.android.youtube" to "YouTube"
+        )
+        preferredPkgs.mapNotNull { (pkg, fallbackLabel) ->
+            installedApps.firstOrNull { it.packageName == pkg }
+                ?: runCatching {
+                    context.packageManager.getLaunchIntentForPackage(pkg)?.let {
+                        com.smartvolume.pro.data.InstalledAppEntry(pkg, fallbackLabel)
+                    }
+                }.getOrNull()
+        }
+    }
     val filteredApps = remember(installedApps, searchQuery) {
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) installedApps
@@ -883,12 +881,39 @@ fun AddDashboardBlockDialog(
                 ) {
                     Text(
                         text = AppStrings.tr(
-                            "После выбора экран автоматически переключится в режим «Хаотично», чтобы вы задали размер и положение окна.",
-                            "Layout will switch to Freeform automatically so you can size and position the window."
+                            "После выбора экран переключится в режим «Хаотично», чтобы вы задали размер и положение рамки.",
+                            "Layout switches to Freeform so you can size and position the app frame."
                         ),
                         color = textSecondary,
                         fontSize = 11.sp
                     )
+                    if (quickRecommendedApps.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            quickRecommendedApps.forEach { app ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = accentBlue.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, accentBlue.copy(alpha = 0.55f)),
+                                    modifier = Modifier.clickable {
+                                        onAddAppWindow(app.packageName, app.label)
+                                    }
+                                ) {
+                                    Text(
+                                        text = app.label,
+                                        color = accentBlue,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
