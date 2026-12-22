@@ -33,8 +33,8 @@ import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.VehicleGarageCatalog
 import com.smartvolume.pro.service.MediaNotificationListener
 import com.smartvolume.pro.service.SmartDriveService
+import com.smartvolume.pro.ui.CarSilhouetteSplashOverlay
 import com.smartvolume.pro.ui.MainScreen
-import com.smartvolume.pro.ui.SplashOverlayScreen
 import com.smartvolume.pro.ui.VehicleFirstRunSetupDialog
 import kotlinx.coroutines.delay
 
@@ -119,7 +119,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                SplashOverlayScreen(
+                CarSilhouetteSplashOverlay(
                     visible = isSplashVisible,
                     context = this@MainActivity,
                     onDismiss = { isSplashVisible = false }
