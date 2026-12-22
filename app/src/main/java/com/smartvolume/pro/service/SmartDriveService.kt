@@ -107,6 +107,7 @@ class SmartDriveService : Service() {
         fun requestLiveOverlayUpdate() {
             val service = activeInstance ?: return
             service.mainHandler.post {
+                service.reregisterDynamicVolumeHooks()
                 service.syncOverlayState(forceStyleUpdate = true)
                 service.updateOverlayVolumeText()
             }
@@ -116,13 +117,11 @@ class SmartDriveService : Service() {
     private lateinit var overlayGuard: OverlayLifecycleGuard
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // Голосовой движок
     private var voiceEngine: OfflineVoiceEngine? = null
     private var isVoiceEngineStarted: Boolean = false
     private var weatherTickCounter: Int = 0
     private var lastNotificationSignature: String = ""
 
-    // Датчик освещённости для автотемы
     private var sensorManager: SensorManager? = null
     private var lightSensor: Sensor? = null
     private val lightSensorListener = object : SensorEventListener {
@@ -140,19 +139,16 @@ class SmartDriveService : Service() {
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
     }
 
-    // Отдельный верхний центральный оверлей бегущей строки для вертикальной ориентации панели
     private var topTickerView: LinearLayout? = null
     private var topTickerTextView: TextView? = null
     private var lastTopTickerStyleKey: String = ""
 
-    // Геолокация и GNSS-спутники
     private var locationManager: LocationManager? = null
     private var gnssStatusCallback: GnssStatus.Callback? = null
     private var nmeaListener: OnNmeaMessageListener? = null
     private var isGpsTrackingActive: Boolean = false
     private var lastGnssUpdateMs: Long = 0L
 
-    // Ссылки на элементы активного окна управления
     private var overlayRootView: DraggableOverlayContainer? = null
     private var controlsRowView: LinearLayout? = null
     private var dragHandleTextView: TextView? = null
@@ -170,8 +166,9 @@ class SmartDriveService : Service() {
     private var lastShownTrackTitle: String = ""
 
     private var volumeObserver: ContentObserver? = null
+    private var dynamicVolumeReceiver: BroadcastReceiver? = null
+    private var lastHookSignature: String = ""
 
-    // Экстренная видеозапись (Инспектор)
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var mediaRecorder: MediaRecorder? = null
@@ -184,22 +181,14 @@ class SmartDriveService : Service() {
     private val systemVolumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
-            val upper = action.uppercase(Locale.US)
-            if (upper.contains("VOLUME") ||
-                upper.contains("MUTE") ||
-                upper.contains("SYU") ||
-                upper.contains("FYT") ||
-                upper.contains("DUDU")
-            ) {
-                if (action == "android.media.VOLUME_CHANGED_ACTION") {
-                    val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
-                    if (streamType != -1 && streamType != AudioManager.STREAM_MUSIC) {
-                        return
-                    }
+            if (action == "android.media.VOLUME_CHANGED_ACTION") {
+                val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+                if (streamType != -1 && streamType != SettingsStore.learnedAndroidStream) {
+                    return
                 }
-                VolumeController.onExternalVolumeChanged(this@SmartDriveService, intent)
-                updateOverlayVolumeText()
             }
+            VolumeController.onExternalVolumeChanged(this@SmartDriveService, intent)
+            updateOverlayVolumeText()
         }
     }
 
@@ -422,6 +411,7 @@ class SmartDriveService : Service() {
 
         VolumeController.applySafeStartImmediate(this)
         registerSystemReceivers()
+        reregisterDynamicVolumeHooks()
         startLightSensorMonitoring()
         startGpsTracking()
 
@@ -471,6 +461,7 @@ class SmartDriveService : Service() {
             ACTION_REFRESH_UI -> {
                 startForegroundCompat()
                 SettingsStore.resolveIsNight(this)
+                reregisterDynamicVolumeHooks()
                 ProDriveFeaturesManager.resetSpeedLimiterAlertState()
                 if (!isSystemLocationEnabled()) {
                     stopGpsTracking()
@@ -542,8 +533,86 @@ class SmartDriveService : Service() {
         runCatching { unregisterReceiver(systemVolumeReceiver) }
         runCatching { unregisterReceiver(screenUnlockReceiver) }
         runCatching { unregisterReceiver(projectionHardwareReceiver) }
+        dynamicVolumeReceiver?.let { runCatching { unregisterReceiver(it) } }
         volumeObserver?.let { runCatching { contentResolver.unregisterContentObserver(it) } }
         AppLog.i("SERVICE", "SmartDriveService остановлен")
+    }
+
+    /**
+     * Подписывается на динамически найденные в ходе авто-скана системные ключи и Broadcast-события ГУ.
+     */
+    fun reregisterDynamicVolumeHooks() {
+        val sig = "${SettingsStore.learnedFeedbackType}_${SettingsStore.learnedFeedbackKey}_${VolumeController.discoveredBroadcastAction}"
+        if (sig == lastHookSignature) return
+        lastHookSignature = sig
+
+        volumeObserver?.let { runCatching { contentResolver.unregisterContentObserver(it) } }
+        val observer = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                VolumeController.onExternalVolumeChanged(this@SmartDriveService)
+                updateOverlayVolumeText()
+            }
+        }
+        volumeObserver = observer
+
+        val sysKeys = mutableSetOf(
+            "volume_music",
+            "volume_music_speaker",
+            "persist.fyt.volume",
+            "sys.fyt.volume",
+            "fyt_volume_music",
+            "syu_volume_music",
+            "dudu_volume_music"
+        )
+        if (SettingsStore.learnedFeedbackType == VolumeController.FEEDBACK_SETTINGS_SYS && SettingsStore.learnedFeedbackKey.isNotEmpty()) {
+            sysKeys.add(SettingsStore.learnedFeedbackKey)
+        }
+        sysKeys.forEach { key ->
+            runCatching {
+                contentResolver.registerContentObserver(Settings.System.getUriFor(key), false, observer)
+            }
+        }
+        if (SettingsStore.learnedFeedbackType == VolumeController.FEEDBACK_SETTINGS_GLOBAL && SettingsStore.learnedFeedbackKey.isNotEmpty()) {
+            runCatching {
+                contentResolver.registerContentObserver(Settings.Global.getUriFor(SettingsStore.learnedFeedbackKey), false, observer)
+            }
+        }
+        if (SettingsStore.learnedFeedbackType == VolumeController.FEEDBACK_SETTINGS_SECURE && SettingsStore.learnedFeedbackKey.isNotEmpty()) {
+            runCatching {
+                contentResolver.registerContentObserver(Settings.Secure.getUriFor(SettingsStore.learnedFeedbackKey), false, observer)
+            }
+        }
+
+        dynamicVolumeReceiver?.let { runCatching { unregisterReceiver(it) } }
+        val actions = mutableSetOf(
+            "com.fyt.systemui.action.VOLUME_CHANGED",
+            "com.syu.ms.action.VOLUME_CHANGED",
+            "com.syu.ms.VOLUME_CHANGED",
+            "com.dudu.action.VOLUME_CHANGED",
+            "com.android.systemui.volume.VOLUME_CHANGED"
+        )
+        if (SettingsStore.learnedFeedbackType == VolumeController.FEEDBACK_BROADCAST && SettingsStore.learnedFeedbackKey.isNotEmpty()) {
+            actions.add(SettingsStore.learnedFeedbackKey)
+        }
+        if (VolumeController.discoveredBroadcastAction.isNotEmpty()) {
+            actions.add(VolumeController.discoveredBroadcastAction)
+        }
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                VolumeController.onExternalVolumeChanged(this@SmartDriveService, intent)
+                updateOverlayVolumeText()
+            }
+        }
+        dynamicVolumeReceiver = receiver
+        val filter = IntentFilter().apply {
+            actions.forEach { addAction(it) }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(receiver, filter)
+        }
     }
 
     private fun startLightSensorMonitoring() {
@@ -635,14 +704,7 @@ class SmartDriveService : Service() {
     }
 
     private fun registerSystemReceivers() {
-        val volFilter = IntentFilter().apply {
-            addAction("android.media.VOLUME_CHANGED_ACTION")
-            addAction("com.fyt.systemui.action.VOLUME_CHANGED")
-            addAction("com.syu.ms.action.VOLUME_CHANGED")
-            addAction("com.syu.ms.VOLUME_CHANGED")
-            addAction("com.dudu.action.VOLUME_CHANGED")
-            addAction("com.android.systemui.volume.VOLUME_CHANGED")
-        }
+        val volFilter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(systemVolumeReceiver, volFilter, Context.RECEIVER_EXPORTED)
         } else {
@@ -673,30 +735,6 @@ class SmartDriveService : Service() {
             registerReceiver(projectionHardwareReceiver, projectionFilter, Context.RECEIVER_EXPORTED)
         } else {
             registerReceiver(projectionHardwareReceiver, projectionFilter)
-        }
-
-        volumeObserver = object : ContentObserver(mainHandler) {
-            override fun onChange(selfChange: Boolean) {
-                VolumeController.onExternalVolumeChanged(this@SmartDriveService)
-                updateOverlayVolumeText()
-            }
-        }
-        runCatching {
-            listOf(
-                "volume_music",
-                "volume_music_speaker",
-                "persist.fyt.volume",
-                "sys.fyt.volume",
-                "fyt_volume_music",
-                "syu_volume_music",
-                "dudu_volume_music"
-            ).forEach { key ->
-                contentResolver.registerContentObserver(
-                    Settings.System.getUriFor(key),
-                    false,
-                    volumeObserver!!
-                )
-            }
         }
     }
 
