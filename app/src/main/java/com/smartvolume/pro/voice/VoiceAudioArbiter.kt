@@ -797,6 +797,14 @@ class VoiceAudioArbiter(
         }
     }
 
+    private fun setSystemVolumeSafely(targetDisplayVol: Int) {
+        val currentDisplay = VolumeController.readCurrentSystemVolume(appCtx)
+        val delta = targetDisplayVol - currentDisplay
+        if (delta != 0) {
+            VolumeController.stepVolume(appCtx, delta, showUi = false)
+        }
+    }
+
     private fun engageVoiceDucking(timeoutMs: Long = 6_500L) {
         synchronized(duckLock) {
             mainHandler.removeCallbacks(autoRestoreRunnable)
@@ -819,11 +827,11 @@ class VoiceAudioArbiter(
                 savedDisplayVol = if (curDisplay > 2) curDisplay else -1
                 savedMusicStreamVol = if (curStream > 2) curStream else -1
 
-                // Приглушаем музыку до ~20%, чтобы ответ ассистента было чётко слышно,
-                // но сохраняем исходную громкость без перезаписи SettingsStore.baseVolume
+                // Приглушаем музыку до ~20%, сохраняя исходный уровень громкости
                 if (curDisplay > 2) {
                     val duckTarget = (curDisplay * 0.20f).roundToInt().coerceAtLeast(2)
-                    VolumeController.applyAbsoluteVolume(appCtx, duckTarget, writeToSystem = true, showUi = false)
+                    setSystemVolumeSafely(duckTarget)
+                    SettingsStore.baseVolume = savedBaseVol.coerceAtLeast(1)
                 } else if (curStream > 2) {
                     val duckStream = (curStream * 0.20f).roundToInt().coerceAtLeast(2)
                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, duckStream, 0)
@@ -851,8 +859,8 @@ class VoiceAudioArbiter(
 
                 if (restoreVolume && !SettingsStore.isMuted) {
                     if (savedDisplayVol > 2) {
+                        setSystemVolumeSafely(savedDisplayVol)
                         SettingsStore.baseVolume = savedBaseVol.coerceAtLeast(1)
-                        VolumeController.applyAbsoluteVolume(appCtx, savedDisplayVol, writeToSystem = true, showUi = false)
                     } else if (savedMusicStreamVol > 2) {
                         audioManager.setStreamVolume(
                             AudioManager.STREAM_MUSIC,
