@@ -24,6 +24,19 @@ enum class ScreenOrientationMode { AUTO, LANDSCAPE, PORTRAIT }
 enum class VoiceLanguage { AUTO, RU, EN }
 enum class SplashVisualStyle { AUTO, NEON, GOOGLE_3D }
 
+enum class DashboardWallpaperMode {
+    DEFAULT,
+    CUSTOM_IMAGE,
+    BUILT_IN_LIVE,
+    SYSTEM_LIVE
+}
+
+enum class LiveWallpaperPreset {
+    AURORA_WAVE,
+    CYBER_HORIZON,
+    STARFIELD_DRIVE
+}
+
 enum class AudioControlMethod {
     NO_ROOT_AUTO,
     ROOT_FULL_SCAN
@@ -97,7 +110,7 @@ object HardwareInfo {
     }
 
     fun isTeyesHeadUnit(): Boolean {
-        val combined = "${Build.BRAND} ${Build.MANUFACTURER} ${Build.MODEL} ${Build.BOARD}".lowercase(Locale.ROOT)
+        val combined = "${Build.BRAND} ${Build.MANUFACTURER} ${Build.MODEL}${Build.BOARD}".lowercase(Locale.ROOT)
         return combined.contains("teyes") || combined.contains("fyt") || combined.contains("dudu") || combined.contains("syu")
     }
 
@@ -263,7 +276,7 @@ object SettingsStore {
     var overlayIconSizeDp: Int = 38
     var overlayButtonSpacingDp: Int = 8
 
-    // Тема и система
+    // Тема, обои и система
     var themeScheduleMode: ThemeScheduleMode = ThemeScheduleMode.AUTO
     var manualDarkTheme: Boolean = true
     var dayStartHour: Int = 7
@@ -273,6 +286,11 @@ object SettingsStore {
     var keepScreenOnDriving: Boolean = true
     var showShadeNotification: Boolean = true
     var lockScreenGesturesEnabled: Boolean = false
+
+    var dashboardWallpaperMode: DashboardWallpaperMode = DashboardWallpaperMode.DEFAULT
+    var customWallpaperPath: String = ""
+    var liveWallpaperPreset: LiveWallpaperPreset = LiveWallpaperPreset.AURORA_WAVE
+    var wallpaperDimAlpha: Float = 0.35f
 
     // Автомобиль, заставка и дашборд
     var splashVisualStyle: SplashVisualStyle = SplashVisualStyle.AUTO
@@ -317,7 +335,7 @@ object SettingsStore {
 
     var currentTrackTitle: String
         get() = if (activeTrackArtist.isNotBlank() && activeTrackTitle.isNotBlank()) {
-            "$activeTrackArtist — $activeTrackTitle"
+            "$activeTrackArtist —$activeTrackTitle"
         } else {
             activeTrackTitle
         }
@@ -773,6 +791,21 @@ object SettingsStore {
         showShadeNotification = p.getBoolean("showShadeNotification", true)
         lockScreenGesturesEnabled = p.getBoolean("lockScreenGesturesEnabled", false)
 
+        dashboardWallpaperMode = runCatching {
+            DashboardWallpaperMode.valueOf(
+                p.getString("dashboardWallpaperMode", DashboardWallpaperMode.DEFAULT.name)
+                    ?: DashboardWallpaperMode.DEFAULT.name
+            )
+        }.getOrDefault(DashboardWallpaperMode.DEFAULT)
+        customWallpaperPath = p.getString("customWallpaperPath", "") ?: ""
+        liveWallpaperPreset = runCatching {
+            LiveWallpaperPreset.valueOf(
+                p.getString("liveWallpaperPreset", LiveWallpaperPreset.AURORA_WAVE.name)
+                    ?: LiveWallpaperPreset.AURORA_WAVE.name
+            )
+        }.getOrDefault(LiveWallpaperPreset.AURORA_WAVE)
+        wallpaperDimAlpha = p.getFloat("wallpaperDimAlpha", 0.35f).coerceIn(0f, 0.85f)
+
         splashVisualStyle = runCatching {
             SplashVisualStyle.valueOf(
                 p.getString("splashVisualStyle", SplashVisualStyle.AUTO.name) ?: SplashVisualStyle.AUTO.name
@@ -914,6 +947,10 @@ object SettingsStore {
             .putBoolean("keepScreenOnDriving", keepScreenOnDriving)
             .putBoolean("showShadeNotification", showShadeNotification)
             .putBoolean("lockScreenGesturesEnabled", lockScreenGesturesEnabled)
+            .putString("dashboardWallpaperMode", dashboardWallpaperMode.name)
+            .putString("customWallpaperPath", customWallpaperPath)
+            .putString("liveWallpaperPreset", liveWallpaperPreset.name)
+            .putFloat("wallpaperDimAlpha", wallpaperDimAlpha)
             .putString("splashVisualStyle", splashVisualStyle.name)
             .putString("vehicleBodyType", vehicleBodyType.name)
             .putString("vehicleBrandId", vehicleBrandId)
