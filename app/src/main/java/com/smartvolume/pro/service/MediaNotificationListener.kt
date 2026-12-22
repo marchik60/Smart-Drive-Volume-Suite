@@ -1,13 +1,17 @@
 package com.smartvolume.pro.service
 
 import android.app.Notification
+import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -15,6 +19,19 @@ import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.DashboardLayoutManager
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
+
+data class ActiveMessengerReplySession(
+    val notificationKey: String,
+    val packageName: String,
+    val sender: String,
+    val messageText: String,
+    val replyPendingIntent: PendingIntent?,
+    val remoteInput: RemoteInput?,
+    val receivedAtMs: Long
+) {
+    val canReplyDirectly: Boolean
+        get() = replyPendingIntent != null && remoteInput != null
+}
 
 class MediaNotificationListener : NotificationListenerService() {
 
@@ -50,7 +67,6 @@ class MediaNotificationListener : NotificationListenerService() {
             sessionManager?.addOnActiveSessionsChangedListener(sessionsChangedListener, cn)
             val current = sessionManager?.getActiveSessions(cn)
             bindBestController(current)
-            // Сканируем уже висящие в шторке уведомления навигатора при старте
             runCatching {
                 activeNotifications?.forEach { onNotificationPosted(it) }
             }
@@ -102,11 +118,8 @@ class MediaNotificationListener : NotificationListenerService() {
             return
         }
 
-        // 2. PRO-функция: озвучивание уведомлений Telegram и мессенджеров
-        if (!SettingsStore.isProActive || !SettingsStore.messengerTtsEnabled) return
+        // 2. Перехват уведомлений мессенджеров (сохраняем контекст для чтения/ответа голосом и озвучиваем)
         if (!isSupportedMessengerPackage(pkg)) return
-
-        // Игнорируем сводки групп и постоянные фоновые уведомления
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
 
@@ -118,7 +131,7 @@ class MediaNotificationListener : NotificationListenerService() {
 
         val sender = when {
             rawConversationTitle.isNotBlank() && rawTitle.isNotBlank() && rawConversationTitle != rawTitle ->
-                "$rawConversationTitle,$rawTitle"
+                "$rawConversationTitle, $rawTitle"
             rawTitle.isNotBlank() -> rawTitle
             else -> ""
         }
@@ -126,6 +139,19 @@ class MediaNotificationListener : NotificationListenerService() {
         val msgBody = rawBigText.ifBlank { rawText }
         if (sender.isBlank() && msgBody.isBlank()) return
         if (isServiceNoiseNotification(sender, msgBody)) return
+
+        val (replyIntent, replyInput) = extractDirectReplyAction(notification)
+        lastMessengerSession = ActiveMessengerReplySession(
+            notificationKey = sbn.key.orEmpty(),
+            packageName = pkg,
+            sender = sender,
+            messageText = msgBody,
+            replyPendingIntent = replyIntent,
+            remoteInput = replyInput,
+            receivedAtMs = System.currentTimeMillis()
+        )
+
+        if (!SettingsStore.isProActive || !SettingsStore.messengerTtsEnabled) return
 
         ProDriveFeaturesManager.onMessengerNotificationDetected(
             context = applicationContext,
@@ -140,6 +166,18 @@ class MediaNotificationListener : NotificationListenerService() {
         if (isNavigatorPackage(pkg) && DashboardLayoutManager.navHud.packageName == pkg) {
             DashboardLayoutManager.clearNavigationHud()
         }
+    }
+
+    private fun extractDirectReplyAction(notification: Notification): Pair<PendingIntent?, RemoteInput?> {
+        val actions = notification.actions ?: return Pair(null, null)
+        for (action in actions) {
+            val inputs = action.remoteInputs ?: continue
+            val textInput = inputs.firstOrNull { it.allowFreeFormInput } ?: inputs.firstOrNull()
+            if (textInput != null && action.actionIntent != null) {
+                return Pair(action.actionIntent, textInput)
+            }
+        }
+        return Pair(null, null)
     }
 
     private fun isNavigatorPackage(pkg: String): Boolean {
@@ -177,13 +215,14 @@ class MediaNotificationListener : NotificationListenerService() {
             "com.whatsapp.w4b",
             "com.vkontakte.android",
             "com.viber.voip",
+            "ru.oneme.app",
             "com.android.bluetooth",
             "com.syu.bt"
         ) || pkg.contains("telegram") || pkg.contains("ayugram")
     }
 
     private fun isServiceNoiseNotification(sender: String, body: String): Boolean {
-        val combined = "$sender$body".lowercase()
+        val combined = "$sender $body".lowercase()
         val noisePatterns = listOf(
             "проверка новых сообщений",
             "checking for new messages",
@@ -221,7 +260,7 @@ class MediaNotificationListener : NotificationListenerService() {
         val title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
         val artist = metadata.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim().orEmpty()
         val display = when {
-            artist.isNotBlank() && title.isNotBlank() -> "$artist —$title"
+            artist.isNotBlank() && title.isNotBlank() -> "$artist — $title"
             title.isNotBlank() -> title
             artist.isNotBlank() -> artist
             else -> ""
@@ -234,6 +273,30 @@ class MediaNotificationListener : NotificationListenerService() {
     companion object {
         @Volatile
         var isConnected: Boolean = false
+
+        @Volatile
+        var lastMessengerSession: ActiveMessengerReplySession? = null
+
+        fun sendDirectReply(context: Context, replyText: String): Boolean {
+            val session = lastMessengerSession ?: return false
+            val pendingIntent = session.replyPendingIntent ?: return false
+            val remoteInput = session.remoteInput ?: return false
+            if (replyText.isBlank()) return false
+
+            return runCatching {
+                val fillIntent = Intent()
+                val resultsBundle = Bundle().apply {
+                    putCharSequence(remoteInput.resultKey, replyText.trim())
+                }
+                RemoteInput.addResultsToIntent(arrayOf(remoteInput), fillIntent, resultsBundle)
+                pendingIntent.send(context.applicationContext, 0, fillIntent)
+                AppLog.i("MEDIA-REPLY", "Отправлен голосовой ответ в ${session.packageName} (${session.sender}): $replyText")
+                true
+            }.getOrElse { e ->
+                AppLog.w("MEDIA-REPLY", "Ошибка отправки RemoteInput: ${e.message}")
+                false
+            }
+        }
 
         fun isNotificationAccessGranted(context: Context): Boolean {
             val flat = Settings.Secure.getString(
