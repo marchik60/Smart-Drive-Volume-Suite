@@ -24,10 +24,8 @@ enum class ScreenOrientationMode { AUTO, LANDSCAPE, PORTRAIT }
 enum class VoiceLanguage { AUTO, RU, EN }
 
 enum class AudioControlMethod {
-    AUTO,
-    FYT_TEYES_MCU,
-    ANDROID_STREAM_MUSIC,
-    ROOT_SERVICE_AUDIO
+    NO_ROOT_AUTO,
+    ROOT_FULL_SCAN
 }
 
 enum class VehicleBodyType {
@@ -112,17 +110,20 @@ object SettingsStore {
     var isEnabled: Boolean = true
     var activePreset: PresetMode = PresetMode.CITY
     var speedSourceMode: SpeedSourceMode = SpeedSourceMode.HYBRID
-    var audioControlMethod: AudioControlMethod = AudioControlMethod.AUTO
+    var audioControlMethod: AudioControlMethod = AudioControlMethod.NO_ROOT_AUTO
 
     val resolvedAudioMethod: AudioControlMethod
-        get() = when (audioControlMethod) {
-            AudioControlMethod.AUTO ->
-                if (HardwareInfo.isTeyesHeadUnit()) AudioControlMethod.FYT_TEYES_MCU
-                else AudioControlMethod.AUTO
-            else -> audioControlMethod
-        }
+        get() = audioControlMethod
 
+    // Результаты универсальной авто-калибровки и сканера синхронизации
     var learnedVolumeSource: String = ""
+    var learnedControlTransport: String = ""
+    var learnedFeedbackType: String = ""   // SETTINGS_SYS, SETTINGS_GLOBAL, SETTINGS_SECURE, SYS_PROP, BROADCAST, STREAM
+    var learnedFeedbackKey: String = ""    // Точное имя ключа/свойства/action для чтения цифры
+    var learnedBroadcastExtra: String = "" // Точное имя extra-поля в broadcast (если BROADCAST)
+    var learnedAndroidStream: Int = 3      // Аудиопоток (по умолчанию STREAM_MUSIC = 3)
+    var learnedScaleRatio: Float = 1f      // Коэффициент пересчёта (если система хранит 0..15, а ГУ рисует 0..36)
+
     var baseVolume: Int = 8
     var maxVolumeSteps: Int = 15
 
@@ -390,10 +391,6 @@ object SettingsStore {
         VoiceLanguage.AUTO -> if (appLanguage == "en") "en-US" else "ru-RU"
     }
 
-    /**
-     * Обновляет значение датчика освещённости (в люксах) с гистерезисом 30..45 lx,
-     * чтобы экран плавно переключал день/ночь в тоннелях и в сумерках без мерцания.
-     */
     fun updateAmbientLightLux(lux: Float): Boolean {
         val prev = lastLightLux
         lastLightLux = lux
@@ -628,18 +625,24 @@ object SettingsStore {
             SpeedSourceMode.valueOf(p.getString("speedSourceMode", SpeedSourceMode.HYBRID.name) ?: SpeedSourceMode.HYBRID.name)
         }.getOrDefault(SpeedSourceMode.HYBRID)
 
-        val savedMethodRaw = p.getString("audioControlMethod", AudioControlMethod.AUTO.name) ?: AudioControlMethod.AUTO.name
-        audioControlMethod = when (savedMethodRaw) {
-            "FYT_TEYES_MCU", "TYES_MCU_DIRECT", "FYT_MCU_BROADCAST",
-            "FYT_ROOT_DIRECT", "FYT_SERIAL_SYSFS_ROOT", "TOPWAY_TW",
-            "QF_ALLWINNER", "MTK_MICRONTEK" -> AudioControlMethod.FYT_TEYES_MCU
-            "ANDROID_STREAM_MUSIC", "STANDARD_MEDIA", "ANDROID_ADJUST_STEP" -> AudioControlMethod.ANDROID_STREAM_MUSIC
-            "ROOT_SERVICE_AUDIO", "ROOT_CMD_MEDIA" -> AudioControlMethod.ROOT_SERVICE_AUDIO
-            else -> AudioControlMethod.AUTO
+        val savedMethodRaw = p.getString("audioControlMethod", AudioControlMethod.NO_ROOT_AUTO.name)
+            ?: AudioControlMethod.NO_ROOT_AUTO.name
+        audioControlMethod = if (savedMethodRaw.contains("ROOT", ignoreCase = true) && savedMethodRaw != "NO_ROOT_AUTO") {
+            AudioControlMethod.ROOT_FULL_SCAN
+        } else {
+            AudioControlMethod.NO_ROOT_AUTO
         }
 
         learnedVolumeSource = p.getString("learnedVolumeSource", "") ?: ""
-        maxVolumeSteps = VolumeController.getMaxVolumeSteps(context)
+        learnedControlTransport = p.getString("learnedControlTransport", "") ?: ""
+        learnedFeedbackType = p.getString("learnedFeedbackType", "") ?: ""
+        learnedFeedbackKey = p.getString("learnedFeedbackKey", "") ?: ""
+        learnedBroadcastExtra = p.getString("learnedBroadcastExtra", "") ?: ""
+        learnedAndroidStream = p.getInt("learnedAndroidStream", 3)
+        learnedScaleRatio = p.getFloat("learnedScaleRatio", 1f).coerceIn(0.1f, 10f)
+
+        val savedMax = p.getInt("maxVolumeSteps", 0)
+        maxVolumeSteps = if (savedMax >= 10) savedMax else VolumeController.getMaxVolumeSteps(context)
         baseVolume = p.getInt("baseVolume", 8).coerceIn(0, maxVolumeSteps)
         currentDisplayVolume = baseVolume
 
@@ -807,6 +810,13 @@ object SettingsStore {
             .putString("speedSourceMode", speedSourceMode.name)
             .putString("audioControlMethod", audioControlMethod.name)
             .putString("learnedVolumeSource", learnedVolumeSource)
+            .putString("learnedControlTransport", learnedControlTransport)
+            .putString("learnedFeedbackType", learnedFeedbackType)
+            .putString("learnedFeedbackKey", learnedFeedbackKey)
+            .putString("learnedBroadcastExtra", learnedBroadcastExtra)
+            .putInt("learnedAndroidStream", learnedAndroidStream)
+            .putFloat("learnedScaleRatio", learnedScaleRatio)
+            .putInt("maxVolumeSteps", maxVolumeSteps)
             .putInt("baseVolume", baseVolume)
             .putInt("speedThreshold1", speedThreshold1)
             .putInt("speedBoost1", speedBoost1)
