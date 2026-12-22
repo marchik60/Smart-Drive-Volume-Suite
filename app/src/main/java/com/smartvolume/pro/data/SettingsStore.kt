@@ -151,6 +151,8 @@ object SettingsStore {
     var radarDuckingEnabled: Boolean = true
 
     var playerCarouselEnabled: Boolean = true
+    var playerCarouselPackages: List<String> = emptyList()
+    var playerCarouselLastPkg: String = ""
     var favoriteMediaPackages: List<String> = listOf(
         "ru.yandex.music",
         "com.spotify.music",
@@ -684,6 +686,10 @@ object SettingsStore {
         dynamicBassEnabled = p.getBoolean("dynamicBassEnabled", true)
         radarDuckingEnabled = p.getBoolean("radarDuckingEnabled", true)
         playerCarouselEnabled = p.getBoolean("playerCarouselEnabled", true)
+        val rawCarousel = p.getString("playerCarouselPackages", "") ?: ""
+        playerCarouselPackages = rawCarousel.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
 
         autoHotspotOnBt = p.getBoolean("autoHotspotOnBt", false)
         autoHotspotOnSpeed20 = p.getBoolean("autoHotspotOnSpeed20", false)
@@ -847,6 +853,7 @@ object SettingsStore {
             .putBoolean("dynamicBassEnabled", dynamicBassEnabled)
             .putBoolean("radarDuckingEnabled", radarDuckingEnabled)
             .putBoolean("playerCarouselEnabled", playerCarouselEnabled)
+            .putString("playerCarouselPackages", playerCarouselPackages.joinToString(","))
             .putBoolean("autoHotspotOnBt", autoHotspotOnBt)
             .putBoolean("autoHotspotOnSpeed20", autoHotspotOnSpeed20)
             .putBoolean("autoParkingSaveEnabled", autoParkingSaveEnabled)
