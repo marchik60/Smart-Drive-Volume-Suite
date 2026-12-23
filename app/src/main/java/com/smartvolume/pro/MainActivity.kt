@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
         VehicleGarageCatalog.normalizeStoredSelection(this)
 
         isFirstRunSetupPending = !SettingsStore.vehicleSetupCompleted
-        isSplashVisible = SettingsStore.vehicleSetupCompleted
+        isSplashVisible = SettingsStore.vehicleSetupCompleted && SettingsStore.splashEnabled
         splashSessionKey = 1
 
         SettingsStore.maxVolumeSteps = VolumeController.getMaxVolumeSteps(this)
@@ -79,7 +79,8 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(isSplashVisible, splashSessionKey) {
                 if (isSplashVisible) {
-                    delay(2950L)
+                    val safeDuration = SettingsStore.splashDurationMs.coerceIn(1200, 6000).toLong()
+                    delay(safeDuration + 250L)
                     isSplashVisible = false
                 }
             }
@@ -112,7 +113,7 @@ class MainActivity : ComponentActivity() {
                         isNight = isNightTheme,
                         onCompleted = {
                             isFirstRunSetupPending = false
-                            isSplashVisible = true
+                            isSplashVisible = SettingsStore.splashEnabled
                             splashSessionKey++
                             permissionRevision++
                         }
