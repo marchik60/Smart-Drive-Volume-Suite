@@ -119,6 +119,22 @@ fun CarWifiSettingsTab(
                 )
             }
 
+            SettingSwitchRow(
+                title = AppStrings.tr("Показывать 3D-заставку при запуске", "Show 3D Startup Splash"),
+                subtitle = AppStrings.tr(
+                    "Анимация вашего авто с приветствием при входе в приложение",
+                    "Animated 3D vehicle greeting on app launch"
+                ),
+                checked = SettingsStore.splashEnabled && localTick >= 0,
+                textPrimary = style.textPrimary,
+                textSecondary = style.textSecondary
+            ) {
+                SettingsStore.splashEnabled = it
+                SettingsStore.save(context)
+                localTick++
+                onUiChanged()
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
