@@ -2,6 +2,7 @@ package com.smartvolume.pro.data
 
 import android.content.Context
 import android.location.Location
+import android.media.AudioManager
 import android.os.Build
 import com.smartvolume.pro.audio.VolumeController
 import com.smartvolume.pro.projection.CarProjectionMode
@@ -29,7 +30,22 @@ enum class SplashVisualStyle {
     GOOGLE_3D
 }
 
+enum class DashboardWallpaperMode {
+    DEFAULT,
+    CUSTOM_IMAGE,
+    BUILT_IN_LIVE,
+    SYSTEM_LIVE
+}
+
+enum class LiveWallpaperPreset {
+    AURORA_WAVE,
+    CYBER_HORIZON,
+    STARFIELD_DRIVE
+}
+
 enum class AudioControlMethod {
+    NO_ROOT_AUTO,
+    ROOT_FULL_SCAN,
     AUTO,
     UNIVERSAL_MULTI_PROBE,
     FYT_TEYES_MCU,
@@ -126,7 +142,7 @@ object SettingsStore {
     var isEnabled: Boolean = true
     var activePreset: PresetMode = PresetMode.CITY
     var speedSourceMode: SpeedSourceMode = SpeedSourceMode.HYBRID
-    var audioControlMethod: AudioControlMethod = AudioControlMethod.AUTO
+    var audioControlMethod: AudioControlMethod = AudioControlMethod.NO_ROOT_AUTO
 
     val resolvedAudioMethod: AudioControlMethod
         get() = when (audioControlMethod) {
@@ -136,7 +152,15 @@ object SettingsStore {
             else -> audioControlMethod
         }
 
+    // Обучаемый профиль универсального движка громкости ГУ
     var learnedVolumeSource: String = ""
+    var learnedControlTransport: String = ""
+    var learnedFeedbackType: String = ""
+    var learnedFeedbackKey: String = ""
+    var learnedBroadcastExtra: String = ""
+    var learnedAndroidStream: Int = AudioManager.STREAM_MUSIC
+    var learnedScaleRatio: Float = 1.0f
+
     var baseVolume: Int = 8
     var maxVolumeSteps: Int = 15
 
@@ -162,7 +186,11 @@ object SettingsStore {
     var dynamicBassEnabled: Boolean = true
     var radarDuckingEnabled: Boolean = true
 
+    // Карусель плееров и радио
     var playerCarouselEnabled: Boolean = true
+    var playerCarouselPackages: List<String> = emptyList()
+    var playerCarouselLastPkg: String = ""
+
     var favoriteMediaPackages: List<String> = listOf(
         "ru.yandex.music",
         "com.spotify.music",
@@ -277,6 +305,12 @@ object SettingsStore {
     var splashEnabled: Boolean = true
     var splashDurationMs: Int = 2700
     var splashVisualStyle: SplashVisualStyle = SplashVisualStyle.AUTO
+
+    // Обои и живые обои главного экрана
+    var dashboardWallpaperMode: DashboardWallpaperMode = DashboardWallpaperMode.DEFAULT
+    var customWallpaperPath: String = ""
+    var liveWallpaperPreset: LiveWallpaperPreset = LiveWallpaperPreset.AURORA_WAVE
+    var wallpaperDimAlpha: Float = 0.35f
 
     // Тема и система
     var themeScheduleMode: ThemeScheduleMode = ThemeScheduleMode.AUTO
@@ -657,15 +691,25 @@ object SettingsStore {
             SpeedSourceMode.valueOf(p.getString("speedSourceMode", SpeedSourceMode.HYBRID.name) ?: SpeedSourceMode.HYBRID.name)
         }.getOrDefault(SpeedSourceMode.HYBRID)
 
-        val savedMethodRaw = p.getString("audioControlMethod", AudioControlMethod.AUTO.name) ?: AudioControlMethod.AUTO.name
+        val savedMethodRaw = p.getString("audioControlMethod", AudioControlMethod.NO_ROOT_AUTO.name)
+            ?: AudioControlMethod.NO_ROOT_AUTO.name
         audioControlMethod = when (savedMethodRaw) {
+            "AUTO" -> AudioControlMethod.NO_ROOT_AUTO
             "STANDARD_MEDIA" -> AudioControlMethod.ANDROID_STREAM_MUSIC
             "TYES_MCU_DIRECT" -> AudioControlMethod.FYT_TEYES_MCU
-            "ROOT_CMD_MEDIA" -> AudioControlMethod.ROOT_SERVICE_AUDIO
-            else -> runCatching { AudioControlMethod.valueOf(savedMethodRaw) }.getOrDefault(AudioControlMethod.AUTO)
+            "ROOT_CMD_MEDIA" -> AudioControlMethod.ROOT_FULL_SCAN
+            else -> runCatching { AudioControlMethod.valueOf(savedMethodRaw) }
+                .getOrDefault(AudioControlMethod.NO_ROOT_AUTO)
         }
 
         learnedVolumeSource = p.getString("learnedVolumeSource", "") ?: ""
+        learnedControlTransport = p.getString("learnedControlTransport", "") ?: ""
+        learnedFeedbackType = p.getString("learnedFeedbackType", "") ?: ""
+        learnedFeedbackKey = p.getString("learnedFeedbackKey", "") ?: ""
+        learnedBroadcastExtra = p.getString("learnedBroadcastExtra", "") ?: ""
+        learnedAndroidStream = p.getInt("learnedAndroidStream", AudioManager.STREAM_MUSIC)
+        learnedScaleRatio = p.getFloat("learnedScaleRatio", 1.0f).coerceIn(0.1f, 10.0f)
+
         maxVolumeSteps = VolumeController.getMaxVolumeSteps(context)
         baseVolume = p.getInt("baseVolume", 8).coerceIn(0, maxVolumeSteps)
         currentDisplayVolume = baseVolume
@@ -697,7 +741,15 @@ object SettingsStore {
         safeStartVolume = p.getInt("safeStartVolume", 8).coerceIn(1, maxVolumeSteps)
         dynamicBassEnabled = p.getBoolean("dynamicBassEnabled", true)
         radarDuckingEnabled = p.getBoolean("radarDuckingEnabled", true)
+
         playerCarouselEnabled = p.getBoolean("playerCarouselEnabled", true)
+        val carouselRaw = p.getString("playerCarouselPackages", "") ?: ""
+        playerCarouselPackages = if (carouselRaw.isBlank()) {
+            emptyList()
+        } else {
+            carouselRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        }
+        playerCarouselLastPkg = p.getString("playerCarouselLastPkg", "") ?: ""
 
         autoHotspotOnBt = p.getBoolean("autoHotspotOnBt", false)
         autoHotspotOnSpeed20 = p.getBoolean("autoHotspotOnSpeed20", false)
@@ -773,6 +825,21 @@ object SettingsStore {
             SplashVisualStyle.valueOf(p.getString("splashVisualStyle", SplashVisualStyle.AUTO.name) ?: SplashVisualStyle.AUTO.name)
         }.getOrDefault(SplashVisualStyle.AUTO)
 
+        dashboardWallpaperMode = runCatching {
+            DashboardWallpaperMode.valueOf(
+                p.getString("dashboardWallpaperMode", DashboardWallpaperMode.DEFAULT.name)
+                    ?: DashboardWallpaperMode.DEFAULT.name
+            )
+        }.getOrDefault(DashboardWallpaperMode.DEFAULT)
+        customWallpaperPath = p.getString("customWallpaperPath", "") ?: ""
+        liveWallpaperPreset = runCatching {
+            LiveWallpaperPreset.valueOf(
+                p.getString("liveWallpaperPreset", LiveWallpaperPreset.AURORA_WAVE.name)
+                    ?: LiveWallpaperPreset.AURORA_WAVE.name
+            )
+        }.getOrDefault(LiveWallpaperPreset.AURORA_WAVE)
+        wallpaperDimAlpha = p.getFloat("wallpaperDimAlpha", 0.35f).coerceIn(0f, 0.85f)
+
         themeScheduleMode = runCatching {
             ThemeScheduleMode.valueOf(p.getString("themeScheduleMode", ThemeScheduleMode.AUTO.name) ?: ThemeScheduleMode.AUTO.name)
         }.getOrDefault(ThemeScheduleMode.AUTO)
@@ -840,6 +907,12 @@ object SettingsStore {
             .putString("speedSourceMode", speedSourceMode.name)
             .putString("audioControlMethod", audioControlMethod.name)
             .putString("learnedVolumeSource", learnedVolumeSource)
+            .putString("learnedControlTransport", learnedControlTransport)
+            .putString("learnedFeedbackType", learnedFeedbackType)
+            .putString("learnedFeedbackKey", learnedFeedbackKey)
+            .putString("learnedBroadcastExtra", learnedBroadcastExtra)
+            .putInt("learnedAndroidStream", learnedAndroidStream)
+            .putFloat("learnedScaleRatio", learnedScaleRatio)
             .putInt("baseVolume", baseVolume)
             .putInt("speedThreshold1", speedThreshold1)
             .putInt("speedBoost1", speedBoost1)
@@ -855,6 +928,8 @@ object SettingsStore {
             .putBoolean("dynamicBassEnabled", dynamicBassEnabled)
             .putBoolean("radarDuckingEnabled", radarDuckingEnabled)
             .putBoolean("playerCarouselEnabled", playerCarouselEnabled)
+            .putString("playerCarouselPackages", playerCarouselPackages.joinToString(","))
+            .putString("playerCarouselLastPkg", playerCarouselLastPkg)
             .putBoolean("autoHotspotOnBt", autoHotspotOnBt)
             .putBoolean("autoHotspotOnSpeed20", autoHotspotOnSpeed20)
             .putBoolean("autoParkingSaveEnabled", autoParkingSaveEnabled)
@@ -909,6 +984,10 @@ object SettingsStore {
             .putBoolean("splashEnabled", splashEnabled)
             .putInt("splashDurationMs", splashDurationMs)
             .putString("splashVisualStyle", splashVisualStyle.name)
+            .putString("dashboardWallpaperMode", dashboardWallpaperMode.name)
+            .putString("customWallpaperPath", customWallpaperPath)
+            .putString("liveWallpaperPreset", liveWallpaperPreset.name)
+            .putFloat("wallpaperDimAlpha", wallpaperDimAlpha)
             .putString("themeScheduleMode", themeScheduleMode.name)
             .putBoolean("manualDarkTheme", manualDarkTheme)
             .putInt("dayStartHour", dayStartHour)
