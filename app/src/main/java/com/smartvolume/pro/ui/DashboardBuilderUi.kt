@@ -103,6 +103,7 @@ fun EditableDashboardBlockContainer(
     accentRed: Color,
     onDelete: () -> Unit,
     onMoveOrder: (Int) -> Unit,
+    onMoveColumn: ((Int) -> Unit)? = null,
     onFreeformMoved: (dxDp: Float, dyDp: Float) -> Unit,
     onFreeformResized: (dwDp: Float, dhDp: Float) -> Unit,
     onFreeformGestureEnd: () -> Unit,
@@ -115,12 +116,12 @@ fun EditableDashboardBlockContainer(
 
     val isFreeform = layoutMode == DashboardLayoutMode.FREEFORM
     val isTwoCols = layoutMode == DashboardLayoutMode.TWO_COLUMNS
-    val isLeftColumn = blockIndex % 2 == 0
+    val isLeftColumn = block.columnIndex == 0
 
-    val canMoveUp = if (isTwoCols) blockIndex >= 2 else blockIndex > 0
-    val canMoveDown = if (isTwoCols) blockIndex + 2 < totalBlocks else blockIndex < totalBlocks - 1
+    val canMoveUp = blockIndex > 0
+    val canMoveDown = blockIndex < totalBlocks - 1
     val canMoveLeft = isTwoCols && !isLeftColumn
-    val canMoveRight = isTwoCols && isLeftColumn && (blockIndex + 1 < totalBlocks)
+    val canMoveRight = isTwoCols && isLeftColumn
 
     Box(
         modifier = if (isFreeform) {
@@ -250,28 +251,28 @@ fun EditableDashboardBlockContainer(
                         EditBadgeButton(
                             icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                             bgColor = accentBlue,
-                            onClick = { onMoveOrder(-1) }
+                            onClick = { onMoveColumn?.invoke(0) ?: onMoveOrder(-1) }
                         )
                     }
                     if (canMoveRight) {
                         EditBadgeButton(
                             icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                             bgColor = accentBlue,
-                            onClick = { onMoveOrder(1) }
+                            onClick = { onMoveColumn?.invoke(1) ?: onMoveOrder(1) }
                         )
                     }
                     if (canMoveUp) {
                         EditBadgeButton(
                             icon = Icons.Default.KeyboardArrowUp,
                             bgColor = accentBlue,
-                            onClick = { onMoveOrder(if (isTwoCols) -2 else -1) }
+                            onClick = { onMoveOrder(-1) }
                         )
                     }
                     if (canMoveDown) {
                         EditBadgeButton(
                             icon = Icons.Default.KeyboardArrowDown,
                             bgColor = accentBlue,
-                            onClick = { onMoveOrder(if (isTwoCols) 2 else 1) }
+                            onClick = { onMoveOrder(1) }
                         )
                     }
                     EditBadgeButton(
@@ -313,18 +314,15 @@ private fun EditBadgeButton(
 private fun launchAppSplitScreen(context: Context, packageName: String): Boolean {
     if (packageName.isBlank()) return false
     val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
-    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+    intent.addFlags(
+        Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+    )
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
         intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
         val startedSplit = runCatching {
             val opts = ActivityOptions.makeBasic()
-            runCatching {
-                val m = ActivityOptions::class.java.getMethod(
-                    "setLaunchWindowingMode",
-                    Int::class.javaPrimitiveType
-                )
-                m.invoke(opts, 3)
-            }
             context.startActivity(intent, opts.toBundle())
             true
         }.getOrDefault(false)
@@ -336,10 +334,6 @@ private fun launchAppSplitScreen(context: Context, packageName: String): Boolean
     }.getOrDefault(false)
 }
 
-/**
- * Рамка-контейнер для любого встроенного приложения (Telegram, Навигатор, YouTube, Яндекс Музыка и др.).
- * Поддерживает запуск в точных координатах рамки (Freeform), в Split-Screen (рядом) или на весь экран.
- */
 @Composable
 fun EmbeddedAppWindowCard(
     context: Context,
@@ -388,7 +382,6 @@ fun EmbeddedAppWindowCard(
         border = BorderStroke(1.5.dp, accentBlue.copy(alpha = 0.65f))
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Заголовок рамки приложения с кнопками режимов
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -430,7 +423,6 @@ fun EmbeddedAppWindowCard(
                     )
                 }
 
-                // Кнопка 1: В рамку (Freeform bounds)
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = accentGreen.copy(alpha = 0.18f),
@@ -449,7 +441,7 @@ fun EmbeddedAppWindowCard(
                             modifier = Modifier.size(12.dp)
                         )
                         Text(
-                            text = AppStrings.tr("В рамку", "Frame"),
+                            text = AppStrings.tr("В окно", "Window"),
                             color = textPrimary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
@@ -457,7 +449,6 @@ fun EmbeddedAppWindowCard(
                     }
                 }
 
-                // Кнопка 2: Разделить экран (Split Screen рядом)
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = accentBlue.copy(alpha = 0.18f),
@@ -476,7 +467,6 @@ fun EmbeddedAppWindowCard(
                     }
                 }
 
-                // Кнопка 3: Полный экран
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = cardBorder.copy(alpha = 0.45f),
@@ -499,7 +489,6 @@ fun EmbeddedAppWindowCard(
                 }
             }
 
-            // Внутренняя область рамки, отслеживающая точные экранные координаты
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -543,8 +532,8 @@ fun EmbeddedAppWindowCard(
                     )
                     Text(
                         text = AppStrings.tr(
-                            "Нажмите, чтобы открыть окно в координатах этой рамки или рядом",
-                            "Tap to launch window inside this frame or side-by-side"
+                            "Нажмите, чтобы открыть окно рядом (Split-Screen) или в координатах рамки",
+                            "Tap to launch window side-by-side (Split-Screen) or in frame bounds"
                         ),
                         color = textSecondary,
                         fontSize = 11.sp
