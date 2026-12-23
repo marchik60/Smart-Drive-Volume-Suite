@@ -7,7 +7,12 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.smartvolume.pro.data.AppLog
+import com.smartvolume.pro.data.AppStrings
+import com.smartvolume.pro.data.AudioControlMethod
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import java.io.BufferedReader
@@ -17,13 +22,6 @@ import kotlin.math.roundToInt
 
 object VolumeController {
 
-    const val MODE_AUTO = 0
-    const val MODE_ANDROID_STREAM = 1
-    const val MODE_MEDIA_KEY_EVENT = 2
-    const val MODE_SHELL_INPUT_KEY = 3
-    const val MODE_FYT_CAN_BROADCAST = 4
-    const val MODE_SETTINGS_SYSTEM = 5
-
     const val FEEDBACK_STREAM = "STREAM"
     const val FEEDBACK_SETTINGS_SYS = "SYS"
     const val FEEDBACK_SETTINGS_GLOBAL = "GLOBAL"
@@ -32,8 +30,14 @@ object VolumeController {
     const val FEEDBACK_BROADCAST = "BCAST"
     const val FEEDBACK_LOCAL_TRACK = "LOCAL"
 
+    var isCalibratingNow by mutableStateOf(false)
+    var calibrationStatusText by mutableStateOf("")
+
     @Volatile
     private var lastManualStepElapsedMs: Long = 0L
+
+    @Volatile
+    private var savedBeforeMute: Int = 8
 
     @Volatile
     private var lastObservedBroadcastVol: Int = -1
@@ -74,8 +78,79 @@ object VolumeController {
         11 to "STREAM_ACCESSIBILITY(11)"
     )
 
+    fun getMaxVolumeSteps(context: Context): Int {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val stream = SettingsStore.learnedAndroidStream.takeIf { it >= 0 } ?: AudioManager.STREAM_MUSIC
+        val sysMax = am?.getStreamMaxVolume(stream) ?: 15
+
+        return when (SettingsStore.audioControlMethod) {
+            AudioControlMethod.ANDROID_STREAM_MUSIC,
+            AudioControlMethod.ANDROID_ADJUST_STEP -> sysMax.coerceIn(10, 60)
+
+            AudioControlMethod.FYT_TEYES_MCU,
+            AudioControlMethod.FYT_MCU_BROADCAST,
+            AudioControlMethod.FYT_ROOT_DIRECT,
+            AudioControlMethod.FYT_SERIAL_SYSFS_ROOT -> 36
+
+            AudioControlMethod.TOPWAY_TW,
+            AudioControlMethod.QF_ALLWINNER,
+            AudioControlMethod.MTK_MICRONTEK -> 30
+
+            else -> {
+                if (HardwareInfo.isTeyesHeadUnit()) {
+                    36
+                } else if (HardwareInfo.isHeadUnit()) {
+                    if (sysMax > 15) sysMax.coerceIn(15, 60) else 36
+                } else {
+                    sysMax.coerceIn(10, 60)
+                }
+            }
+        }
+    }
+
+    fun getAudioMethodFullLabel(method: AudioControlMethod): String {
+        return when (method) {
+            AudioControlMethod.NO_ROOT_AUTO -> AppStrings.tr("Авто без ROOT (Умный подбор)", "Auto No-ROOT (Smart Probe)")
+            AudioControlMethod.ROOT_FULL_SCAN -> AppStrings.tr("Полный ROOT-скан ГУ", "Full ROOT HU Scan")
+            AudioControlMethod.AUTO -> AppStrings.tr("Автоопределение системы", "Auto System Detect")
+            AudioControlMethod.UNIVERSAL_MULTI_PROBE -> AppStrings.tr("Универсальный мульти-канал ГУ", "Universal HU Multi-Probe")
+            AudioControlMethod.FYT_TEYES_MCU -> "FYT / Teyes CC3 MCU (0..36)"
+            AudioControlMethod.FYT_MCU_BROADCAST -> "FYT / SYU Broadcast"
+            AudioControlMethod.FYT_ROOT_DIRECT -> "FYT / Teyes ROOT Direct"
+            AudioControlMethod.FYT_SERIAL_SYSFS_ROOT -> "FYT Serial / Sysfs (ROOT)"
+            AudioControlMethod.TOPWAY_TW -> "Topway TS10 / TS18 (0..30)"
+            AudioControlMethod.QF_ALLWINNER -> "Allwinner QF / T3L / T5"
+            AudioControlMethod.MTK_MICRONTEK -> "MTK / Microntek (0..30)"
+            AudioControlMethod.ANDROID_STREAM_MUSIC -> AppStrings.tr("Стандартный Android Stream", "Standard Android Stream")
+            AudioControlMethod.ANDROID_ADJUST_STEP -> AppStrings.tr("Шаговый Android KeyEvent", "Step Android KeyEvent")
+            AudioControlMethod.ROOT_SERVICE_AUDIO -> "ROOT Service Audio"
+        }
+    }
+
+    fun resetLearnedAudioSync(context: Context) {
+        SettingsStore.learnedVolumeSource = ""
+        SettingsStore.learnedControlTransport = ""
+        SettingsStore.learnedFeedbackType = ""
+        SettingsStore.learnedFeedbackKey = ""
+        SettingsStore.learnedBroadcastExtra = ""
+        SettingsStore.learnedAndroidStream = AudioManager.STREAM_MUSIC
+        SettingsStore.learnedScaleRatio = 1.0f
+        discoveredBroadcastAction = ""
+        lastObservedBroadcastVol = -1
+        SettingsStore.maxVolumeSteps = getMaxVolumeSteps(context)
+    }
+
+    fun setBaseVolumeDirect(context: Context, newBase: Int) {
+        val maxSteps = getMaxVolumeSteps(context)
+        val clamped = newBase.coerceIn(0, maxSteps)
+        SettingsStore.baseVolume = clamped
+        val target = (clamped + SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
+        setExactVolume(context, target, showUi = false)
+        SettingsStore.save(context)
+    }
+
     fun getDisplayVolume(context: Context): Int {
-        val maxSteps = SettingsStore.maxVolumeSteps.coerceIn(10, 60)
+        val maxSteps = getMaxVolumeSteps(context)
         val cur = SettingsStore.currentDisplayVolume
         if (cur in 0..maxSteps) return cur
         val read = readCurrentSystemVolume(context)
@@ -85,10 +160,10 @@ object VolumeController {
 
     /**
      * Читает текущую громкость без принудительного перетирания шкалы 0..36 из стандартного 0..15 Android-потока,
-     * если реальный MCU-источник не найден или зафиксирован режим ручного/локального трекинга.
+     * если реальный MCU-источник не отдаёт цифру в Settings.
      */
     fun readCurrentSystemVolume(context: Context): Int {
-        val maxSteps = SettingsStore.maxVolumeSteps.coerceIn(10, 60)
+        val maxSteps = getMaxVolumeSteps(context)
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
         // 1. Если из Broadcast пришёл реальный уровень MCU
@@ -96,7 +171,7 @@ object VolumeController {
             return lastObservedBroadcastVol
         }
 
-        // 2. Если при калибровке найден рабочий ключ в Settings (System / Global / Secure)
+        // 2. Если при калибровке найден рабочий ключ в Settings / getprop
         val fbKey = SettingsStore.learnedFeedbackKey
         if (fbKey.isNotEmpty()) {
             val rawFromSettings = when (SettingsStore.learnedFeedbackType) {
@@ -107,7 +182,8 @@ object VolumeController {
                 else -> null
             }
             if (rawFromSettings != null && rawFromSettings >= 0) {
-                return normalizeRawToDisplay(rawFromSettings, SettingsStore.learnedFeedbackMax, maxSteps)
+                val sourceMax = if (rawFromSettings > 15 || maxSteps >= 30) maxSteps else 15
+                return normalizeRawToDisplay(rawFromSettings, sourceMax, maxSteps)
             }
         }
 
@@ -120,8 +196,9 @@ object VolumeController {
         }
 
         // 4. На автомагнитолах (Teyes / FYT / UIS7862), где Android STREAM_MUSIC имеет шкалу 0..15,
-        // а MCU 0..36 и не отдаёт цифру в Settings — НЕ перетираем текущее значение через (10/15)*36=24..25!
-        if (HardwareInfo.isHeadUnit() || SettingsStore.learnedFeedbackType == FEEDBACK_LOCAL_TRACK) {
+        // а MCU 0..36 и не отдаёт цифру в Settings — НЕ перетираем текущее значение через (10/15)*36 = 24..25!
+        val isStreamOnlyMethod = SettingsStore.audioControlMethod == AudioControlMethod.ANDROID_STREAM_MUSIC
+        if (!isStreamOnlyMethod && (HardwareInfo.isHeadUnit() || SettingsStore.learnedFeedbackType == FEEDBACK_LOCAL_TRACK)) {
             val stream = SettingsStore.learnedAndroidStream.takeIf { it >= 0 } ?: AudioManager.STREAM_MUSIC
             val rawStream = am?.getStreamVolume(stream) ?: 0
             val streamMax = am?.getStreamMaxVolume(stream)?.coerceAtLeast(1) ?: 15
@@ -134,7 +211,7 @@ object VolumeController {
             return SettingsStore.baseVolume.coerceIn(1, maxSteps)
         }
 
-        // 5. Обычный смартфон / планшет со стандартным микшером Android
+        // 5. Обычный смартфон / планшет или режим ANDROID_STREAM_MUSIC
         val stream = SettingsStore.learnedAndroidStream.takeIf { it >= 0 } ?: AudioManager.STREAM_MUSIC
         val raw = am?.getStreamVolume(stream) ?: 0
         val streamMax = am?.getStreamMaxVolume(stream)?.coerceAtLeast(1) ?: 15
@@ -157,7 +234,7 @@ object VolumeController {
             SettingsStore.currentDisplayVolume = cur
             return
         }
-        val maxSteps = SettingsStore.maxVolumeSteps.coerceIn(10, 60)
+        val maxSteps = getMaxVolumeSteps(context)
         val safeTarget = SettingsStore.safeStartVolume.coerceIn(1, maxSteps)
         val current = readCurrentSystemVolume(context)
         if (current > safeTarget) {
@@ -172,7 +249,7 @@ object VolumeController {
      * Устанавливает точную целевую громкость в шкале 0..maxVolumeSteps без рывков.
      */
     fun setExactVolume(context: Context, targetDisplayVolume: Int, showUi: Boolean = false) {
-        val maxSteps = SettingsStore.maxVolumeSteps.coerceIn(10, 60)
+        val maxSteps = getMaxVolumeSteps(context)
         val clampedTarget = if (SettingsStore.isValetModeActive) {
             targetDisplayVolume.coerceIn(0, 5)
         } else {
@@ -186,7 +263,7 @@ object VolumeController {
 
     fun stepVolume(context: Context, deltaSteps: Int, showUi: Boolean = false) {
         if (deltaSteps == 0) return
-        val maxSteps = SettingsStore.maxVolumeSteps.coerceIn(10, 60)
+        val maxSteps = getMaxVolumeSteps(context)
         val oldVal = getDisplayVolume(context)
         var target = (oldVal + deltaSteps).coerceIn(0, maxSteps)
         if (SettingsStore.isValetModeActive && target > 5) {
@@ -199,43 +276,46 @@ object VolumeController {
         SettingsStore.currentDisplayVolume = target
         if (target > 0) {
             SettingsStore.isMuted = false
-            SettingsStore.volumeBeforeMute = target
+            savedBeforeMute = target
         }
 
-        val mode = resolveEffectiveControlMode()
         val stepsCount = abs(effectiveDelta)
         val isUp = effectiveDelta > 0
 
-        when (mode) {
-            MODE_MEDIA_KEY_EVENT -> {
-                sendMediaVolumeKeySteps(context, isUp, stepsCount)
+        when (SettingsStore.resolvedAudioMethod) {
+            AudioControlMethod.ANDROID_STREAM_MUSIC -> {
+                applyAndroidStreamSteps(context, target, maxSteps, showUi)
             }
-            MODE_SHELL_INPUT_KEY -> {
-                sendShellKeyEventSteps(isUp, stepsCount)
-            }
-            MODE_FYT_CAN_BROADCAST -> {
+            AudioControlMethod.FYT_MCU_BROADCAST -> {
                 sendFytMcuVolumeBroadcast(context, isUp, stepsCount, target)
             }
-            MODE_SETTINGS_SYSTEM -> {
-                writeSettingsSystemVolume(context, target, maxSteps)
+            AudioControlMethod.ROOT_FULL_SCAN,
+            AudioControlMethod.FYT_ROOT_DIRECT,
+            AudioControlMethod.FYT_SERIAL_SYSFS_ROOT,
+            AudioControlMethod.ROOT_SERVICE_AUDIO -> {
+                sendShellKeyEventSteps(isUp, stepsCount)
             }
             else -> {
-                applyAndroidStreamSteps(context, target, maxSteps, showUi)
+                if (HardwareInfo.isHeadUnit()) {
+                    sendMediaVolumeKeySteps(context, isUp, stepsCount)
+                } else {
+                    applyAndroidStreamSteps(context, target, maxSteps, showUi)
+                }
             }
         }
     }
 
     fun toggleMute(context: Context) {
-        val maxSteps = SettingsStore.maxVolumeSteps.coerceIn(10, 60)
+        val maxSteps = getMaxVolumeSteps(context)
         if (!SettingsStore.isMuted) {
             val cur = getDisplayVolume(context)
-            SettingsStore.volumeBeforeMute = if (cur > 0) cur else SettingsStore.baseVolume.coerceIn(1, maxSteps)
+            savedBeforeMute = if (cur > 0) cur else SettingsStore.baseVolume.coerceIn(1, maxSteps)
             SettingsStore.isMuted = true
             setExactVolume(context, 0, showUi = true)
-            AppLog.i("VOL", "Звук выключен (MUTE), сохранено: ${SettingsStore.volumeBeforeMute}")
+            AppLog.i("VOL", "Звук выключен (MUTE), сохранено: $savedBeforeMute")
         } else {
             SettingsStore.isMuted = false
-            val restore = SettingsStore.volumeBeforeMute.coerceIn(1, maxSteps)
+            val restore = savedBeforeMute.coerceIn(1, maxSteps)
             setExactVolume(context, restore, showUi = true)
             AppLog.i("VOL", "Звук включён: восстановлено $restore")
         }
@@ -250,12 +330,12 @@ object VolumeController {
     }
 
     fun applyAutoVolumeTick(context: Context, boostSteps: Int) {
-        if (!SettingsStore.autoVolumeEnabled || SettingsStore.isMuted) return
+        if (!SettingsStore.isEnabled || SettingsStore.isMuted) return
         // Не мешаем пользователю в течение 3.5 секунд после ручной регулировки
         if (SystemClock.elapsedRealtime() - lastManualStepElapsedMs < 3500L) return
 
         SettingsStore.currentVolumeBoost = boostSteps
-        val maxSteps = SettingsStore.maxVolumeSteps.coerceIn(10, 60)
+        val maxSteps = getMaxVolumeSteps(context)
         val desired = (SettingsStore.baseVolume + boostSteps).coerceIn(1, maxSteps)
         val current = getDisplayVolume(context)
         if (desired != current) {
@@ -276,7 +356,7 @@ object VolumeController {
                 discoveredBroadcastAction = action
             }
             val bcastVol = extractVolumeFromIntent(intent)
-            if (bcastVol != null && bcastVol in 0..SettingsStore.maxVolumeSteps) {
+            if (bcastVol != null && bcastVol in 0..getMaxVolumeSteps(context)) {
                 lastObservedBroadcastVol = bcastVol
                 SettingsStore.currentDisplayVolume = bcastVol
                 if (bcastVol > 0) SettingsStore.isMuted = false
@@ -285,8 +365,11 @@ object VolumeController {
         }
 
         // Если источник обратной связи — только локальный трекер (на Teyes STREAM_MUSIC=15), не перетираем
-        if (HardwareInfo.isHeadUnit() &&
-            (SettingsStore.learnedFeedbackType == FEEDBACK_LOCAL_TRACK || SettingsStore.learnedFeedbackType == FEEDBACK_STREAM)
+        val isStreamOnlyMethod = SettingsStore.audioControlMethod == AudioControlMethod.ANDROID_STREAM_MUSIC
+        if (!isStreamOnlyMethod && HardwareInfo.isHeadUnit() &&
+            (SettingsStore.learnedFeedbackType == FEEDBACK_LOCAL_TRACK ||
+                SettingsStore.learnedFeedbackType == FEEDBACK_STREAM ||
+                SettingsStore.learnedFeedbackType.isEmpty())
         ) {
             return
         }
@@ -300,33 +383,17 @@ object VolumeController {
 
     fun pollExternalVolume(context: Context) {
         if (SystemClock.elapsedRealtime() - lastManualStepElapsedMs < 1500L) return
-        if (HardwareInfo.isHeadUnit() &&
-            (SettingsStore.learnedFeedbackType == FEEDBACK_LOCAL_TRACK || SettingsStore.learnedFeedbackType == FEEDBACK_STREAM)
+        val isStreamOnlyMethod = SettingsStore.audioControlMethod == AudioControlMethod.ANDROID_STREAM_MUSIC
+        if (!isStreamOnlyMethod && HardwareInfo.isHeadUnit() &&
+            (SettingsStore.learnedFeedbackType == FEEDBACK_LOCAL_TRACK ||
+                SettingsStore.learnedFeedbackType == FEEDBACK_STREAM ||
+                SettingsStore.learnedFeedbackType.isEmpty())
         ) {
             return
         }
         val fresh = readCurrentSystemVolume(context)
         if (fresh != SettingsStore.currentDisplayVolume) {
             SettingsStore.currentDisplayVolume = fresh
-        }
-    }
-
-    private fun resolveEffectiveControlMode(): Int {
-        return when (SettingsStore.volumeControlMode) {
-            MODE_ANDROID_STREAM,
-            MODE_MEDIA_KEY_EVENT,
-            MODE_SHELL_INPUT_KEY,
-            MODE_FYT_CAN_BROADCAST,
-            MODE_SETTINGS_SYSTEM -> SettingsStore.volumeControlMode
-            else -> {
-                if (SettingsStore.learnedControlMode != MODE_AUTO) {
-                    SettingsStore.learnedControlMode
-                } else if (HardwareInfo.isHeadUnit()) {
-                    MODE_MEDIA_KEY_EVENT
-                } else {
-                    MODE_ANDROID_STREAM
-                }
-            }
         }
     }
 
@@ -362,7 +429,11 @@ object VolumeController {
         Thread {
             repeat(count) {
                 runCatching {
-                    Runtime.getRuntime().exec(arrayOf("input", "keyevent", code.toString())).waitFor()
+                    Runtime.getRuntime().exec(arrayOf("su", "-c", "input keyevent $code")).waitFor()
+                }.onFailure {
+                    runCatching {
+                        Runtime.getRuntime().exec(arrayOf("input", "keyevent", code.toString())).waitFor()
+                    }
                 }
             }
         }.start()
@@ -378,17 +449,6 @@ object VolumeController {
             }
         }
         sendMediaVolumeKeySteps(context, isUp, steps)
-    }
-
-    private fun writeSettingsSystemVolume(context: Context, targetDisplay: Int, maxDisplay: Int) {
-        val key = SettingsStore.learnedFeedbackKey.ifBlank { "volume_music" }
-        val targetRaw = normalizeRawToDisplay(targetDisplay, maxDisplay, SettingsStore.learnedFeedbackMax)
-        val ok = runCatching {
-            Settings.System.putInt(context.contentResolver, key, targetRaw)
-        }.getOrDefault(false)
-        if (!ok) {
-            sendMediaVolumeKeySteps(context, targetDisplay >= SettingsStore.currentDisplayVolume, 1)
-        }
     }
 
     private fun extractVolumeFromIntent(intent: Intent): Int? {
@@ -422,126 +482,121 @@ object VolumeController {
     /**
      * Полное диагностическое авто-сканирование каналов громкости ГУ с подробным дампом в журнал AppLog.
      */
-    fun runAutoCalibrationProbe(context: Context, onComplete: (String) -> Unit) {
+    fun runAutoCalibrationProbe(context: Context, onComplete: (String, Any?) -> Unit = { _, _ -> }) {
+        if (isCalibratingNow) return
+        isCalibratingNow = true
+        calibrationStatusText = AppStrings.tr("Сканирование потоков и ключей ГУ...", "Probing HU streams & keys...")
+
         Thread {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val maxSteps = SettingsStore.maxVolumeSteps.coerceIn(10, 60)
+            try {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val maxSteps = getMaxVolumeSteps(context)
 
-            AppLog.i("SCAN", "=== СТАРТ ДИАГНОСТИКИ ЗВУКА ГУ (модель=${Build.MODEL}, MCU/HU=${HardwareInfo.isHeadUnit()}, шкала=0..$maxSteps) ===")
+                AppLog.i("SCAN", "=== СТАРТ ДИАГНОСТИКИ ЗВУКА ГУ (модель=${Build.MODEL}, плата=${Build.BOARD}, HU=${HardwareInfo.isHeadUnit()}, шкала=0..$maxSteps) ===")
 
-            // Снимок 1: все потоки AudioManager
-            val streamsBefore = mutableMapOf<Int, Pair<Int, Int>>()
-            val streamReport = StringBuilder()
-            for ((streamId, label) in allAudioStreams) {
-                val cur = runCatching { am.getStreamVolume(streamId) }.getOrDefault(-1)
-                val max = runCatching { am.getStreamMaxVolume(streamId) }.getOrDefault(-1)
-                streamsBefore[streamId] = cur to max
-                streamReport.append("$label=$cur/$max; ")
-            }
-            AppLog.i("SCAN", "Потоки AudioManager ДО: $streamReport")
-
-            // Снимок 2: ключи Settings.System / Global / Secure и getprop
-            val sysBefore = mutableMapOf<String, String>()
-            for (k in candidateSysKeys) {
-                val v = runCatching { Settings.System.getString(context.contentResolver, k) }.getOrNull()
-                if (v != null) sysBefore[k] = v
-            }
-            val propsBefore = mutableMapOf<String, String>()
-            for (p in candidateProps) {
-                val v = readSystemPropInt(p)?.toString()
-                if (v != null) propsBefore[p] = v
-            }
-            AppLog.i("SCAN", "Settings.System ключи ДО: ${if (sysBefore.isEmpty()) "не найдены" else sysBefore.toString()}")
-            AppLog.i("SCAN", "SystemProperties (getprop) ДО: ${if (propsBefore.isEmpty()) "не найдены" else propsBefore.toString()}")
-
-            // Тест 1: пробуем MediaKeyEvent +1 / -1
-            var detectedMode = if (HardwareInfo.isHeadUnit()) MODE_MEDIA_KEY_EVENT else MODE_ANDROID_STREAM
-            var detectedFeedbackType = if (HardwareInfo.isHeadUnit()) FEEDBACK_LOCAL_TRACK else FEEDBACK_STREAM
-            var detectedFeedbackKey = ""
-            var detectedFeedbackMax = maxSteps
-            var detectedStream = AudioManager.STREAM_MUSIC
-
-            val now = SystemClock.uptimeMillis()
-            runCatching {
-                am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_UP, 0))
-                am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_VOLUME_UP, 0))
-            }
-            Thread.sleep(320L)
-
-            val changedSysAfterUp = mutableListOf<String>()
-            for (k in candidateSysKeys) {
-                val after = runCatching { Settings.System.getString(context.contentResolver, k) }.getOrNull()
-                val before = sysBefore[k]
-                if (after != null && after != before) {
-                    changedSysAfterUp.add("$k: $before -> $after")
-                    val numAfter = after.toIntOrNull()
-                    if (numAfter != null) {
-                        detectedFeedbackType = FEEDBACK_SETTINGS_SYS
-                        detectedFeedbackKey = k
-                        detectedFeedbackMax = if (numAfter > 15) maxSteps else 15
-                    }
+                // Снимок 1: все потоки AudioManager
+                val streamsBefore = mutableMapOf<Int, Pair<Int, Int>>()
+                val streamReport = StringBuilder()
+                for ((streamId, label) in allAudioStreams) {
+                    val cur = runCatching { am.getStreamVolume(streamId) }.getOrDefault(-1)
+                    val max = runCatching { am.getStreamMaxVolume(streamId) }.getOrDefault(-1)
+                    streamsBefore[streamId] = cur to max
+                    streamReport.append("$label=$cur/$max; ")
                 }
-            }
+                AppLog.i("SCAN", "Потоки AudioManager ДО: $streamReport")
 
-            val changedStreamsAfterUp = mutableListOf<String>()
-            for ((streamId, label) in allAudioStreams) {
-                val after = runCatching { am.getStreamVolume(streamId) }.getOrDefault(-1)
-                val (before, sMax) = streamsBefore[streamId] ?: (-1 to -1)
-                if (after != before) {
-                    changedStreamsAfterUp.add("$label: $before -> $after (max=$sMax)")
-                    if (detectedFeedbackKey.isEmpty()) {
-                        detectedStream = streamId
-                        if (sMax == maxSteps) {
-                            detectedFeedbackType = FEEDBACK_STREAM
-                            detectedFeedbackMax = sMax
+                // Снимок 2: ключи Settings.System и getprop
+                val sysBefore = mutableMapOf<String, String>()
+                for (k in candidateSysKeys) {
+                    val v = runCatching { Settings.System.getString(context.contentResolver, k) }.getOrNull()
+                    if (v != null) sysBefore[k] = v
+                }
+                val propsBefore = mutableMapOf<String, String>()
+                for (p in candidateProps) {
+                    val v = readSystemPropInt(p)?.toString()
+                    if (v != null) propsBefore[p] = v
+                }
+                AppLog.i("SCAN", "Settings.System ключи ДО: ${if (sysBefore.isEmpty()) "не найдены" else sysBefore.toString()}")
+                AppLog.i("SCAN", "SystemProperties (getprop) ДО: ${if (propsBefore.isEmpty()) "не найдены" else propsBefore.toString()}")
+
+                // Тест 1: пробуем MediaKeyEvent +1
+                var detectedTransport = if (HardwareInfo.isHeadUnit()) "MediaKey (Аппаратный шаг ГУ)" else "Android AudioStream"
+                var detectedFeedbackType = if (HardwareInfo.isHeadUnit()) FEEDBACK_LOCAL_TRACK else FEEDBACK_STREAM
+                var detectedFeedbackKey = ""
+                var detectedStream = AudioManager.STREAM_MUSIC
+
+                val now = SystemClock.uptimeMillis()
+                runCatching {
+                    am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_UP, 0))
+                    am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_VOLUME_UP, 0))
+                }
+                Thread.sleep(320L)
+
+                val changedSysAfterUp = mutableListOf<String>()
+                for (k in candidateSysKeys) {
+                    val after = runCatching { Settings.System.getString(context.contentResolver, k) }.getOrNull()
+                    val before = sysBefore[k]
+                    if (after != null && after != before) {
+                        changedSysAfterUp.add("$k: $before -> $after")
+                        if (after.toIntOrNull() != null) {
+                            detectedFeedbackType = FEEDBACK_SETTINGS_SYS
+                            detectedFeedbackKey = k
                         }
                     }
                 }
+
+                val changedStreamsAfterUp = mutableListOf<String>()
+                for ((streamId, label) in allAudioStreams) {
+                    val after = runCatching { am.getStreamVolume(streamId) }.getOrDefault(-1)
+                    val (before, sMax) = streamsBefore[streamId] ?: (-1 to -1)
+                    if (after != before) {
+                        changedStreamsAfterUp.add("$label: $before -> $after (max=$sMax)")
+                        if (detectedFeedbackKey.isEmpty()) {
+                            detectedStream = streamId
+                            if (sMax == maxSteps) {
+                                detectedFeedbackType = FEEDBACK_STREAM
+                            }
+                        }
+                    }
+                }
+
+                AppLog.i("SCAN", "Реакция на KEYCODE_VOLUME_UP (+1): Settings=${if (changedSysAfterUp.isEmpty()) "без изменений" else changedSysAfterUp}; Streams=${if (changedStreamsAfterUp.isEmpty()) "без изменений" else changedStreamsAfterUp}")
+
+                // Возвращаем тестовый шаг -1 назад
+                val now2 = SystemClock.uptimeMillis()
+                runCatching {
+                    am.dispatchMediaKeyEvent(KeyEvent(now2, now2, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN, 0))
+                    am.dispatchMediaKeyEvent(KeyEvent(now2, now2, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_VOLUME_DOWN, 0))
+                }
+                Thread.sleep(250L)
+
+                if (discoveredBroadcastAction.isNotEmpty() && lastObservedBroadcastVol >= 0) {
+                    detectedFeedbackType = FEEDBACK_BROADCAST
+                    detectedFeedbackKey = discoveredBroadcastAction
+                    AppLog.i("SCAN", "Обнаружен системный Broadcast ГУ: action=$discoveredBroadcastAction, val=$lastObservedBroadcastVol")
+                }
+
+                val sourceLabel = when (detectedFeedbackType) {
+                    FEEDBACK_SETTINGS_SYS -> "Settings.System[$detectedFeedbackKey]"
+                    FEEDBACK_BROADCAST -> "Broadcast[$detectedFeedbackKey]"
+                    FEEDBACK_STREAM -> "AudioStream #$detectedStream (0..$maxSteps)"
+                    else -> "Локальная шкала ГУ (0..$maxSteps, без отскока 0..15)"
+                }
+
+                SettingsStore.learnedControlTransport = detectedTransport
+                SettingsStore.learnedFeedbackType = detectedFeedbackType
+                SettingsStore.learnedFeedbackKey = detectedFeedbackKey
+                SettingsStore.learnedAndroidStream = detectedStream
+                SettingsStore.learnedVolumeSource = "$detectedTransport • $sourceLabel"
+                SettingsStore.maxVolumeSteps = maxSteps
+                SettingsStore.save(context)
+
+                calibrationStatusText = SettingsStore.learnedVolumeSource
+                AppLog.i("SCAN", "=== ИТОГ КАЛИБРОВКИ: ${SettingsStore.learnedVolumeSource} ===")
+                onComplete(SettingsStore.learnedVolumeSource, detectedFeedbackType)
+            } finally {
+                isCalibratingNow = false
             }
-
-            AppLog.i("SCAN", "Реакция на KEYCODE_VOLUME_UP (+1): Settings=${if (changedSysAfterUp.isEmpty()) "без изменений" else changedSysAfterUp}; Streams=${if (changedStreamsAfterUp.isEmpty()) "без изменений" else changedStreamsAfterUp}")
-
-            // Возвращаем тестовый шаг -1 назад
-            val now2 = SystemClock.uptimeMillis()
-            runCatching {
-                am.dispatchMediaKeyEvent(KeyEvent(now2, now2, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN, 0))
-                am.dispatchMediaKeyEvent(KeyEvent(now2, now2, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_VOLUME_DOWN, 0))
-            }
-            Thread.sleep(250L)
-
-            if (discoveredBroadcastAction.isNotEmpty() && lastObservedBroadcastVol >= 0) {
-                detectedFeedbackType = FEEDBACK_BROADCAST
-                detectedFeedbackKey = discoveredBroadcastAction
-                detectedFeedbackMax = maxSteps
-                AppLog.i("SCAN", "Обнаружен системный Broadcast ГУ: action=$discoveredBroadcastAction, val=$lastObservedBroadcastVol")
-            }
-
-            SettingsStore.learnedControlMode = detectedMode
-            SettingsStore.learnedFeedbackType = detectedFeedbackType
-            SettingsStore.learnedFeedbackKey = detectedFeedbackKey
-            SettingsStore.learnedFeedbackMax = detectedFeedbackMax
-            SettingsStore.learnedAndroidStream = detectedStream
-
-            val modeLabel = when (detectedMode) {
-                MODE_MEDIA_KEY_EVENT -> "MediaKey (Аппаратный шаг ГУ)"
-                MODE_SHELL_INPUT_KEY -> "Shell KeyEvent (24/25)"
-                MODE_FYT_CAN_BROADCAST -> "FYT/MCU Broadcast"
-                MODE_SETTINGS_SYSTEM -> "Settings.System"
-                else -> "Android AudioStream"
-            }
-            val sourceLabel = when (detectedFeedbackType) {
-                FEEDBACK_SETTINGS_SYS -> "Settings.System[$detectedFeedbackKey] (0..$detectedFeedbackMax)"
-                FEEDBACK_BROADCAST -> "Broadcast[$detectedFeedbackKey]"
-                FEEDBACK_STREAM -> "AudioStream #$detectedStream (0..$detectedFeedbackMax)"
-                else -> "Локальная шкала ГУ (0..$maxSteps, защита от отскока 0..15)"
-            }
-
-            val summary = "Канал: $modeLabel • Источник цифры: $sourceLabel"
-            SettingsStore.calibrationSummary = summary
-            SettingsStore.save(context)
-
-            AppLog.i("SCAN", "=== ИТОГ КАЛИБРОВКИ: $summary ===")
-            onComplete(summary)
         }.start()
     }
 }
