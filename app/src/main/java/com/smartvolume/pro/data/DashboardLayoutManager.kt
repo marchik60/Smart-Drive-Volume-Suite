@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
 import android.os.Build
+import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -78,6 +79,43 @@ object DashboardLayoutManager {
     var navHud by mutableStateOf(NavHudState())
 
     private var loaded = false
+
+    @Volatile
+    private var cachedRootAvailable: Boolean? = null
+
+    fun isRootAvailable(): Boolean {
+        cachedRootAvailable?.let { return it }
+        val available = runCatching {
+            val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", "id"))
+            val code = proc.waitFor()
+            code == 0
+        }.getOrDefault(false)
+        cachedRootAvailable = available
+        return available
+    }
+
+    fun execRootCommand(cmd: String): Boolean {
+        return runCatching {
+            val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+            proc.waitFor() == 0
+        }.getOrDefault(false)
+    }
+
+    fun ensureFreeformWindowSupport(context: Context): Boolean {
+        val alreadyEnabled = runCatching {
+            Settings.Global.getInt(context.contentResolver, "enable_freeform_support", 0) == 1
+        }.getOrDefault(false)
+        if (alreadyEnabled) return true
+
+        if (isRootAvailable()) {
+            execRootCommand("settings put global enable_freeform_support 1")
+            execRootCommand("settings put global force_resizable_activities 1")
+            return runCatching {
+                Settings.Global.getInt(context.contentResolver, "enable_freeform_support", 0) == 1
+            }.getOrDefault(true)
+        }
+        return false
+    }
 
     fun updateNavHud(state: NavHudState) {
         navHud = state
@@ -276,10 +314,6 @@ object DashboardLayoutManager {
         }
     }
 
-    /**
-     * Переносит выбранный виджет между левой (0) и правой (1) колонкой,
-     * не перетасовывая остальные карточки.
-     */
     fun moveBlockToColumn(context: Context, blockId: String, targetColumn: Int) {
         val idx = blocks.indexOfFirst { it.id == blockId }
         if (idx < 0) return
@@ -290,10 +324,6 @@ object DashboardLayoutManager {
         commitAndSave(context)
     }
 
-    /**
-     * Перемещает выбранный виджет вверх или вниз строго внутри своей колонки (или списка),
-     * меняя местами только его с ближайшим соседом в той же колонке.
-     */
     fun moveBlockVerticalInColumn(context: Context, blockId: String, direction: Int, isTwoColumns: Boolean) {
         val idx = blocks.indexOfFirst { it.id == blockId }
         if (idx < 0) return
@@ -400,60 +430,78 @@ object DashboardLayoutManager {
     }
 
     /**
-     * Запускает приложение в разделённом экране (Split-Screen / PiP-окне) на ГУ Teyes / FYT / Android,
-     * избегая блокировки WINDOWING_MODE_FREEFORM, из-за которой прошивка разворачивала окно на весь экран.
+     * Запускает приложение на указанном VirtualDisplay (через am start --display <id>),
+     * чтобы оно рендерилось строго внутри SurfaceView виджета без раздвоения экрана.
+     */
+    fun launchAppOnVirtualDisplay(context: Context, packageName: String, displayId: Int): Boolean {
+        if (packageName.isBlank() || displayId <= 0) return false
+        val pm = context.packageManager
+        val launchIntent = pm.getLaunchIntentForPackage(packageName) ?: return false
+        val component = launchIntent.component?.flattenToShortString()
+
+        if (isRootAvailable()) {
+            val cmd = if (!component.isNullOrBlank()) {
+                "am start --display $displayId -n$component --activity-reorder-to-front"
+            } else {
+                "monkey -p $packageName -c android.intent.category.LAUNCHER 1"
+            }
+            if (execRootCommand(cmd)) return true
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val started = runCatching {
+                val opts = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
+                val intent = Intent(launchIntent).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                }
+                context.startActivity(intent, opts.toBundle())
+                true
+            }.getOrDefault(false)
+            if (started) return true
+        }
+        return false
+    }
+
+    /**
+     * Запускает приложение в плавающем Freeform-окне строго по координатам boundsPx
+     * БЕЗ FLAG_ACTIVITY_LAUNCH_ADJACENT и БЕЗ принудительного Split-Screen прошивки.
      */
     fun launchAppInFrameBounds(context: Context, packageName: String, boundsPx: Rect): Boolean {
         if (packageName.isBlank()) return false
         val pm = context.packageManager
         val baseIntent = pm.getLaunchIntentForPackage(packageName) ?: return false
 
-        // Сначала уведомляем FYT / Teyes системный менеджер окон о split-screen (если поддерживается прошивкой)
-        runCatching {
-            context.sendBroadcast(
-                Intent("com.fyt.systemui.action.SPLIT_SCREEN").apply {
-                    putExtra("package", packageName)
-                }
-            )
-        }
+        val freeformEnabled = ensureFreeformWindowSupport(context)
 
-        // Способ 1: Стандартный Android Split-Screen рядом (FLAG_ACTIVITY_LAUNCH_ADJACENT)
-        // Не передаём setLaunchWindowingMode(5), так как на UIS7862/FYT он вызывает SecurityException и откат в Fullscreen!
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            val splitIntent = Intent(baseIntent).apply {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && boundsPx.width() >= 80 && boundsPx.height() >= 80) {
+            val freeformIntent = Intent(baseIntent).apply {
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or
                         Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
                         Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                 )
             }
-            val startedAdjacent = runCatching {
-                val opts = ActivityOptions.makeBasic()
-                if (boundsPx.width() >= 80 && boundsPx.height() >= 80) {
-                    opts.setLaunchBounds(boundsPx)
-                }
-                context.startActivity(splitIntent, opts.toBundle())
-                true
-            }.getOrDefault(false)
-            if (startedAdjacent) return true
-        }
-
-        // Способ 2: Запуск с launchBounds без принудительного windowingMode
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && boundsPx.width() >= 80 && boundsPx.height() >= 80) {
-            val boundsIntent = Intent(baseIntent).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-            }
-            val startedBounds = runCatching {
+            val startedFreeform = runCatching {
                 val opts = ActivityOptions.makeBasic().setLaunchBounds(boundsPx)
-                context.startActivity(boundsIntent, opts.toBundle())
+                if (freeformEnabled) {
+                    runCatching {
+                        val method = ActivityOptions::class.java.getMethod(
+                            "setLaunchWindowingMode",
+                            Int::class.javaPrimitiveType
+                        )
+                        // 5 = WindowConfiguration.WINDOWING_MODE_FREEFORM
+                        method.invoke(opts, 5)
+                    }
+                }
+                context.startActivity(freeformIntent, opts.toBundle())
                 true
             }.getOrDefault(false)
-            if (startedBounds) return true
+            if (startedFreeform) return true
         }
 
+        // Если на устройстве без root freeform заблокирован системой — открываем чисто поверх без сплита
         val fallbackIntent = Intent(baseIntent).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
         }
         return runCatching {
             context.startActivity(fallbackIntent)
@@ -494,6 +542,16 @@ object DashboardLayoutManager {
             }
             "SPLIT" -> {
                 val halfRect = Rect(screenW / 2, 0, screenW, screenH)
+                val intent = context.packageManager.getLaunchIntentForPackage(targetPkg) ?: return false
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
+                    val opts = ActivityOptions.makeBasic().setLaunchBounds(halfRect)
+                    runCatching {
+                        context.startActivity(intent, opts.toBundle())
+                        return true
+                    }
+                }
                 launchAppInFrameBounds(context, targetPkg, halfRect)
             }
             else -> {
