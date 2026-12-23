@@ -49,6 +49,14 @@ object AppStrings {
         }
     }
 
+    fun splashStyleName(style: SplashVisualStyle): String {
+        return when (style) {
+            SplashVisualStyle.AUTO -> tr("Авто (по версии Android)", "Auto (by Android version)")
+            SplashVisualStyle.NEON -> tr("Неон (Кибер-голограмма)", "Neon (Cyber Hologram)")
+            SplashVisualStyle.GOOGLE_3D -> tr("Google 3D (Реалистичная)", "Google 3D (Realistic)")
+        }
+    }
+
     fun vehicleBodyName(type: VehicleBodyType): String {
         return when (type) {
             VehicleBodyType.MOTORCYCLE -> tr("Мотоцикл", "Motorcycle")
