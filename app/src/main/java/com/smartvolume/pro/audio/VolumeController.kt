@@ -140,12 +140,12 @@ object VolumeController {
         SettingsStore.maxVolumeSteps = getMaxVolumeSteps(context)
     }
 
-    fun setBaseVolumeDirect(context: Context, newBase: Int) {
+    fun setBaseVolumeDirect(context: Context, newBase: Int, showUi: Boolean = false) {
         val maxSteps = getMaxVolumeSteps(context)
         val clamped = newBase.coerceIn(0, maxSteps)
         SettingsStore.baseVolume = clamped
         val target = (clamped + SettingsStore.currentVolumeBoost).coerceIn(0, maxSteps)
-        setExactVolume(context, target, showUi = false)
+        setExactVolume(context, target, showUi = showUi)
         SettingsStore.save(context)
     }
 
@@ -520,7 +520,7 @@ object VolumeController {
                 AppLog.i("SCAN", "SystemProperties (getprop) ДО: ${if (propsBefore.isEmpty()) "не найдены" else propsBefore.toString()}")
 
                 // Тест 1: пробуем MediaKeyEvent +1
-                var detectedTransport = if (HardwareInfo.isHeadUnit()) "MediaKey (Аппаратный шаг ГУ)" else "Android AudioStream"
+                val detectedTransport = if (HardwareInfo.isHeadUnit()) "MediaKey (Аппаратный шаг ГУ)" else "Android AudioStream"
                 var detectedFeedbackType = if (HardwareInfo.isHeadUnit()) FEEDBACK_LOCAL_TRACK else FEEDBACK_STREAM
                 var detectedFeedbackKey = ""
                 var detectedStream = AudioManager.STREAM_MUSIC
