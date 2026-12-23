@@ -1,5 +1,6 @@
 package com.smartvolume.pro.ui
 
+import android.annotation.SuppressLint
 import android.app.ActivityOptions
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetHostView
@@ -10,8 +11,13 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
 import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -37,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
@@ -50,9 +57,11 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Splitscreen
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -90,6 +99,7 @@ import com.smartvolume.pro.data.DashboardBlockItem
 import com.smartvolume.pro.data.DashboardBlockType
 import com.smartvolume.pro.data.DashboardLayoutManager
 import com.smartvolume.pro.data.DashboardLayoutMode
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @Composable
@@ -334,6 +344,7 @@ private fun launchAppSplitScreen(context: Context, packageName: String): Boolean
     }.getOrDefault(false)
 }
 
+@SuppressLint("ClickableViewAccessibility")
 @Composable
 fun EmbeddedAppWindowCard(
     context: Context,
@@ -354,15 +365,27 @@ fun EmbeddedAppWindowCard(
         loadAppIconBitmap(context, block.packageName)
     }
 
+    val hasRoot = remember { DashboardLayoutManager.isRootAvailable() }
+    var isEmbeddedActive by remember(block.id) { mutableStateOf(hasRoot) }
+    var activeDisplayId by remember(block.id) { mutableIntStateOf(-1) }
+    var virtualDisplayRef by remember(block.id) { mutableStateOf<VirtualDisplay?>(null) }
     var viewportBoundsPx by remember(block.id) { mutableStateOf<Rect?>(null) }
 
-    fun triggerLaunchInFrame() {
+    DisposableEffect(block.id) {
+        onDispose {
+            runCatching { virtualDisplayRef?.release() }
+            virtualDisplayRef = null
+            activeDisplayId = -1
+        }
+    }
+
+    fun launchInFreeformWindow() {
         if (isEditMode || splashVisible) return
         val rect = viewportBoundsPx
         val launched = if (rect != null && rect.width() >= 80 && rect.height() >= 80) {
             DashboardLayoutManager.launchAppInFrameBounds(context, block.packageName, rect)
         } else {
-            launchAppSplitScreen(context, block.packageName)
+            DashboardLayoutManager.launchAppInFrameBounds(context, block.packageName, Rect(120, 80, 760, 520))
         }
         if (!launched) {
             Toast.makeText(
@@ -417,35 +440,101 @@ fun EmbeddedAppWindowCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${block.freeWidth.roundToInt()}×${block.freeHeight.roundToInt()} dp",
+                        text = if (isEmbeddedActive && activeDisplayId > 0) {
+                            "Display #$activeDisplayId • ${block.freeWidth.roundToInt()}×${block.freeHeight.roundToInt()} dp"
+                        } else {
+                            "${block.freeWidth.roundToInt()}×${block.freeHeight.roundToInt()} dp"
+                        },
                         color = textSecondary,
                         fontSize = 9.sp
                     )
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = accentGreen.copy(alpha = 0.18f),
-                    border = BorderStroke(1.dp, accentGreen.copy(alpha = 0.55f)),
-                    modifier = Modifier.clickable { triggerLaunchInFrame() }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                if (hasRoot) {
+                    if (isEmbeddedActive && activeDisplayId > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = cardBorder.copy(alpha = 0.45f),
+                            modifier = Modifier.clickable {
+                                val dId = activeDisplayId
+                                Thread {
+                                    DashboardLayoutManager.execRootCommand("input -d $dId keyevent 4")
+                                }.start()
+                            }
+                        ) {
+                            Box(modifier = Modifier.padding(5.dp)) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back inside window",
+                                    tint = textPrimary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isEmbeddedActive) Color(0xFFEF4444).copy(alpha = 0.2f) else accentGreen.copy(alpha = 0.2f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isEmbeddedActive) Color(0xFFEF4444).copy(alpha = 0.6f) else accentGreen.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier.clickable {
+                            if (isEmbeddedActive) {
+                                runCatching { virtualDisplayRef?.release() }
+                                virtualDisplayRef = null
+                                activeDisplayId = -1
+                                isEmbeddedActive = false
+                            } else {
+                                isEmbeddedActive = true
+                            }
+                        }
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.OpenInNew,
-                            contentDescription = null,
-                            tint = accentGreen,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = AppStrings.tr("В окно", "Window"),
-                            color = textPrimary,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isEmbeddedActive) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = if (isEmbeddedActive) Color(0xFFEF4444) else accentGreen,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = if (isEmbeddedActive) AppStrings.tr("Стоп", "Stop") else AppStrings.tr("Встроить", "Embed"),
+                                color = textPrimary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = accentGreen.copy(alpha = 0.18f),
+                        border = BorderStroke(1.dp, accentGreen.copy(alpha = 0.55f)),
+                        modifier = Modifier.clickable { launchInFreeformWindow() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.OpenInNew,
+                                contentDescription = null,
+                                tint = accentGreen,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = AppStrings.tr("В окно", "Window"),
+                                color = textPrimary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
 
@@ -506,38 +595,156 @@ fun EmbeddedAppWindowCard(
                         if (viewportBoundsPx != newRect) {
                             viewportBoundsPx = newRect
                         }
-                    }
-                    .clickable { triggerLaunchInFrame() },
+                    },
                 contentAlignment = Alignment.Center
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(12.dp)
-                ) {
-                    if (appIconBitmap != null) {
-                        Image(
-                            bitmap = appIconBitmap,
-                            contentDescription = null,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                if (hasRoot && isEmbeddedActive && !isEditMode) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            var downX = 0f
+                            var downY = 0f
+                            var downTime = 0L
+
+                            SurfaceView(ctx).apply {
+                                setZOrderMediaOverlay(true)
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: SurfaceHolder) {
+                                        val w = width.coerceAtLeast(320)
+                                        val h = height.coerceAtLeast(240)
+                                        val dpi = ctx.resources.displayMetrics.densityDpi
+                                        val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                                        runCatching { virtualDisplayRef?.release() }
+                                        val vd = runCatching {
+                                            dm.createVirtualDisplay(
+                                                "SmartDrive_${block.id}",
+                                                w,
+                                                h,
+                                                dpi,
+                                                holder.surface,
+                                                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                                                    DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+                                            )
+                                        }.getOrNull()
+
+                                        if (vd != null) {
+                                            virtualDisplayRef = vd
+                                            val dId = vd.display.displayId
+                                            activeDisplayId = dId
+                                            Thread {
+                                                Thread.sleep(150L)
+                                                DashboardLayoutManager.launchAppOnVirtualDisplay(
+                                                    ctx,
+                                                    block.packageName,
+                                                    dId
+                                                )
+                                            }.start()
+                                        }
+                                    }
+
+                                    override fun surfaceChanged(
+                                        holder: SurfaceHolder,
+                                        format: Int,
+                                        width: Int,
+                                        height: Int
+                                    ) {
+                                        if (width >= 160 && height >= 120) {
+                                            val dpi = ctx.resources.displayMetrics.densityDpi
+                                            runCatching {
+                                                virtualDisplayRef?.resize(width, height, dpi)
+                                            }
+                                        }
+                                    }
+
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                        runCatching { virtualDisplayRef?.release() }
+                                        virtualDisplayRef = null
+                                        activeDisplayId = -1
+                                    }
+                                })
+
+                                setOnTouchListener { _, event ->
+                                    val dId = activeDisplayId
+                                    if (dId <= 0) return@setOnTouchListener false
+                                    when (event.actionMasked) {
+                                        MotionEvent.ACTION_DOWN -> {
+                                            downX = event.x
+                                            downY = event.y
+                                            downTime = System.currentTimeMillis()
+                                            true
+                                        }
+                                        MotionEvent.ACTION_UP -> {
+                                            val upX = event.x
+                                            val upY = event.y
+                                            val dist = hypot((upX - downX).toDouble(), (upY - downY).toDouble())
+                                            val duration = (System.currentTimeMillis() - downTime).coerceIn(60L, 800L)
+                                            Thread {
+                                                if (dist < 18.0) {
+                                                    DashboardLayoutManager.execRootCommand(
+                                                        "input -d $dId tap ${upX.roundToInt()} ${upY.roundToInt()}"
+                                                    )
+                                                } else {
+                                                    DashboardLayoutManager.execRootCommand(
+                                                        "input -d $dId swipe ${downX.roundToInt()} ${downY.roundToInt()} ${upX.roundToInt()} ${upY.roundToInt()} $duration"
+                                                    )
+                                                }
+                                            }.start()
+                                            true
+                                        }
+                                        else -> true
+                                    }
+                                }
+                            }
+                        }
+                    )
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable {
+                                if (hasRoot) {
+                                    isEmbeddedActive = true
+                                } else {
+                                    launchInFreeformWindow()
+                                }
+                            }
+                            .padding(12.dp),
+                    ) {
+                        Spacer(Modifier.weight(1f))
+                        if (appIconBitmap != null) {
+                            Image(
+                                bitmap = appIconBitmap,
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                        }
+                        Text(
+                            text = block.resolveTitle(),
+                            color = textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
                         )
+                        Text(
+                            text = if (hasRoot) {
+                                AppStrings.tr(
+                                    "Нажмите, чтобы встроить окно приложения прямо внутрь рамки",
+                                    "Tap to embed the app window directly inside this frame"
+                                )
+                            } else {
+                                AppStrings.tr(
+                                    "Нажмите, чтобы открыть плавающее окно по координатам рамки (без сплита)",
+                                    "Tap to open floating window in frame bounds (no split-screen)"
+                                )
+                            },
+                            color = textSecondary,
+                            fontSize = 11.sp
+                        )
+                        Spacer(Modifier.weight(1f))
                     }
-                    Text(
-                        text = block.resolveTitle(),
-                        color = textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = AppStrings.tr(
-                            "Нажмите, чтобы открыть окно рядом (Split-Screen) или в координатах рамки",
-                            "Tap to launch window side-by-side (Split-Screen) or in frame bounds"
-                        ),
-                        color = textSecondary,
-                        fontSize = 11.sp
-                    )
                 }
             }
         }
