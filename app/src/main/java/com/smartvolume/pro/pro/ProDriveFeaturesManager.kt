@@ -33,7 +33,6 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.roundToInt
 
 data class InspectorRecordItem(
     val file: File,
@@ -72,7 +71,7 @@ object ProDriveFeaturesManager {
     private var isSpeedLimitAlertActive: Boolean = false
 
     @Volatile
-    private var duckedStepsApplied: Int = 0
+    private var savedVolumeBeforeDuck: Int = -1
 
     @Volatile
     private var duckRestoreToken: Int = 0
@@ -167,6 +166,8 @@ object ProDriveFeaturesManager {
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
             mainHandler.removeCallbacks(ttsSafetyRunnable)
             mainHandler.postDelayed(ttsSafetyRunnable, 9500L)
+        } else if (utteranceId.startsWith("msg_") || utteranceId.startsWith("alert_")) {
+            mainHandler.postDelayed({ restoreVolumeAfterDuck(context) }, 2500L)
         }
     }
 
@@ -308,30 +309,35 @@ object ProDriveFeaturesManager {
         return true
     }
 
+    /**
+     * Аккуратно приглушает музыку строго до уровня 1 (без полного выключения в 0),
+     * чтобы предупреждение было отчётливо слышно, а затем возвращает ровно прежнее значение.
+     */
     private fun duckVolumeForAnnouncement(context: Context) {
         if (SettingsStore.isMuted) return
-        if (duckedStepsApplied > 0) return
-        val current = VolumeController.readCurrentSystemVolume(context)
-        if (current <= 3) return
-        val duckTarget = (current * 0.25f).roundToInt().coerceAtLeast(2)
-        val drop = (current - duckTarget).coerceAtLeast(1)
-        if (drop > 0) {
-            duckedStepsApplied = drop
-            VolumeController.stepVolume(context, -drop, showUi = false)
-            val token = ++duckRestoreToken
-            mainHandler.postDelayed({
-                if (duckRestoreToken == token && duckedStepsApplied > 0) {
-                    restoreVolumeAfterDuck(context)
-                }
-            }, 9500L)
-        }
+        if (savedVolumeBeforeDuck > 0) return
+
+        val current = VolumeController.getDisplayVolume(context)
+        if (current <= 1) return
+
+        savedVolumeBeforeDuck = current
+        VolumeController.setExactVolume(context, 1, showUi = false)
+        AppLog.i("VOL", "Приглушение музыки для подсказки: $current → 1")
+
+        val token = ++duckRestoreToken
+        mainHandler.postDelayed({
+            if (duckRestoreToken == token && savedVolumeBeforeDuck > 0) {
+                restoreVolumeAfterDuck(context)
+            }
+        }, 9000L)
     }
 
     private fun restoreVolumeAfterDuck(context: Context) {
-        val stepsToRestore = duckedStepsApplied
-        duckedStepsApplied = 0
-        if (stepsToRestore > 0 && !SettingsStore.isMuted) {
-            VolumeController.stepVolume(context, stepsToRestore, showUi = false)
+        val targetRestore = savedVolumeBeforeDuck
+        savedVolumeBeforeDuck = -1
+        if (targetRestore > 0 && !SettingsStore.isMuted) {
+            VolumeController.setExactVolume(context, targetRestore, showUi = false)
+            AppLog.i("VOL", "Возврат громкости после подсказки: 1 → $targetRestore")
         }
     }
 
@@ -373,7 +379,7 @@ object ProDriveFeaturesManager {
         val now = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
 
-        // 1. Голосовой лимитатор скорости (срабатывает при достижении лимит + допустимый порог)
+        // 1. Голосовой лимитатор скорости (приглушает музыку до 1 и озвучивает предупреждение)
         if (SettingsStore.isProActive && SettingsStore.speedLimiterEnabled) {
             val baseLimit = SettingsStore.speedLimitKmh.coerceIn(20, 180)
             val offset = SettingsStore.speedLimitOffsetKmh.coerceIn(0, 40)
@@ -476,10 +482,6 @@ object ProDriveFeaturesManager {
         runCatching { context.startService(intent) }
     }
 
-    // =========================================================================
-    // ДИКТОФОН «РАЗГОВОР С ИНСПЕКТОРОМ» + УПРАВЛЕНИЕ ФАЙЛАМИ ЗАПИСЕЙ
-    // =========================================================================
-
     private fun getRecordsDir(context: Context): File {
         val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
             ?: File(context.filesDir, "music")
@@ -487,7 +489,7 @@ object ProDriveFeaturesManager {
     }
 
     fun feedInspectorPcmChunk(pcmBytes: ByteArray, bytesRead: Int) {
-        // Аудио пишется напрямую через MediaRecorder; метод оставлен для совместимости с PCM-потоком Vosk
+        // Совместимость с PCM-потоком Vosk
     }
 
     fun startInspectorRecording(context: Context) {
@@ -626,10 +628,6 @@ object ProDriveFeaturesManager {
             ).show()
         }
     }
-
-    // =========================================================================
-    // КАРУСЕЛЬ ПЛЕЕРОВ И РАДИО + ДОПОЛНИТЕЛЬНЫЕ PRO-ДЕЙСТВИЯ
-    // =========================================================================
 
     fun getInstalledAudioAppsForCarousel(context: Context): List<CarouselAppCandidate> {
         val pm = context.packageManager
@@ -801,9 +799,9 @@ object ProDriveFeaturesManager {
     fun toggleValetMode(context: Context, enabled: Boolean) {
         SettingsStore.isValetModeActive = enabled
         if (enabled) {
-            val cur = VolumeController.readCurrentSystemVolume(context)
+            val cur = VolumeController.getDisplayVolume(context)
             if (cur > 5) {
-                VolumeController.stepVolume(context, 5 - cur, showUi = true)
+                VolumeController.setExactVolume(context, 5, showUi = true)
             }
             AppLog.w("PRO-VALET", "Режим Valet Guard включён (потолок громкости = 5)")
         } else {
@@ -865,10 +863,6 @@ object ProDriveFeaturesManager {
             AppLog.w("PRO-BLACKBOX", "Ошибка экспорта чёрного ящика: ${e.message}")
         }
     }
-
-    // =========================================================================
-    // ПОГОДА (ИНТЕРНЕТ) + ТЕМПЕРАТУРА CAN-ШИНЫ + РИСК ГОЛОЛЁДА
-    // =========================================================================
 
     fun isNetworkAvailable(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
