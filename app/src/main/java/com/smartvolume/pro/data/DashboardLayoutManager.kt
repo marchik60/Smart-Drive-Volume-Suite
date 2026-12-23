@@ -54,6 +54,7 @@ data class DashboardBlockItem(
     val customTitle: String = "",
     val packageName: String = "",
     val appWidgetId: Int = -1,
+    val columnIndex: Int = 0,
     val freeX: Float = 16f,
     val freeY: Float = 16f,
     val freeWidth: Float = 340f,
@@ -114,6 +115,7 @@ object DashboardLayoutManager {
                 DashboardBlockItem(
                     id = "blk_telemetry",
                     type = DashboardBlockType.TELEMETRY,
+                    columnIndex = 0,
                     freeX = 12f,
                     freeY = 12f,
                     freeWidth = 380f,
@@ -124,6 +126,7 @@ object DashboardLayoutManager {
                 DashboardBlockItem(
                     id = "blk_nav",
                     type = DashboardBlockType.NAVIGATION_HUD,
+                    columnIndex = 1,
                     freeX = 406f,
                     freeY = 12f,
                     freeWidth = 360f,
@@ -134,6 +137,7 @@ object DashboardLayoutManager {
                 DashboardBlockItem(
                     id = "blk_weather",
                     type = DashboardBlockType.WEATHER,
+                    columnIndex = 0,
                     freeX = 12f,
                     freeY = 296f,
                     freeWidth = 380f,
@@ -144,6 +148,7 @@ object DashboardLayoutManager {
                 DashboardBlockItem(
                     id = "blk_quick",
                     type = DashboardBlockType.QUICK_TOGGLES,
+                    columnIndex = 1,
                     freeX = 406f,
                     freeY = 246f,
                     freeWidth = 360f,
@@ -154,6 +159,7 @@ object DashboardLayoutManager {
                 DashboardBlockItem(
                     id = "blk_projection",
                     type = DashboardBlockType.PROJECTION,
+                    columnIndex = 0,
                     freeX = 12f,
                     freeY = 500f,
                     freeWidth = 380f,
@@ -164,6 +170,7 @@ object DashboardLayoutManager {
                 DashboardBlockItem(
                     id = "blk_locator",
                     type = DashboardBlockType.CAR_LOCATOR,
+                    columnIndex = 1,
                     freeX = 406f,
                     freeY = 450f,
                     freeWidth = 360f,
@@ -183,9 +190,13 @@ object DashboardLayoutManager {
     fun addStandardBlock(context: Context, type: DashboardBlockType) {
         ensureLoaded()
         val idx = blocks.size
+        val leftCount = blocks.count { it.columnIndex == 0 }
+        val rightCount = blocks.count { it.columnIndex == 1 }
+        val targetCol = if (leftCount <= rightCount) 0 else 1
         val newItem = DashboardBlockItem(
             id = "blk_${type.name.lowercase()}_${System.currentTimeMillis()}",
             type = type,
+            columnIndex = targetCol,
             freeX = 20f + (idx % 3) * 24f,
             freeY = 20f + (idx % 4) * 28f,
             freeWidth = 360f,
@@ -207,6 +218,8 @@ object DashboardLayoutManager {
         ensureLoaded()
         val w = minWidthDp.toFloat().coerceIn(220f, 640f)
         val h = minHeightDp.toFloat().coerceIn(140f, 480f)
+        val leftCount = blocks.count { it.columnIndex == 0 }
+        val rightCount = blocks.count { it.columnIndex == 1 }
         blocks.add(
             DashboardBlockItem(
                 id = "widget_${appWidgetId}_${System.currentTimeMillis()}",
@@ -214,6 +227,7 @@ object DashboardLayoutManager {
                 title = label,
                 customTitle = label,
                 appWidgetId = appWidgetId,
+                columnIndex = if (leftCount <= rightCount) 0 else 1,
                 freeX = 24f,
                 freeY = 24f,
                 freeWidth = w,
@@ -236,6 +250,7 @@ object DashboardLayoutManager {
                 title = label,
                 customTitle = label,
                 packageName = packageName,
+                columnIndex = 1,
                 freeX = 24f,
                 freeY = 24f,
                 freeWidth = defaultW,
@@ -261,14 +276,49 @@ object DashboardLayoutManager {
         }
     }
 
-    fun moveBlockInOrder(context: Context, blockId: String, delta: Int) {
+    /**
+     * Переносит выбранный виджет между левой (0) и правой (1) колонкой,
+     * не перетасовывая остальные карточки.
+     */
+    fun moveBlockToColumn(context: Context, blockId: String, targetColumn: Int) {
         val idx = blocks.indexOfFirst { it.id == blockId }
         if (idx < 0) return
-        val target = (idx + delta).coerceIn(0, blocks.lastIndex)
-        if (target == idx) return
-        val item = blocks.removeAt(idx)
-        blocks.add(target, item)
+        val cur = blocks[idx]
+        val clampedCol = targetColumn.coerceIn(0, 1)
+        if (cur.columnIndex == clampedCol) return
+        blocks[idx] = cur.copy(columnIndex = clampedCol)
         commitAndSave(context)
+    }
+
+    /**
+     * Перемещает выбранный виджет вверх или вниз строго внутри своей колонки (или списка),
+     * меняя местами только его с ближайшим соседом в той же колонке.
+     */
+    fun moveBlockVerticalInColumn(context: Context, blockId: String, direction: Int, isTwoColumns: Boolean) {
+        val idx = blocks.indexOfFirst { it.id == blockId }
+        if (idx < 0) return
+        val cur = blocks[idx]
+
+        val sameColIndices = if (isTwoColumns) {
+            blocks.indices.filter { blocks[it].columnIndex == cur.columnIndex }
+        } else {
+            blocks.indices.toList()
+        }
+
+        val posInCol = sameColIndices.indexOf(idx)
+        if (posInCol < 0) return
+        val targetPosInCol = (posInCol + if (direction > 0) 1 else -1).coerceIn(0, sameColIndices.lastIndex)
+        if (targetPosInCol == posInCol) return
+
+        val swapIdx = sameColIndices[targetPosInCol]
+        val neighbor = blocks[swapIdx]
+        blocks[idx] = neighbor
+        blocks[swapIdx] = cur
+        commitAndSave(context)
+    }
+
+    fun moveBlockInOrder(context: Context, blockId: String, delta: Int) {
+        moveBlockVerticalInColumn(context, blockId, delta, isTwoColumns = false)
     }
 
     fun updateFreeformGeometry(
@@ -326,9 +376,6 @@ object DashboardLayoutManager {
         commitAndSave(context)
     }
 
-    /**
-     * Возвращает список всех запускаемых приложений для выбора окна.
-     */
     fun getLaunchableApps(context: Context): List<InstalledAppEntry> {
         val pm = context.packageManager
         val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
@@ -353,66 +400,58 @@ object DashboardLayoutManager {
     }
 
     /**
-     * Запускает приложение в точных экранных координатах рамки (Freeform bounds) без Root.
-     * На прошивках FYT / Teyes CC3 с ограничением на Freeform автоматически делает откат в Split-Screen.
+     * Запускает приложение в разделённом экране (Split-Screen / PiP-окне) на ГУ Teyes / FYT / Android,
+     * избегая блокировки WINDOWING_MODE_FREEFORM, из-за которой прошивка разворачивала окно на весь экран.
      */
     fun launchAppInFrameBounds(context: Context, packageName: String, boundsPx: Rect): Boolean {
         if (packageName.isBlank()) return false
         val pm = context.packageManager
         val baseIntent = pm.getLaunchIntentForPackage(packageName) ?: return false
 
-        // Попытка 1: Freeform-окно по координатам рамки (Android 7.0+)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && boundsPx.width() >= 80 && boundsPx.height() >= 80) {
-            val freeformIntent = Intent(baseIntent).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
-                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                )
-            }
-            val startedFreeform = runCatching {
-                val opts = ActivityOptions.makeBasic()
-                opts.setLaunchBounds(boundsPx)
-                runCatching {
-                    // WINDOWING_MODE_FREEFORM = 5 в AOSP WindowConfiguration
-                    val method = ActivityOptions::class.java.getMethod(
-                        "setLaunchWindowingMode",
-                        Int::class.javaPrimitiveType
-                    )
-                    method.invoke(opts, 5)
+        // Сначала уведомляем FYT / Teyes системный менеджер окон о split-screen (если поддерживается прошивкой)
+        runCatching {
+            context.sendBroadcast(
+                Intent("com.fyt.systemui.action.SPLIT_SCREEN").apply {
+                    putExtra("package", packageName)
                 }
-                context.startActivity(freeformIntent, opts.toBundle())
-                true
-            }.getOrDefault(false)
-            if (startedFreeform) return true
+            )
         }
 
-        // Попытка 2: Split-Screen рядом (работает на большинстве ГУ без Root)
+        // Способ 1: Стандартный Android Split-Screen рядом (FLAG_ACTIVITY_LAUNCH_ADJACENT)
+        // Не передаём setLaunchWindowingMode(5), так как на UIS7862/FYT он вызывает SecurityException и откат в Fullscreen!
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val splitIntent = Intent(baseIntent).apply {
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or
+                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
                         Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                 )
             }
-            val startedSplit = runCatching {
+            val startedAdjacent = runCatching {
                 val opts = ActivityOptions.makeBasic()
-                runCatching {
-                    // WINDOWING_MODE_SPLIT_SCREEN_PRIMARY / SECONDARY = 3
-                    val method = ActivityOptions::class.java.getMethod(
-                        "setLaunchWindowingMode",
-                        Int::class.javaPrimitiveType
-                    )
-                    method.invoke(opts, 3)
+                if (boundsPx.width() >= 80 && boundsPx.height() >= 80) {
+                    opts.setLaunchBounds(boundsPx)
                 }
                 context.startActivity(splitIntent, opts.toBundle())
                 true
             }.getOrDefault(false)
-            if (startedSplit) return true
+            if (startedAdjacent) return true
         }
 
-        // Попытка 3: Обычный запуск поверх
+        // Способ 2: Запуск с launchBounds без принудительного windowingMode
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && boundsPx.width() >= 80 && boundsPx.height() >= 80) {
+            val boundsIntent = Intent(baseIntent).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            }
+            val startedBounds = runCatching {
+                val opts = ActivityOptions.makeBasic().setLaunchBounds(boundsPx)
+                context.startActivity(boundsIntent, opts.toBundle())
+                true
+            }.getOrDefault(false)
+            if (startedBounds) return true
+        }
+
         val fallbackIntent = Intent(baseIntent).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -422,9 +461,6 @@ object DashboardLayoutManager {
         }.getOrDefault(false)
     }
 
-    /**
-     * Запускает выбранный навигатор в режиме FULLSCREEN, SPLIT или OVERLAY_POPUP.
-     */
     fun launchNavigatorWindow(
         context: Context,
         openMode: String = SettingsStore.navigatorWindowOpenMode
@@ -449,10 +485,10 @@ object DashboardLayoutManager {
         return when (openMode) {
             "OVERLAY_POPUP" -> {
                 val popupRect = Rect(
-                    (screenW * 0.42f).toInt(),
+                    (screenW * 0.45f).toInt(),
                     (screenH * 0.08f).toInt(),
-                    (screenW * 0.97f).toInt(),
-                    (screenH * 0.88f).toInt()
+                    (screenW * 0.98f).toInt(),
+                    (screenH * 0.90f).toInt()
                 )
                 launchAppInFrameBounds(context, targetPkg, popupRect)
             }
@@ -487,6 +523,7 @@ object DashboardLayoutManager {
                 put("customTitle", b.customTitle)
                 put("packageName", b.packageName)
                 put("appWidgetId", b.appWidgetId)
+                put("columnIndex", b.columnIndex)
                 put("freeX", b.freeX.toDouble())
                 put("freeY", b.freeY.toDouble())
                 put("freeWidth", b.freeWidth.toDouble())
@@ -516,6 +553,7 @@ object DashboardLayoutManager {
                 val minimized = obj.optBoolean("isMinimized", false)
                 val title = obj.optString("title", "")
                 val customTitle = obj.optString("customTitle", title)
+                val colIdx = if (obj.has("columnIndex")) obj.optInt("columnIndex", i % 2).coerceIn(0, 1) else (i % 2)
                 list.add(
                     DashboardBlockItem(
                         id = obj.optString("id", "blk_$i"),
@@ -524,6 +562,7 @@ object DashboardLayoutManager {
                         customTitle = customTitle,
                         packageName = obj.optString("packageName", ""),
                         appWidgetId = obj.optInt("appWidgetId", -1),
+                        columnIndex = colIdx,
                         freeX = obj.optDouble("freeX", 16.0).toFloat().coerceAtLeast(0f),
                         freeY = obj.optDouble("freeY", 16.0).toFloat().coerceAtLeast(0f),
                         freeWidth = if (minimized) fw else sw,
