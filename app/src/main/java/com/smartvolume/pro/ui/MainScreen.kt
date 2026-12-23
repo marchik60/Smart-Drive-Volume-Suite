@@ -317,7 +317,16 @@ fun MainScreen(
                 revisionTick++
             },
             onMoveOrder = { delta ->
-                DashboardLayoutManager.moveBlockInOrder(context, block.id, delta)
+                DashboardLayoutManager.moveBlockVerticalInColumn(
+                    context = context,
+                    blockId = block.id,
+                    direction = delta,
+                    isTwoColumns = effectiveLayoutMode == DashboardLayoutMode.TWO_COLUMNS
+                )
+                revisionTick++
+            },
+            onMoveColumn = { targetCol ->
+                DashboardLayoutManager.moveBlockToColumn(context, block.id, targetCol)
                 revisionTick++
             },
             onFreeformMoved = { dxDp, dyDp ->
@@ -713,9 +722,8 @@ fun MainScreen(
                         }
 
                         DashboardLayoutMode.TWO_COLUMNS -> {
-                            val indexedBlocks = blocksSnapshot.mapIndexed { idx, item -> idx to item }
-                            val leftBlocks = indexedBlocks.filter { (idx, _) -> idx % 2 == 0 }
-                            val rightBlocks = indexedBlocks.filter { (idx, _) -> idx % 2 == 1 }
+                            val leftBlocks = blocksSnapshot.filter { it.columnIndex == 0 }
+                            val rightBlocks = blocksSnapshot.filter { it.columnIndex == 1 }
 
                             Row(
                                 modifier = Modifier
@@ -729,8 +737,8 @@ fun MainScreen(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    leftBlocks.forEach { (originalIdx, block) ->
-                                        RenderDashboardBlock(block, originalIdx, blocksSnapshot.size)
+                                    leftBlocks.forEachIndexed { colIdx, block ->
+                                        RenderDashboardBlock(block, colIdx, leftBlocks.size)
                                     }
                                     Spacer(Modifier.height(12.dp))
                                 }
@@ -738,8 +746,8 @@ fun MainScreen(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    rightBlocks.forEach { (originalIdx, block) ->
-                                        RenderDashboardBlock(block, originalIdx, blocksSnapshot.size)
+                                    rightBlocks.forEachIndexed { colIdx, block ->
+                                        RenderDashboardBlock(block, colIdx, rightBlocks.size)
                                     }
                                     Spacer(Modifier.height(12.dp))
                                 }
