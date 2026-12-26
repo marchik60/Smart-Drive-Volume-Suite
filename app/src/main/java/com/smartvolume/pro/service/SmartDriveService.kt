@@ -69,8 +69,10 @@ import com.smartvolume.pro.data.CarFinderHelper
 import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.OverlayOrientation
 import com.smartvolume.pro.data.SettingsStore
+import com.smartvolume.pro.data.SnapAnchor
 import com.smartvolume.pro.data.ThemeScheduleMode
 import com.smartvolume.pro.network.HotspotController
+import com.smartvolume.pro.network.LogTransferManager
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
 import com.smartvolume.pro.projection.AndroidAutoFallbackActivity
 import com.smartvolume.pro.projection.CarProjectionManager
@@ -157,6 +159,9 @@ class SmartDriveService : Service() {
     private var muteButtonView: ImageButton? = null
     private var lockButtonView: ImageButton? = null
     private var stopButtonView: TextView? = null
+    private var drawerCollapseButtonView: TextView? = null
+    private var drawerTabArrowTextView: TextView? = null
+    private var drawerTabVolumeTextView: TextView? = null
     private var trackTickerTextView: TextView? = null
     private var trackTickerDividerView: View? = null
     private val overlayIconButtons = mutableListOf<ImageButton>()
@@ -165,6 +170,14 @@ class SmartDriveService : Service() {
     private var lastOverlayStructureKey: String = ""
     private var lastOverlayStyleKey: String = ""
     private var lastShownTrackTitle: String = ""
+
+    // Состояние выезжающей шторки у края экрана
+    private var isEdgeDrawerExpanded: Boolean = true
+    private val drawerAutoCollapseRunnable = Runnable {
+        if (SettingsStore.overlayEdgeDrawerEnabled && isEdgeDrawerExpanded) {
+            setEdgeDrawerExpanded(false, animate = true)
+        }
+    }
 
     private var volumeObserver: ContentObserver? = null
     private var dynamicVolumeReceiver: BroadcastReceiver? = null
@@ -310,6 +323,7 @@ class SmartDriveService : Service() {
             SettingsStore.lastLongitude = location.longitude
             lastGnssUpdateMs = System.currentTimeMillis()
 
+            VolumeController.enforceSpeedLimiter(this@SmartDriveService, speedKmh.toFloat())
             val boost = SettingsStore.calculateTargetBoost(speedKmh.toFloat())
             VolumeController.applyAutoVolumeTick(this@SmartDriveService, boost)
             ProDriveFeaturesManager.onSpeedUpdated(this@SmartDriveService, speedKmh)
@@ -376,8 +390,11 @@ class SmartDriveService : Service() {
                 }
             }
 
-            if (SettingsStore.isProActive && SettingsStore.speedLimiterEnabled && SettingsStore.currentSpeedKmh > 0) {
-                ProDriveFeaturesManager.onSpeedUpdated(this@SmartDriveService, SettingsStore.currentSpeedKmh)
+            if (SettingsStore.isProActive && SettingsStore.speedLimiterEnabled) {
+                VolumeController.enforceSpeedLimiter(this@SmartDriveService, SettingsStore.currentSpeedKmh.toFloat())
+                if (SettingsStore.currentSpeedKmh > 0) {
+                    ProDriveFeaturesManager.onSpeedUpdated(this@SmartDriveService, SettingsStore.currentSpeedKmh)
+                }
             }
 
             VolumeController.pollExternalVolume(this@SmartDriveService)
@@ -404,6 +421,7 @@ class SmartDriveService : Service() {
         super.onCreate()
         activeInstance = this
         SettingsStore.load(this)
+        LogTransferManager.ensureReceiverStarted(this)
         overlayGuard = OverlayLifecycleGuard(this)
         voiceEngine = OfflineVoiceEngine(applicationContext)
 
@@ -475,6 +493,10 @@ class SmartDriveService : Service() {
                     HotspotController.syncHotspotState(this)
                     HotspotController.evaluateAutoHotspotTriggers(this, "ACTION_REFRESH_UI")
                 }
+                if (SettingsStore.overlayEdgeDrawerEnabled) {
+                    isEdgeDrawerExpanded = true
+                    scheduleDrawerAutoCollapse()
+                }
                 syncOverlayState(forceStyleUpdate = true)
                 updateOverlayVolumeText()
                 syncVoiceAssistantState()
@@ -520,8 +542,10 @@ class SmartDriveService : Service() {
         if (activeInstance === this) {
             activeInstance = null
         }
+        LogTransferManager.stopReceiver()
         mainHandler.removeCallbacks(uiRefreshRunnable)
         mainHandler.removeCallbacks(inspectorAutoStopRunnable)
+        mainHandler.removeCallbacks(drawerAutoCollapseRunnable)
         stopInspectorVideoRecording()
         stopVoiceEngineInternal()
         stopLightSensorMonitoring()
@@ -641,12 +665,59 @@ class SmartDriveService : Service() {
         muteButtonView = null
         lockButtonView = null
         stopButtonView = null
+        drawerCollapseButtonView = null
+        drawerTabArrowTextView = null
+        drawerTabVolumeTextView = null
         trackTickerTextView = null
         trackTickerDividerView = null
         overlayIconButtons.clear()
         overlayTextButtons.clear()
         spacedControlViews.clear()
         lastShownTrackTitle = ""
+    }
+
+    private fun effectiveDrawerAnchor(): SnapAnchor {
+        return SettingsStore.overlaySnapAnchor ?: SnapAnchor.RIGHT
+    }
+
+    private fun setEdgeDrawerExpanded(expanded: Boolean, animate: Boolean = true) {
+        if (isEdgeDrawerExpanded == expanded) {
+            if (expanded) scheduleDrawerAutoCollapse()
+            return
+        }
+        isEdgeDrawerExpanded = expanded
+        if (expanded) {
+            scheduleDrawerAutoCollapse()
+        } else {
+            mainHandler.removeCallbacks(drawerAutoCollapseRunnable)
+        }
+        syncOverlayState(forceStyleUpdate = true)
+        if (animate) {
+            overlayRootView?.let { v ->
+                val anchor = effectiveDrawerAnchor()
+                val shiftPx = dp(24).toFloat()
+                v.alpha = 0.72f
+                when (anchor) {
+                    SnapAnchor.LEFT -> v.translationX = -shiftPx
+                    SnapAnchor.RIGHT -> v.translationX = shiftPx
+                    SnapAnchor.TOP -> v.translationY = -shiftPx
+                    SnapAnchor.BOTTOM -> v.translationY = shiftPx
+                }
+                v.animate()
+                    .translationX(0f)
+                    .translationY(0f)
+                    .alpha(1f)
+                    .setDuration(190L)
+                    .start()
+            }
+        }
+    }
+
+    private fun scheduleDrawerAutoCollapse() {
+        mainHandler.removeCallbacks(drawerAutoCollapseRunnable)
+        if (!SettingsStore.overlayEdgeDrawerEnabled || !isEdgeDrawerExpanded) return
+        val delayMs = SettingsStore.overlayAutoHideSeconds.coerceIn(2, 30) * 1000L
+        mainHandler.postDelayed(drawerAutoCollapseRunnable, delayMs)
     }
 
     private fun startVoiceEngineInternal() {
@@ -867,6 +938,7 @@ class SmartDriveService : Service() {
         return "${isNight}_${SettingsStore.overlayScale}_${SettingsStore.overlayIconSizeDp}_" +
             "${SettingsStore.overlayButtonSpacingDp}_${SettingsStore.overlayAlpha}_" +
             "${SettingsStore.overlayLocked}_${SettingsStore.overlaySnapAnchor?.name}_" +
+            "${SettingsStore.overlayEdgeDrawerEnabled}_${isEdgeDrawerExpanded}_" +
             "${SettingsStore.overlayX}_${SettingsStore.overlayY}"
     }
 
@@ -879,35 +951,57 @@ class SmartDriveService : Service() {
             removeTopTickerOverlaySafely()
             lastOverlayStructureKey = ""
             lastOverlayStyleKey = ""
+            mainHandler.removeCallbacks(drawerAutoCollapseRunnable)
             return
         }
 
-        val hasTicker = SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL &&
+        val drawerEnabled = SettingsStore.overlayEdgeDrawerEnabled
+        if (!drawerEnabled) {
+            isEdgeDrawerExpanded = true
+            mainHandler.removeCallbacks(drawerAutoCollapseRunnable)
+        }
+        val activeSnap = if (drawerEnabled) effectiveDrawerAnchor() else SettingsStore.overlaySnapAnchor
+        val isCollapsedTab = drawerEnabled && !isEdgeDrawerExpanded
+
+        val hasTicker = !isCollapsedTab &&
+            SettingsStore.overlayOrientation == OverlayOrientation.HORIZONTAL &&
             SettingsStore.showTrackTicker &&
             isPlaying &&
             SettingsStore.currentTrackTitle.isNotBlank()
 
-        val structureKey = "${SettingsStore.overlayOrientation.name}_${isPlaying}_${hasTicker}_${SettingsStore.appLanguage}"
+        val structureKey = "${SettingsStore.overlayOrientation.name}_${isPlaying}_${hasTicker}_" +
+            "${SettingsStore.appLanguage}_${drawerEnabled}_${isCollapsedTab}_${activeSnap?.name}"
         val styleKey = buildOverlayStyleKey(isNight)
 
         if (structureKey != lastOverlayStructureKey || !overlayGuard.isShowing) {
             lastOverlayStructureKey = structureKey
             lastOverlayStyleKey = styleKey
             overlayGuard.showOrUpdate(
-                viewFactory = { buildFloatingOverlayView(isNight, isPlaying) },
+                viewFactory = {
+                    if (isCollapsedTab) {
+                        buildCollapsedDrawerTabView(isNight, activeSnap ?: SnapAnchor.RIGHT)
+                    } else {
+                        buildFloatingOverlayView(isNight, isPlaying)
+                    }
+                },
                 x = SettingsStore.overlayX,
                 y = SettingsStore.overlayY,
-                snapAnchor = SettingsStore.overlaySnapAnchor,
+                snapAnchor = activeSnap,
                 forceRecreate = true
             )
             updateOverlayVolumeText()
+            if (drawerEnabled && isEdgeDrawerExpanded) {
+                scheduleDrawerAutoCollapse()
+            }
         } else if (forceStyleUpdate || styleKey != lastOverlayStyleKey) {
             lastOverlayStyleKey = styleKey
-            applyLiveOverlayStyling(isNight)
+            if (!isCollapsedTab) {
+                applyLiveOverlayStyling(isNight)
+            }
             val updated = overlayGuard.requestRelayout(
                 x = SettingsStore.overlayX,
                 y = SettingsStore.overlayY,
-                snapAnchor = SettingsStore.overlaySnapAnchor
+                snapAnchor = activeSnap
             )
             SettingsStore.overlayX = updated.first
             SettingsStore.overlayY = updated.second
@@ -922,6 +1016,98 @@ class SmartDriveService : Service() {
         val approxRowWidth = (btnSize * 8) + (spacing * 7)
         val screenMax = (resources.displayMetrics.widthPixels * 0.72f).roundToInt()
         return approxRowWidth.coerceIn(dp(200 * scale), screenMax.coerceAtLeast(dp(220)))
+    }
+
+    /**
+     * Компактный язычок выезжающей шторки у выбранного края экрана.
+     * Открывается по нажатию или свайпу от края; за язычок можно также двигать вдоль края экрана.
+     */
+    private fun buildCollapsedDrawerTabView(isNight: Boolean, anchor: SnapAnchor): View {
+        clearOverlayReferences()
+        val scale = SettingsStore.overlayScale.coerceIn(0.6f, 2.5f)
+        val alphaInt = (SettingsStore.overlayAlpha * 255).roundToInt().coerceIn(95, 255)
+        val isSideEdge = anchor == SnapAnchor.LEFT || anchor == SnapAnchor.RIGHT
+
+        val fgColor = if (SettingsStore.isMuted) Color.parseColor("#EF4444")
+        else if (isNight) Color.WHITE else Color.parseColor("#0F172A")
+        val accentColor = Color.parseColor(if (isNight) "#38BDF8" else "#2563EB")
+
+        val tabContainer = DraggableOverlayContainer(this).apply {
+            orientation = if (isSideEdge) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            val padH = dp((if (isSideEdge) 9f else 14f) * scale)
+            val padV = dp((if (isSideEdge) 14f else 8f) * scale)
+            setPadding(padH, padV, padH, padV)
+
+            val r = dp(18 * scale).toFloat()
+            val radii = when (anchor) {
+                SnapAnchor.LEFT -> floatArrayOf(dp(6 * scale).toFloat(), dp(6 * scale).toFloat(), r, r, r, r, dp(6 * scale).toFloat(), dp(6 * scale).toFloat())
+                SnapAnchor.RIGHT -> floatArrayOf(r, r, dp(6 * scale).toFloat(), dp(6 * scale).toFloat(), dp(6 * scale).toFloat(), dp(6 * scale).toFloat(), r, r)
+                SnapAnchor.TOP -> floatArrayOf(dp(6 * scale).toFloat(), dp(6 * scale).toFloat(), dp(6 * scale).toFloat(), dp(6 * scale).toFloat(), r, r, r, r)
+                SnapAnchor.BOTTOM -> floatArrayOf(r, r, r, r, dp(6 * scale).toFloat(), dp(6 * scale).toFloat(), dp(6 * scale).toFloat(), dp(6 * scale).toFloat())
+            }
+            background = GradientDrawable().apply {
+                if (isNight) {
+                    setColor(Color.argb(alphaInt, 15, 23, 42))
+                    setStroke(dp(1.4f), Color.argb(200, 56, 189, 248))
+                } else {
+                    setColor(Color.argb(alphaInt, 248, 250, 252))
+                    setStroke(dp(1.4f), Color.argb(210, 37, 99, 235))
+                }
+                cornerRadii = radii
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                elevation = dp(10).toFloat()
+            }
+            setOnClickListener {
+                setEdgeDrawerExpanded(true, animate = true)
+            }
+        }
+        overlayRootView = tabContainer
+
+        val arrowSymbol = when (anchor) {
+            SnapAnchor.LEFT -> "›"
+            SnapAnchor.RIGHT -> "‹"
+            SnapAnchor.TOP -> "⌄"
+            SnapAnchor.BOTTOM -> "⌃"
+        }
+
+        val arrowTv = TextView(this).apply {
+            text = arrowSymbol
+            setTextColor(accentColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f * scale)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+        }
+        drawerTabArrowTextView = arrowTv
+
+        val vol = VolumeController.getDisplayVolume(this)
+        val volTv = TextView(this).apply {
+            text = if (SettingsStore.isMuted) "🔇" else "$vol"
+            setTextColor(fgColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * scale)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                if (isSideEdge) topMargin = dp(4 * scale) else marginStart = dp(6 * scale)
+            }
+        }
+        drawerTabVolumeTextView = volTv
+
+        if (anchor == SnapAnchor.LEFT || anchor == SnapAnchor.TOP) {
+            tabContainer.addView(volTv)
+            tabContainer.addView(arrowTv)
+        } else {
+            tabContainer.addView(arrowTv)
+            tabContainer.addView(volTv)
+        }
+
+        return tabContainer
     }
 
     private fun applyLiveOverlayStyling(isNight: Boolean) {
@@ -1004,7 +1190,8 @@ class SmartDriveService : Service() {
         }
 
         overlayTextButtons.forEach { btn ->
-            btn.setTextColor(if (btn === homeButtonView) accentColor else fgNormal)
+            val isSpecialAccent = btn === homeButtonView || btn === drawerCollapseButtonView
+            btn.setTextColor(if (isSpecialAccent) accentColor else fgNormal)
             btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, (SettingsStore.overlayIconSizeDp * 0.56f) * scale)
             btn.background = GradientDrawable().apply {
                 setColor(btnBgColor)
@@ -1271,8 +1458,14 @@ class SmartDriveService : Service() {
         private var initialTouchY = 0f
         private var isDragging = false
 
+        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            if (SettingsStore.overlayEdgeDrawerEnabled && isEdgeDrawerExpanded) {
+                scheduleDrawerAutoCollapse()
+            }
+            return super.dispatchTouchEvent(ev)
+        }
+
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-            if (SettingsStore.overlayLocked) return false
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = SettingsStore.overlayX
@@ -1285,8 +1478,36 @@ class SmartDriveService : Service() {
                     val dx = (ev.rawX - initialTouchX).roundToInt()
                     val dy = (ev.rawY - initialTouchY).roundToInt()
                     if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
-                        isDragging = true
-                        return true
+                        // Жест свайпа для открытия/закрытия выезжающей шторки от края экрана
+                        if (SettingsStore.overlayEdgeDrawerEnabled) {
+                            val anchor = effectiveDrawerAnchor()
+                            val swipeThreshold = touchSlop * 2
+                            val shouldOpen = when (anchor) {
+                                SnapAnchor.LEFT -> dx > swipeThreshold
+                                SnapAnchor.RIGHT -> dx < -swipeThreshold
+                                SnapAnchor.TOP -> dy > swipeThreshold
+                                SnapAnchor.BOTTOM -> dy < -swipeThreshold
+                            }
+                            val shouldClose = when (anchor) {
+                                SnapAnchor.LEFT -> dx < -swipeThreshold
+                                SnapAnchor.RIGHT -> dx > swipeThreshold
+                                SnapAnchor.TOP -> dy < -swipeThreshold
+                                SnapAnchor.BOTTOM -> dy > swipeThreshold
+                            }
+                            if (!isEdgeDrawerExpanded && shouldOpen) {
+                                setEdgeDrawerExpanded(true, animate = true)
+                                return true
+                            }
+                            if (isEdgeDrawerExpanded && shouldClose) {
+                                setEdgeDrawerExpanded(false, animate = true)
+                                return true
+                            }
+                        }
+
+                        if (!SettingsStore.overlayLocked) {
+                            isDragging = true
+                            return true
+                        }
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -1314,10 +1535,15 @@ class SmartDriveService : Service() {
                         isDragging = true
                     }
                     if (isDragging) {
+                        val activeSnap = if (SettingsStore.overlayEdgeDrawerEnabled) {
+                            effectiveDrawerAnchor()
+                        } else {
+                            SettingsStore.overlaySnapAnchor
+                        }
                         val updated = overlayGuard.updatePosition(
                             initialX + dx,
                             initialY + dy,
-                            SettingsStore.overlaySnapAnchor
+                            activeSnap
                         )
                         SettingsStore.overlayX = updated.first
                         SettingsStore.overlayY = updated.second
@@ -1329,6 +1555,10 @@ class SmartDriveService : Service() {
                     if (isDragging) {
                         SettingsStore.save(this@SmartDriveService)
                         isDragging = false
+                        return true
+                    }
+                    if (SettingsStore.overlayEdgeDrawerEnabled && !isEdgeDrawerExpanded) {
+                        setEdgeDrawerExpanded(true, animate = true)
                         return true
                     }
                     isDragging = false
@@ -1524,6 +1754,21 @@ class SmartDriveService : Service() {
         lockButtonView = lockBtn
         overlayIconButtons.add(lockBtn)
 
+        val collapseBtn = if (SettingsStore.overlayEdgeDrawerEnabled) {
+            val collapseArrow = when (effectiveDrawerAnchor()) {
+                SnapAnchor.LEFT -> "‹"
+                SnapAnchor.RIGHT -> "›"
+                SnapAnchor.TOP -> "⌃"
+                SnapAnchor.BOTTOM -> "⌄"
+            }
+            createOverlayTextButton(collapseArrow, btnSize, accentColor, isNight, scale) {
+                setEdgeDrawerExpanded(false, animate = true)
+            }.also {
+                drawerCollapseButtonView = it
+                overlayTextButtons.add(it)
+            }
+        } else null
+
         if (isHoriz) {
             addControlWithSpacing(controlsRow, dragHandleView, true, spacing)
             addControlWithSpacing(controlsRow, homeBtn, true, spacing)
@@ -1535,7 +1780,12 @@ class SmartDriveService : Service() {
             addControlWithSpacing(controlsRow, plusBtn, true, spacing)
             nextTrackBtn?.let { addControlWithSpacing(controlsRow, it, true, spacing) }
             stopTextBtn?.let { controlsRow.addView(it) }
-            controlsRow.addView(lockBtn)
+            if (collapseBtn != null) {
+                addControlWithSpacing(controlsRow, lockBtn, true, spacing)
+                controlsRow.addView(collapseBtn)
+            } else {
+                controlsRow.addView(lockBtn)
+            }
         } else {
             addControlWithSpacing(controlsRow, dragHandleView, false, spacing)
             addControlWithSpacing(controlsRow, homeBtn, false, spacing)
@@ -1547,7 +1797,12 @@ class SmartDriveService : Service() {
             addControlWithSpacing(controlsRow, minusBtn, false, spacing)
             addControlWithSpacing(controlsRow, muteBtn, false, spacing)
             prevTrackBtn?.let { addControlWithSpacing(controlsRow, it, false, spacing) }
-            controlsRow.addView(lockBtn)
+            if (collapseBtn != null) {
+                addControlWithSpacing(controlsRow, lockBtn, false, spacing)
+                controlsRow.addView(collapseBtn)
+            } else {
+                controlsRow.addView(lockBtn)
+            }
         }
 
         rootContainer.addView(controlsRow)
@@ -1616,7 +1871,10 @@ class SmartDriveService : Service() {
                 cornerRadius = (sizePx / 2f)
             }
             layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                scheduleDrawerAutoCollapse()
+                onClick()
+            }
         }
     }
 
@@ -1640,7 +1898,10 @@ class SmartDriveService : Service() {
                 cornerRadius = (sizePx / 2f)
             }
             layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                scheduleDrawerAutoCollapse()
+                onClick()
+            }
         }
     }
 
@@ -1672,6 +1933,17 @@ class SmartDriveService : Service() {
         muteButtonView?.setColorFilter(
             if (SettingsStore.isMuted) Color.parseColor("#EF4444")
             else if (isNight) Color.parseColor("#E2E8F0")
+            else Color.parseColor("#0F172A")
+        )
+
+        // Обновляем также текст громкости на свёрнутом язычке шторки
+        val tabLabel = if (SettingsStore.isMuted) "🔇" else "$vol"
+        if (drawerTabVolumeTextView?.text?.toString() != tabLabel) {
+            drawerTabVolumeTextView?.text = tabLabel
+        }
+        drawerTabVolumeTextView?.setTextColor(
+            if (SettingsStore.isMuted) Color.parseColor("#EF4444")
+            else if (isNight) Color.WHITE
             else Color.parseColor("#0F172A")
         )
 
