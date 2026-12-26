@@ -177,7 +177,6 @@ fun AudioSettingsTab(
         }
     }
 
-    // Двухрежимный универсальный сканер звука ГУ: Без Root / Есть Root
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = style.accentBlue.copy(alpha = 0.09f),
@@ -855,6 +854,9 @@ fun OverlaySettingsTab(
     var opacityPercent by remember(SettingsStore.overlayAlpha) {
         mutableFloatStateOf(SettingsStore.overlayAlpha * 100f)
     }
+    var autoHideSec by remember(SettingsStore.overlayAutoHideSeconds) {
+        mutableIntStateOf(SettingsStore.overlayAutoHideSeconds.coerceIn(2, 30))
+    }
 
     SettingSwitchRow(
         title = AppStrings.tr("Показывать плавающее окно управления", "Show Floating Control Bar"),
@@ -896,6 +898,65 @@ fun OverlaySettingsTab(
         }
     }
 
+    SettingSwitchRow(
+        title = AppStrings.tr("Выезжающая шторка у края экрана", "Edge-Sliding Drawer Mode"),
+        subtitle = AppStrings.tr(
+            "Панель сворачивается в аккуратный язычок у выбранного края и выезжает по нажатию или свайпу",
+            "Collapses into a sleek edge tab and slides out on tap or swipe"
+        ),
+        checked = SettingsStore.overlayEdgeDrawerEnabled && localTick >= 0,
+        textPrimary = style.textPrimary,
+        textSecondary = style.textSecondary
+    ) { enabled ->
+        SettingsStore.overlayEdgeDrawerEnabled = enabled
+        if (enabled && SettingsStore.overlaySnapAnchor == null) {
+            SettingsStore.overlaySnapAnchor = SnapAnchor.RIGHT
+        }
+        SettingsStore.save(context)
+        restartDriveService(context)
+        localTick++
+        onUiChanged()
+    }
+
+    Text(
+        text = AppStrings.tr("Край экрана и прилипание", "Screen Edge & Snap Anchor"),
+        color = style.textPrimary,
+        fontWeight = FontWeight.Bold,
+        fontSize = 14.sp
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        listOf(
+            null to AppStrings.tr("Свободно", "Free"),
+            SnapAnchor.LEFT to AppStrings.tr("Слева", "Left"),
+            SnapAnchor.RIGHT to AppStrings.tr("Справа", "Right"),
+            SnapAnchor.TOP to AppStrings.tr("Сверху", "Top"),
+            SnapAnchor.BOTTOM to AppStrings.tr("Снизу", "Bottom")
+        ).forEach { (anchor, label) ->
+            FilterChip(
+                selected = SettingsStore.overlaySnapAnchor == anchor && localTick >= 0,
+                onClick = {
+                    SettingsStore.overlaySnapAnchor = anchor
+                    if (anchor == SnapAnchor.TOP || anchor == SnapAnchor.BOTTOM) {
+                        SettingsStore.overlayOrientation = OverlayOrientation.HORIZONTAL
+                    } else if (anchor == SnapAnchor.LEFT || anchor == SnapAnchor.RIGHT) {
+                        SettingsStore.overlayOrientation = OverlayOrientation.VERTICAL
+                    }
+                    SettingsStore.save(context)
+                    restartDriveService(context)
+                    localTick++
+                    onUiChanged()
+                },
+                colors = chipColors,
+                label = { Text(label, fontSize = 12.sp) }
+            )
+        }
+    }
+
     Text(
         text = AppStrings.tr("Ориентация плавающей панели", "Floating Bar Orientation"),
         color = style.textPrimary,
@@ -927,40 +988,6 @@ fun OverlaySettingsTab(
         }
     }
 
-    Text(
-        text = AppStrings.tr("Прилипание к краю экрана", "Edge Snap Anchor"),
-        color = style.textPrimary,
-        fontWeight = FontWeight.Bold,
-        fontSize = 14.sp
-    )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        listOf(
-            null to AppStrings.tr("Свободно", "Free"),
-            SnapAnchor.LEFT to AppStrings.tr("Слева", "Left"),
-            SnapAnchor.RIGHT to AppStrings.tr("Справа", "Right"),
-            SnapAnchor.TOP to AppStrings.tr("Сверху", "Top"),
-            SnapAnchor.BOTTOM to AppStrings.tr("Снизу", "Bottom")
-        ).forEach { (anchor, label) ->
-            FilterChip(
-                selected = SettingsStore.overlaySnapAnchor == anchor && localTick >= 0,
-                onClick = {
-                    SettingsStore.overlaySnapAnchor = anchor
-                    SettingsStore.save(context)
-                    restartDriveService(context)
-                    localTick++
-                    onUiChanged()
-                },
-                colors = chipColors,
-                label = { Text(label, fontSize = 12.sp) }
-            )
-        }
-    }
-
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = style.cardBorder.copy(alpha = 0.24f),
@@ -971,6 +998,32 @@ fun OverlaySettingsTab(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (SettingsStore.overlayEdgeDrawerEnabled) {
+                Text(
+                    text = AppStrings.tr(
+                        "Автоскрытие шторки в язычок: $autoHideSec сек",
+                        "Drawer Auto-Collapse Delay: $autoHideSec sec"
+                    ),
+                    color = style.accentBlue,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Slider(
+                    value = autoHideSec.toFloat(),
+                    onValueChange = { raw ->
+                        autoHideSec = raw.roundToInt().coerceIn(2, 30)
+                    },
+                    onValueChangeFinished = {
+                        SettingsStore.overlayAutoHideSeconds = autoHideSec
+                        SettingsStore.save(context)
+                        restartDriveService(context)
+                        localTick++
+                        onUiChanged()
+                    },
+                    valueRange = 2f..30f
+                )
+            }
+
             Text(
                 text = AppStrings.tr(
                     "Масштаб окна: ${scalePercent.roundToInt()}%",
