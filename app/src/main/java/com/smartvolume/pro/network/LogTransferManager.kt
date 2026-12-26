@@ -20,7 +20,6 @@ import com.smartvolume.pro.data.HardwareInfo
 import com.smartvolume.pro.data.SettingsStore
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -56,6 +55,13 @@ object LogTransferManager {
 
     @Volatile
     var lastReceivedFileName: String = ""
+
+    /**
+     * Гарантированный запуск приёмника логов (идемпотентный вызов из Activity, Service и настроек).
+     */
+    fun ensureReceiverStarted(context: Context) {
+        startReceiver(context)
+    }
 
     /**
      * Запускается в DriveMonitorService.onCreate() на телефоне (и может работать на любом устройстве).
@@ -103,7 +109,12 @@ object LogTransferManager {
                 while (receiverRunning.get() && !server.isClosed) {
                     val client = server.accept()
                     Thread({
-                        handleIncomingStream(appCtx, client.getInputStream(), client.getOutputStream(), "Wi-Fi (${client.inetAddress?.hostAddress})")
+                        handleIncomingStream(
+                            appCtx,
+                            client.getInputStream(),
+                            client.getOutputStream(),
+                            "Wi-Fi (${client.inetAddress?.hostAddress})"
+                        )
                         runCatching { client.close() }
                     }, "LogSync-TCP-Client").start()
                 }
@@ -135,7 +146,12 @@ object LogTransferManager {
                     }
                     Thread({
                         val remoteName = runCatching { accepted.remoteDevice?.name }.getOrNull() ?: "HeadUnit"
-                        handleIncomingStream(appCtx, accepted.inputStream, accepted.outputStream, "Bluetooth ($remoteName)")
+                        handleIncomingStream(
+                            appCtx,
+                            accepted.inputStream,
+                            accepted.outputStream,
+                            "Bluetooth ($remoteName)"
+                        )
                         runCatching { accepted.close() }
                     }, "LogSync-BT-Client").start()
                 }
