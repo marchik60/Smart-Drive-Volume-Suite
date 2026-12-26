@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 enum class DashboardLayoutMode {
     ONE_COLUMN,
@@ -85,35 +86,68 @@ object DashboardLayoutManager {
 
     fun isRootAvailable(): Boolean {
         cachedRootAvailable?.let { return it }
+        val t0 = System.currentTimeMillis()
         val available = runCatching {
             val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", "id"))
-            val code = proc.waitFor()
-            code == 0
+            val finished = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                proc.waitFor(1200, TimeUnit.MILLISECONDS)
+            } else {
+                proc.waitFor() == 0
+            }
+            if (!finished) {
+                proc.destroy()
+                false
+            } else {
+                proc.exitValue() == 0
+            }
         }.getOrDefault(false)
         cachedRootAvailable = available
+        AppLog.d("WINDOW", "isRootAvailable=$available (${System.currentTimeMillis() - t0} ms)")
         return available
     }
 
     fun execRootCommand(cmd: String): Boolean {
+        val t0 = System.currentTimeMillis()
         return runCatching {
             val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
-            proc.waitFor() == 0
-        }.getOrDefault(false)
+            val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val finished = proc.waitFor(1500, TimeUnit.MILLISECONDS)
+                if (!finished) {
+                    proc.destroy()
+                    false
+                } else {
+                    proc.exitValue() == 0
+                }
+            } else {
+                proc.waitFor() == 0
+            }
+            AppLog.d("WINDOW", "execRootCommand('$cmd') -> ok=$ok (${System.currentTimeMillis() - t0} ms)")
+            ok
+        }.getOrElse { tr ->
+            AppLog.w("WINDOW", "execRootCommand('$cmd') failed: ${tr.message}")
+            false
+        }
     }
 
     fun ensureFreeformWindowSupport(context: Context): Boolean {
         val alreadyEnabled = runCatching {
             Settings.Global.getInt(context.contentResolver, "enable_freeform_support", 0) == 1
         }.getOrDefault(false)
-        if (alreadyEnabled) return true
+        if (alreadyEnabled) {
+            AppLog.d("WINDOW", "enable_freeform_support уже включён в системе")
+            return true
+        }
 
         if (isRootAvailable()) {
             execRootCommand("settings put global enable_freeform_support 1")
             execRootCommand("settings put global force_resizable_activities 1")
-            return runCatching {
+            val verified = runCatching {
                 Settings.Global.getInt(context.contentResolver, "enable_freeform_support", 0) == 1
             }.getOrDefault(true)
+            AppLog.i("WINDOW", "Активирован системный Freeform через root -> $verified")
+            return verified
         }
+        AppLog.d("WINDOW", "Freeform в Settings.Global=0, root недоступен")
         return false
     }
 
@@ -279,6 +313,7 @@ object DashboardLayoutManager {
 
     fun addAppWindowBlock(context: Context, packageName: String, label: String) {
         ensureLoaded()
+        AppLog.i("WINDOW", "Добавление встроенного окна приложения: pkg=$packageName, label=$label")
         val defaultW = 420f
         val defaultH = 310f
         blocks.add(
@@ -377,6 +412,7 @@ object DashboardLayoutManager {
         val idx = blocks.indexOfFirst { it.id == blockId }
         if (idx < 0) return
         val cur = blocks[idx]
+        AppLog.d("WINDOW", "Окно '${cur.resolveTitle()}' (${cur.packageName}): minimized=$minimized")
         blocks[idx] = if (minimized) {
             val capturedW = cur.freeWidth.takeIf { it >= 220f } ?: cur.savedWidthDp.coerceAtLeast(360f)
             val capturedH = cur.freeHeight.takeIf { it >= 160f } ?: cur.savedHeightDp.coerceAtLeast(260f)
@@ -430,36 +466,56 @@ object DashboardLayoutManager {
     }
 
     /**
-     * Запускает приложение на указанном VirtualDisplay (через am start --display <id>),
-     * чтобы оно рендерилось строго внутри SurfaceView виджета без раздвоения экрана.
+     * Запускает приложение строго на указанном VirtualDisplay (displayId > 0),
+     * сначала через ActivityOptions.setLaunchDisplayId без блокировки UI,
+     * а при наличии root дублирует am start --display в фоне для FYT/UIS7862.
      */
     fun launchAppOnVirtualDisplay(context: Context, packageName: String, displayId: Int): Boolean {
-        if (packageName.isBlank() || displayId <= 0) return false
-        val pm = context.packageManager
-        val launchIntent = pm.getLaunchIntentForPackage(packageName) ?: return false
-        val component = launchIntent.component?.flattenToShortString()
-
-        if (isRootAvailable()) {
-            val cmd = if (!component.isNullOrBlank()) {
-                "am start --display $displayId -n$component --activity-reorder-to-front"
-            } else {
-                "monkey -p $packageName -c android.intent.category.LAUNCHER 1"
-            }
-            if (execRootCommand(cmd)) return true
+        if (packageName.isBlank() || displayId <= 0) {
+            AppLog.w("WINDOW", "launchAppOnVirtualDisplay: некорректные параметры pkg='$packageName', displayId=$displayId")
+            return false
         }
+        val pm = context.packageManager
+        val launchIntent = pm.getLaunchIntentForPackage(packageName)
+        if (launchIntent == null) {
+            AppLog.e("WINDOW", "launchAppOnVirtualDisplay: пакет '$packageName' не найден или не имеет LAUNCHER Activity")
+            return false
+        }
+        val component = launchIntent.component?.flattenToShortString()
+        AppLog.i("WINDOW", "Запуск $packageName (comp=$component) на VirtualDisplay #$displayId")
 
+        var apiStarted = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val started = runCatching {
+            apiStarted = runCatching {
                 val opts = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
                 val intent = Intent(launchIntent).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    )
                 }
                 context.startActivity(intent, opts.toBundle())
                 true
+            }.onFailure { tr ->
+                AppLog.w("WINDOW", "ActivityOptions.setLaunchDisplayId($displayId) ошибка: ${tr.message}")
             }.getOrDefault(false)
-            if (started) return true
+            AppLog.d("WINDOW", "ActivityOptions.setLaunchDisplayId($displayId) -> $apiStarted")
         }
-        return false
+
+        if (isRootAvailable()) {
+            Thread({
+                val cmd = if (!component.isNullOrBlank()) {
+                    "am start --display $displayId -n $component --activity-reorder-to-front"
+                } else {
+                    "am start --display $displayId -p $packageName"
+                }
+                execRootCommand(cmd)
+            }, "VD-Launcher-$displayId").start()
+            return true
+        }
+
+        return apiStarted
     }
 
     /**
@@ -469,9 +525,17 @@ object DashboardLayoutManager {
     fun launchAppInFrameBounds(context: Context, packageName: String, boundsPx: Rect): Boolean {
         if (packageName.isBlank()) return false
         val pm = context.packageManager
-        val baseIntent = pm.getLaunchIntentForPackage(packageName) ?: return false
+        val baseIntent = pm.getLaunchIntentForPackage(packageName)
+        if (baseIntent == null) {
+            AppLog.e("WINDOW", "launchAppInFrameBounds: пакет '$packageName' не найден")
+            return false
+        }
 
         val freeformEnabled = ensureFreeformWindowSupport(context)
+        AppLog.i(
+            "WINDOW",
+            "launchAppInFrameBounds: pkg=$packageName, bounds=$boundsPx, freeformSys=$freeformEnabled"
+        )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && boundsPx.width() >= 80 && boundsPx.height() >= 80) {
             val freeformIntent = Intent(baseIntent).apply {
@@ -491,21 +555,32 @@ object DashboardLayoutManager {
                         )
                         // 5 = WindowConfiguration.WINDOWING_MODE_FREEFORM
                         method.invoke(opts, 5)
+                        AppLog.d("WINDOW", "Установлен WINDOWING_MODE_FREEFORM (5) для $packageName")
+                    }.onFailure { tr ->
+                        AppLog.d("WINDOW", "setLaunchWindowingMode недоступен: ${tr.message}")
                     }
                 }
                 context.startActivity(freeformIntent, opts.toBundle())
                 true
+            }.onFailure { tr ->
+                AppLog.w("WINDOW", "Ошибка freeform startActivity для $packageName: ${tr.message}")
             }.getOrDefault(false)
-            if (startedFreeform) return true
+
+            if (startedFreeform) {
+                AppLog.i("WINDOW", "Успешно запущено в окне bounds=$boundsPx: $packageName")
+                return true
+            }
         }
 
-        // Если на устройстве без root freeform заблокирован системой — открываем чисто поверх без сплита
         val fallbackIntent = Intent(baseIntent).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
         }
         return runCatching {
             context.startActivity(fallbackIntent)
+            AppLog.w("WINDOW", "Freeform отклонен прошивкой — выполнен стандартный запуск $packageName")
             true
+        }.onFailure { tr ->
+            AppLog.e("WINDOW", "Сбой запуска $packageName", tr)
         }.getOrDefault(false)
     }
 
@@ -524,11 +599,20 @@ object DashboardLayoutManager {
 
         val targetPkg = candidates.firstOrNull { pkg ->
             context.packageManager.getLaunchIntentForPackage(pkg) != null
-        } ?: return false
+        }
+
+        if (targetPkg == null) {
+            AppLog.e("NAV", "Ни один навигатор не установлен. Проверены пакеты: $candidates")
+            return false
+        }
 
         val metrics = context.resources.displayMetrics
         val screenW = metrics.widthPixels
         val screenH = metrics.heightPixels
+        AppLog.i(
+            "NAV",
+            "Запуск навигатора: pkg=$targetPkg, mode=$openMode, экран=${screenW}x${screenH}"
+        )
 
         return when (openMode) {
             "OVERLAY_POPUP" -> {
@@ -547,8 +631,14 @@ object DashboardLayoutManager {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
                     val opts = ActivityOptions.makeBasic().setLaunchBounds(halfRect)
-                    runCatching {
+                    val ok = runCatching {
                         context.startActivity(intent, opts.toBundle())
+                        true
+                    }.onFailure { tr ->
+                        AppLog.w("NAV", "SPLIT LAUNCH_ADJACENT не сработал (${tr.message}), пробуем freeform")
+                    }.getOrDefault(false)
+                    if (ok) {
+                        AppLog.i("NAV", "Навигатор открыт в SPLIT-режиме: $targetPkg ($halfRect)")
                         return true
                     }
                 }
@@ -559,7 +649,10 @@ object DashboardLayoutManager {
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
                 runCatching {
                     context.startActivity(launch)
+                    AppLog.i("NAV", "Навигатор открыт на весь экран: $targetPkg")
                     true
+                }.onFailure { tr ->
+                    AppLog.e("NAV", "Ошибка полноэкранного запуска навигатора $targetPkg", tr)
                 }.getOrDefault(false)
             }
         }
