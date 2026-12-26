@@ -8,6 +8,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import com.smartvolume.pro.data.AppLog
+import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.SnapAnchor
 
 class OverlayLifecycleGuard(private val context: Context) {
@@ -151,7 +152,11 @@ class OverlayLifecycleGuard(private val context: Context) {
         val viewH = if (view.height > 0) view.height else view.measuredHeight.coerceAtLeast(60)
         val maxX = (metrics.widthPixels - viewW).coerceAtLeast(0)
         val maxY = (metrics.heightPixels - viewH).coerceAtLeast(0)
-        val edgeMargin = (8 * metrics.density).toInt().coerceAtLeast(0)
+        val edgeMargin = if (SettingsStore.overlayEdgeDrawerEnabled) {
+            0
+        } else {
+            (8 * metrics.density).toInt().coerceAtLeast(0)
+        }
 
         var targetX = x.coerceIn(0, maxX)
         var targetY = y.coerceIn(0, maxY)
