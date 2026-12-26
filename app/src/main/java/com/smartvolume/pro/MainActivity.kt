@@ -31,6 +31,7 @@ import com.smartvolume.pro.data.ProLicenseManager
 import com.smartvolume.pro.data.ScreenOrientationMode
 import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.VehicleGarageCatalog
+import com.smartvolume.pro.network.LogTransferManager
 import com.smartvolume.pro.service.MediaNotificationListener
 import com.smartvolume.pro.service.SmartDriveService
 import com.smartvolume.pro.ui.MainScreen
@@ -50,6 +51,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         permissionRevision++
+        LogTransferManager.ensureReceiverStarted(this)
         startSmartDriveService()
     }
 
@@ -72,6 +74,7 @@ class MainActivity : ComponentActivity() {
         applyWindowWallpaperFlags()
         applyOrientationMode(SettingsStore.screenOrientationMode)
         requestRuntimePermissionsIfNeeded()
+        LogTransferManager.ensureReceiverStarted(this)
         startSmartDriveService()
 
         setContent {
@@ -142,6 +145,7 @@ class MainActivity : ComponentActivity() {
         SettingsStore.currentDisplayVolume = VolumeController.getDisplayVolume(this)
         SettingsStore.resolveIsNight(this)
         applyWindowWallpaperFlags()
+        LogTransferManager.ensureReceiverStarted(this)
         DashboardLayoutManager.layoutRevision++
         permissionRevision++
     }
@@ -177,6 +181,7 @@ class MainActivity : ComponentActivity() {
     private fun exitApplicationCleanly() {
         AppLog.i("APP", "Пользователь завершил работу Smart Drive Suite")
         SettingsStore.save(this)
+        LogTransferManager.stopReceiver()
         runCatching {
             stopService(Intent(this, SmartDriveService::class.java))
         }
