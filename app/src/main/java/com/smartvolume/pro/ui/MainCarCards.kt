@@ -59,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.smartvolume.pro.data.AppLog
 import com.smartvolume.pro.data.AppStrings
 import com.smartvolume.pro.data.CarFinderHelper
 import com.smartvolume.pro.data.DashboardLayoutManager
@@ -173,6 +174,7 @@ fun NavigationHudCard(
                         selectedNavPkg = pkg
                         SettingsStore.preferredNavigatorPackage = pkg
                         SettingsStore.save(context)
+                        AppLog.i("NAV", "Выбран навигатор по умолчанию: $title ($pkg)")
                         onStateChanged()
                     }
                 ) {
@@ -211,6 +213,7 @@ fun NavigationHudCard(
                         windowOpenMode = modeKey
                         SettingsStore.navigatorWindowOpenMode = modeKey
                         SettingsStore.save(context)
+                        AppLog.i("NAV", "Режим открытия навигатора: $modeKey")
                         onStateChanged()
                     }
                 ) {
@@ -239,7 +242,6 @@ fun NavigationHudCard(
 
         Spacer(Modifier.height(10.dp))
 
-        // Живой HUD-блок подсказок (перехватывается из уведомлений шторки при активном маршруте)
         if (hud.active) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -350,6 +352,7 @@ fun NavigationHudCard(
 
         Button(
             onClick = {
+                AppLog.i("NAV", "Клик запуска навигатора: pkg=$selectedNavPkg, mode=$windowOpenMode")
                 val ok = DashboardLayoutManager.launchNavigatorWindow(
                     context = context,
                     openMode = windowOpenMode
@@ -634,6 +637,7 @@ fun HeadUnitProjectionCard(
         ) {
             Button(
                 onClick = {
+                    AppLog.i("PROJ", "Клик запуска Android Auto на ГУ")
                     CarProjectionManager.connectAndroidAuto(context, isAuto = false)
                     onStateChanged()
                 },
@@ -660,6 +664,7 @@ fun HeadUnitProjectionCard(
 
             Button(
                 onClick = {
+                    AppLog.i("PROJ", "Клик запуска Apple CarPlay на ГУ")
                     val ok = CarProjectionManager.connectCarPlay(context, isAuto = false)
                     if (!ok) {
                         Toast.makeText(
@@ -730,6 +735,7 @@ fun HeadUnitProjectionCard(
 
                     Button(
                         onClick = {
+                            AppLog.i("PROJ", "Клик запуска iPhone USB/AirPlay ресивера")
                             CarProjectionManager.connectIphoneMirror(context, isAuto = false)
                             onStateChanged()
                         },
@@ -910,8 +916,10 @@ fun PhoneScreenCastCard(
                     return@Button
                 }
                 if (isScreenStreaming) {
+                    AppLog.i("CAST", "Остановка трансляции экрана пользователем")
                     onStopStreaming()
                 } else {
+                    AppLog.i("CAST", "Запуск трансляции экрана -> targetIp=$targetHuIp")
                     onLaunchCapture(createCaptureIntent())
                 }
             },
@@ -1116,3 +1124,4 @@ fun QuickTogglesCard(
         }
     }
 }
+т
