@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -12,6 +13,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +42,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +70,7 @@ import com.smartvolume.pro.data.SettingsStore
 import com.smartvolume.pro.data.SplashVisualStyle
 import com.smartvolume.pro.data.ThemeScheduleMode
 import com.smartvolume.pro.network.HotspotController
+import com.smartvolume.pro.network.LogTransferManager
 import com.smartvolume.pro.pro.ProDriveFeaturesManager
 import com.smartvolume.pro.service.HotspotAccessibilityService
 import kotlin.math.roundToInt
@@ -87,7 +92,7 @@ fun CarWifiSettingsTab(
         mutableStateOf(SettingsStore.carBluetoothName)
     }
 
-    // Выбор стиля заставки автомобиля (Авто / Неон / Google 3D)
+    // Выбор стиля заставки автомобиля (Неон / Google 3D)
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = style.cardBorder.copy(alpha = 0.22f),
@@ -142,7 +147,6 @@ fun CarWifiSettingsTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(
-                    SplashVisualStyle.AUTO to AppStrings.tr("Авто (День/Ночь)", "Auto (Day/Night)"),
                     SplashVisualStyle.NEON to AppStrings.tr("Неон (Тёмный)", "Neon (Dark)"),
                     SplashVisualStyle.GOOGLE_3D to AppStrings.tr("Google 3D (Светлый)", "Google 3D (Light)")
                 ).forEach { (splashStyle, label) ->
@@ -167,10 +171,6 @@ fun CarWifiSettingsTab(
             }
 
             val styleHint = when (SettingsStore.splashVisualStyle) {
-                SplashVisualStyle.AUTO -> AppStrings.tr(
-                    "Днём автоматически включается светлый объёмный Google 3D, ночью — неоновый кокпит.",
-                    "Automatically uses light volumetric Google 3D by day and dark Neon cockpit at night."
-                )
                 SplashVisualStyle.NEON -> AppStrings.tr(
                     "Тёмная студия с неоновой подсветкой кузова, фар и цифровой сетки.",
                     "Dark studio with neon body contour, headlight glow and digital grid."
@@ -904,7 +904,6 @@ fun SystemBackupSettingsTab(
         }
     }
 
-    // Обои и живые обои главного экрана
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = style.cardBorder.copy(alpha = 0.22f),
@@ -1407,35 +1406,100 @@ fun ProLicenseSettingsTab(
 
 @Composable
 fun EventLogSettingsTab(style: SettingsTabStyle) {
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var logRevision by remember { mutableIntStateOf(0) }
-    val logItems = if (logRevision >= 0) AppLog.entries else emptyList()
+    val rev = AppLog.logRevision
+    val isFull = AppLog.fullLogMode
+    val logItems = remember(rev) { AppLog.entries.toList() }
+    var isSendingToPhone by remember { mutableStateOf(false) }
+
+    // На телефоне автоматически запускаем приёмник логов без зависимости от имени сервиса
+    LaunchedEffect(Unit) {
+        LogTransferManager.ensureReceiverStarted(context)
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         OutlinedButton(
-            onClick = { clipboard.setText(AnnotatedString(AppLog.exportText())) },
-            modifier = Modifier.weight(1f)
+            onClick = {
+                val next = !AppLog.fullLogMode
+                AppLog.fullLogMode = next
+                SettingsStore.fullLogMode = next
+                SettingsStore.save(context)
+                AppLog.i("LOG", "Режим журнала изменён: ${if (next) "ПОЛНЫЙ (ms + телеметрия)" else "КОРОТКИЙ"}")
+            },
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = if (isFull) style.accentBlue.copy(alpha = 0.16f) else Color.Transparent
+            ),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+            modifier = Modifier.weight(1.05f)
         ) {
             Text(
-                text = AppStrings.tr("Копировать (${logItems.size})", "Copy (${logItems.size})"),
-                color = style.accentBlue,
-                fontSize = 12.sp
+                text = if (isFull) {
+                    AppStrings.tr("Полный", "Full")
+                } else {
+                    AppStrings.tr("Короткий", "Short")
+                },
+                color = if (isFull) style.accentBlue else style.textSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
             )
         }
+
         OutlinedButton(
             onClick = {
-                AppLog.clear()
-                logRevision++
+                if (isSendingToPhone) return@OutlinedButton
+                isSendingToPhone = true
+                LogTransferManager.sendLogToPhone(context) { _, msg ->
+                    isSendingToPhone = false
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
             },
-            modifier = Modifier.weight(1f)
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = style.accentGreen.copy(alpha = 0.14f)
+            ),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+            modifier = Modifier.weight(1.25f)
+        ) {
+            Text(
+                text = if (isSendingToPhone) {
+                    AppStrings.tr("Отправка...", "Sending...")
+                } else {
+                    AppStrings.tr("На телефон", "To Phone")
+                },
+                color = style.accentGreen,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        }
+
+        OutlinedButton(
+            onClick = { clipboard.setText(AnnotatedString(AppLog.exportText())) },
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+            modifier = Modifier.weight(1.05f)
+        ) {
+            Text(
+                text = AppStrings.tr("Копия (${logItems.size})", "Copy (${logItems.size})"),
+                color = style.accentBlue,
+                fontSize = 11.sp,
+                maxLines = 1
+            )
+        }
+
+        OutlinedButton(
+            onClick = { AppLog.clear() },
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+            modifier = Modifier.weight(0.85f)
         ) {
             Text(
                 text = AppStrings.tr("Очистить", "Clear"),
-                color = style.accentBlue,
-                fontSize = 12.sp
+                color = style.accentAmber,
+                fontSize = 11.sp,
+                maxLines = 1
             )
         }
     }
@@ -1472,14 +1536,15 @@ fun EventLogSettingsTab(style: SettingsTabStyle) {
                     val lineColor = when {
                         entry.contains("[ERR/") -> Color(0xFFF87171)
                         entry.contains("[WARN/") -> Color(0xFFFBBF24)
+                        entry.contains("[DBG/") -> Color(0xFF38BDF8)
                         else -> Color(0xFFE2E8F0)
                     }
                     Text(
                         text = entry,
                         color = lineColor,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp
                     )
                 }
             }
